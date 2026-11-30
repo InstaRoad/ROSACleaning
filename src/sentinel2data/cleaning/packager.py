@@ -97,6 +97,50 @@ class ZoneFolder:
         return self.root / f"{self.zone_filename}_overture.gpkg"
 
 
+class ZoneProjectIncomplete(Exception):
+    """The zone folder is missing a file the project is written from."""
+
+    def __init__(self, folder, missing):
+        self.folder, self.missing = Path(folder), Path(missing)
+        super().__init__(
+            f"{self.folder} has no {self.missing.name}, so its project cannot be rewritten."
+        )
+
+
+def rewrite_zone_project(folder: ZoneFolder) -> Path:
+    """Write ``folder``'s QGIS project again with the current styling, changing
+    nothing else. Returns the project path.
+
+    A project bakes in its styling, value lists and flag categories when the
+    zone is packaged, so a zone packaged before a styling change keeps the old
+    ones, and a flag whose type the project has no category for is not drawn at
+    all. Repackaging would fix that, but it rebuilds the labels from the roads
+    parquet and refuses a zone holding cleaning work, so this rewrites the one
+    file instead. The GeoPackage is read for its field names, never written.
+
+    The CRS and extent come from the zone's Sentinel-2 raster, which the
+    packager wrote from the zone COG on the same grid, so they match what
+    packaging puts in the project.
+    """
+    if not folder.gpkg.is_file():
+        raise ZoneProjectIncomplete(folder.root, folder.gpkg)
+    if not folder.s2_imagery.is_file():
+        raise ZoneProjectIncomplete(folder.root, folder.s2_imagery)
+    # QGIS holding the GeoPackage open holds the project too, and it would
+    # write its own copy back over this one when it saves.
+    if is_open_elsewhere(folder.gpkg):
+        raise ZoneIsOpen(folder.gpkg)
+    fields = pyogrio.read_info(folder.gpkg, layer=RAW_LABELS_LAYER)["fields"]
+    with rasterio.open(folder.s2_imagery) as src:
+        crs, extent = src.crs.to_string(), tuple(src.bounds)
+    write_zone_project(
+        folder.project, gpkg=folder.gpkg, s2_imagery=folder.s2_imagery,
+        overture=folder.overture if folder.overture.is_file() else None, crs=crs, extent=extent,
+        road_columns=[c for c in fields if c not in ("raw_id", "geometry")],
+    )
+    return folder.project
+
+
 def find_zones(imagery_dir) -> dict:
     """zone filename -> ZoneInputs, for every zone COG under the pre-split root."""
     flat = [(split, p) for split, paths in PreSplitImagerySource(imagery_dir).enumerate() for p in paths]

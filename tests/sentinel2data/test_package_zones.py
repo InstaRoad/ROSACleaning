@@ -567,7 +567,8 @@ def test_each_flag_type_draws_differently_and_says_its_type_on_the_map(qgis_repo
         assert [p["class"] for p in pending] == [[t] for t in types], name
         assert len({(p["colour"], p["shape"]) for p in pending}) == len(types), name
         for t in types:
-            assert looks[f"{t}/pending"]["label"] == t
+            pending_flag = looks[f"{t}/pending"]
+            assert pending_flag["label"] == f"#{pending_flag['fid']} {t}"
 
 
 def test_decided_flags_go_grey_but_needs_qgis_keeps_its_type_style(qgis_report):
@@ -578,10 +579,10 @@ def test_decided_flags_go_grey_but_needs_qgis_keeps_its_type_style(qgis_report):
             for decision in ("real", "not_defect"):
                 done = looks[f"{t}/{decision}"]
                 assert done["class"] == ["decided"] and done["colour"] != pending["colour"], (name, t)
-                assert done["label"] == f"{t} · {decision}"
+                assert done["label"] == f"#{done['fid']} {t} · {decision}"
             needs = looks[f"{t}/needs_qgis"]
             assert (needs["class"], needs["colour"]) == (pending["class"], pending["colour"])
-            assert needs["label"] == f"{t} · needs_qgis"
+            assert needs["label"] == f"#{needs['fid']} {t} · needs_qgis"
 
 
 def test_overture_roads_are_a_read_only_line_of_circles(qgis_report):
@@ -640,3 +641,106 @@ def test_a_zone_open_in_another_program_is_never_replaced(extra, fresh_package, 
         assert not list(gpkg.parent.glob("*.bak"))
     finally:
         con.close()
+
+
+# --- rewriting a zone's QGIS project ----------------------------------------
+# A project bakes in its styling when the zone is packaged, so a styling change
+# needs the project written again. Repackaging is not an option once a zone
+# holds cleaning work.
+
+PACKAGED_ZONES = (TRAIN_ZONE, VAL_ZONE, TEST_ZONE)
+
+
+@pytest.fixture
+def zone_folders(packaged, tmp_path):
+    """A writable copy of every packaged zone folder, files and all."""
+    out = tmp_path / "zones"
+    shutil.copytree(packaged, out)
+    return out
+
+
+def run_rewrite(zones_dir, *args, expect_ok=True):
+    result = CliRunner().invoke(
+        app, ["rewrite-qgis-project", "--zones-dir", str(zones_dir), *args]
+    )
+    if expect_ok:
+        assert result.exit_code == 0, result.output + repr(result.exception)
+    return result
+
+
+def project_of(zones_dir, zone=TRAIN_ZONE):
+    return zones_dir / zone / f"{zone}.qgs"
+
+
+def test_rewriting_a_project_reproduces_it_byte_for_byte(zone_folders):
+    """A rewrite with unchanged code is a no-op, which is what makes the
+    command safe to run over every zone. It also pins that the CRS and extent
+    read back from the zone's Sentinel-2 raster match the zone COG the
+    packager read them from."""
+    project = project_of(zone_folders)
+    before = project.read_bytes()
+
+    run_rewrite(zone_folders)
+
+    assert project.read_bytes() == before
+
+
+def test_rewriting_restores_a_project_written_by_older_styling(zone_folders):
+    project = project_of(zone_folders)
+    expected = project.read_bytes()
+    # Stand in for a project from before a flag type existed: the category for
+    # one type is missing, so QGIS would not draw a flag of that type.
+    project.write_bytes(expected.replace(b"crossing", b"gone"))
+
+    run_rewrite(zone_folders, "--zone", TRAIN_ZONE)
+
+    assert project.read_bytes() == expected
+
+
+def test_rewriting_leaves_every_other_file_alone(zone_folders):
+    folder = zone_folders / TRAIN_ZONE
+    others = {
+        p.name: (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in folder.iterdir()
+        if p.suffix != ".qgs"
+    }
+
+    run_rewrite(zone_folders)
+
+    for p in folder.iterdir():
+        if p.suffix != ".qgs":
+            assert (p.read_bytes(), p.stat().st_mtime_ns) == others[p.name], p.name
+
+
+def test_every_zone_is_rewritten_by_default_and_zone_selects_some(zone_folders):
+    assert run_rewrite(zone_folders).output.count("Rewrote ") == len(PACKAGED_ZONES)
+    output = run_rewrite(zone_folders, "--zone", TRAIN_ZONE).output
+    assert output.count("Rewrote ") == 1 and TRAIN_ZONE in output
+
+
+def test_rewriting_an_unknown_zone_is_rejected(zone_folders):
+    result = run_rewrite(zone_folders, "--zone", "Nope", expect_ok=False)
+    assert result.exit_code != 0 and "Nope" in result.output
+
+
+def test_a_zone_open_in_qgis_is_refused_and_the_other_projects_still_run(zone_folders):
+    gpkg = zone_folders / TRAIN_ZONE / f"{TRAIN_ZONE}.gpkg"
+    gpkg.with_name(gpkg.name + "-wal").write_bytes(b"")
+    project = project_of(zone_folders)
+    project.write_bytes(b"not overwritten")
+
+    result = run_rewrite(zone_folders, expect_ok=False)
+
+    assert result.exit_code == 1
+    assert "open in another program" in result.output
+    # Refusing leaves the file as it is rather than half-writing it.
+    assert project.read_bytes() == b"not overwritten"
+    assert result.output.count("Rewrote ") == len(PACKAGED_ZONES) - 1
+
+
+def test_a_zone_folder_missing_its_imagery_is_refused(zone_folders):
+    (zone_folders / TRAIN_ZONE / f"{TRAIN_ZONE}_s2_rgbnir.tif").unlink()
+
+    result = run_rewrite(zone_folders, "--zone", TRAIN_ZONE, expect_ok=False)
+
+    assert result.exit_code == 1 and "_s2_rgbnir.tif" in result.output

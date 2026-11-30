@@ -75,7 +75,9 @@ assert set(FLAG_TYPE_STYLES) == set(FLAG_TYPES), "every flag type needs a style"
 DECIDED = "decided"
 DECIDED_COLOUR = "150,150,150,160"
 FLAG_STYLE_KEY = f"if(\"decision\" IN ('real', 'not_defect'), '{DECIDED}', \"type\")"
-FLAG_LABEL = "\"type\" || if(\"decision\" = 'pending', '', ' · ' || \"decision\")"
+# Leads with the flag's fid, the number the review panel names it by, so the
+# flag the panel is on can be told apart from others of the same type.
+FLAG_LABEL = "'#' || $id || ' ' || \"type\" || if(\"decision\" = 'pending', '', ' · ' || \"decision\")"
 
 
 # --- XML helpers ------------------------------------------------------------

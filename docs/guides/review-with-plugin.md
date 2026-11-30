@@ -30,7 +30,8 @@ A project that is not a zone project leaves the panel idle. It shows "Open a zon
 The panel shows, from top to bottom:
 
 - the zone name and your name as the annotator
-- the current item, for example "Flag: stub from stub (labels), flag 12, pending"
+- the current item, for example "Flag: stub from stub (labels), flag 12, pending". That number is the
+  flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on
 - the item's place in the queue, for example "Item 4 of 37"
 - progress: items done, flags decided, kept tiles reviewed, and how many flags are marked `needs_qgis`
 - one button per key, the tile note field, the Sentinel-2 checkbox, the filters and **Reload queue**
