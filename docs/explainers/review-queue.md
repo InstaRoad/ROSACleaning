@@ -26,6 +26,7 @@ The review queue is every proposal in the zone, then every other flag, then ever
 
 - **`stub` deletes every named row.** A stub flag names the rows of one short branch, so all of it goes.
 - **`phantom?` deletes only the named rows that lie wholly inside the flag area.** The second-source detector names every row that holds an unmatched stretch. A long road whose unmatched stretch is a short part of it is named too, and deleting it whole would delete road that Overture does match. So a row that runs outside the area stays `kept`.
+- **`real` on `missing?` needs a drawn road.** The core never adds a road, because the second source's geometry must not be copied. So `decide_flag` refuses `real` on a `missing?` flag with `NoRoadDrawn` unless an `added` or `modified` label row meets the flag's area. Without the check, `R` closed the flag with nothing fixed. A reshaped existing road counts, so a `modified` row that only grazes the area passes too.
 - **Nothing deletable is refused.** If a `phantom?` flag names road rows but none lies inside its area, `decide_flag` writes nothing and raises `NothingToDelete`, whose message says to mark it `needs_qgis`. The annotator then splits the road in QGIS.
 - **Rows already deleted are skipped.** A named row that is no longer a road keeps its own `defect` and `annotator`. If every named row is already deleted, `real` records the decision and deletes nothing.
 

@@ -25,5 +25,4 @@ site/
 
 # Agent worktrees
 .claude/worktrees/
-CLAUDE.md
-GLOSSARY.md
+/CLAUDE.md

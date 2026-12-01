@@ -85,6 +85,9 @@ There are three ways to open the form:
 
 **Split Features** cuts one row into two rows. Both pieces keep every attribute of the original row, `raw_id` included. You need it to delete or move only part of a road.
 
+!!! tip "Faster from the review queue panel"
+    The panel's **Cut road** button (`C`) cuts a road with one click, and **Delete piece** (`D`) sets the piece you pick to `deleted` and the rest of the raw road to `modified`. See [Edit roads from the panel](review-with-plugin.md#edit-roads-from-the-panel).
+
 1. Turn editing on for **Labels**.
 2. Select **Edit > Edit Geometry > Split Features**, or click the **Split Features** button on the **Advanced Digitizing** toolbar.
 3. Left-click on one side of the road, then left-click on the other side, so that your line crosses the road where you want to cut it.

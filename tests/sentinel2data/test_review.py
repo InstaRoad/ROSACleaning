@@ -149,6 +149,45 @@ def add_phantom_flag(zone, area, raw_ids):
     return int(read(zone, "flags").index.to_numpy().max())
 
 
+def add_missing_flag(zone, area):
+    """Append a pending ``missing?`` flag over ``area``, the way the
+    second-source detector writes one. Returns its fid."""
+    flag = {name: None for name in FLAG_FIELDS}
+    flag |= {
+        "flag_key": "overture:missing?:@test",
+        "type": "missing?",
+        "detector": "overture",
+        "source": "overture",
+        "decision": "pending",
+    }
+    row = gpd.GeoDataFrame([flag], geometry=[area], crs=read(zone, "labels").crs)
+    pyogrio.write_dataframe(row.astype(FLAG_FIELDS), zone, layer="flags", append=True)
+    return int(read(zone, "flags").index.to_numpy().max())
+
+
+def test_real_on_a_missing_flag_needs_a_road_drawn_inside_it(zone):
+    labels = read(zone, "labels")
+    road = labels.index[0]
+    fid = add_missing_flag(zone, labels.geometry.iloc[0].buffer(15.0).envelope)
+
+    # Only the raw road, still kept, lies inside: nothing was drawn.
+    with pytest.raises(review.NoRoadDrawn):
+        review.decide_flag(zone, fid, "real", annotator="Thandi")
+    assert read(zone, "flags").loc[fid, "decision"] == "pending"
+
+    with review._writing(zone) as con:  # as QGIS saves a drawn road
+        con.execute("UPDATE labels SET status = 'added' WHERE fid = ?", (int(road),))
+    review.decide_flag(zone, fid, "real", annotator="Thandi")
+    assert read(zone, "flags").loc[fid, "decision"] == "real"
+
+
+def test_not_defect_on_a_missing_flag_needs_no_road(zone):
+    labels = read(zone, "labels")
+    fid = add_missing_flag(zone, labels.geometry.iloc[0].buffer(15.0).envelope)
+    review.decide_flag(zone, fid, "not_defect", annotator="Thandi")
+    assert read(zone, "flags").loc[fid, "decision"] == "not_defect"
+
+
 def split_dead_end(zones, shared_synthetic_zone):
     """The two rows of the 720 m dead-end Street: (long row, 20 m last row),
     each with its raw_id."""

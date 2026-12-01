@@ -34,6 +34,10 @@ from sentinel2data.cleaning.contract import (
 # Flag type -> the defect a ``real`` decision deletes its label rows for.
 DELETING_FLAG_TYPES = {"stub": "stub", "phantom?": "phantom"}
 
+# Label statuses that count as the road a ``missing?`` flag asks for: one
+# drawn by hand, or an existing road reshaped to cover it.
+DRAWN_STATUSES = ("added", "modified")
+
 # A flag's map extent is its bounds grown by this much on every side.
 FLAG_MARGIN_M = 50.0
 
@@ -46,6 +50,18 @@ class FlagChangedSinceRead(Exception):
     def __init__(self, fid):
         self.fid = fid
         super().__init__(f"Flag {fid} was decided by someone else since it was read.")
+
+
+class NoRoadDrawn(Exception):
+    """``real`` on a ``missing?`` flag with no road drawn inside it."""
+
+    def __init__(self, fid):
+        self.fid = fid
+        super().__init__(
+            f"Flag {fid} is a missing? flag with no road drawn inside it, so real "
+            "would close it with nothing fixed. Draw the road from the aerial "
+            "imagery (L in the panel), then press R. Press N if there is no road."
+        )
 
 
 class NothingToDelete(Exception):
@@ -448,7 +464,10 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     undone first: each row goes back to the status, defect and annotator it
     had, unless it changed since. The same decision again changes nothing.
     Refuses a flag whose decision changed since it was read
-    (``FlagChangedSinceRead``).
+    (``FlagChangedSinceRead``), and ``real`` on a ``missing?`` flag with no
+    ``added`` or ``modified`` label row inside its area (``NoRoadDrawn``):
+    the core never adds a road itself, because the second source's geometry
+    must not be copied.
     """
     if decision not in FLAG_DECISIONS or decision == PENDING:
         raise ValueError(
@@ -460,6 +479,8 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     old = _decision(flag["decision"])
     if old == decision:
         return ()
+    if decision == "real" and flag["type"] == "missing?":
+        _check_road_drawn(gpkg, flag)
     defect = DELETING_FLAG_TYPES.get(flag["type"]) if decision == "real" else None
     deleted = _rows_to_delete(gpkg, flag) if defect else []
     with _writing(gpkg) as con:
@@ -597,6 +618,21 @@ def _read_flag(gpkg, fid):
     if flags.empty:
         raise ValueError(f"{gpkg} has no flag with fid {fid}")
     return flags.iloc[0]
+
+
+def _check_road_drawn(gpkg, flag):
+    """Refuse ``real`` on ``missing?`` flag ``flag`` unless an ``added`` or
+    ``modified`` label row meets its area: the road the flag asks for."""
+    statuses = ", ".join(f"'{s}'" for s in DRAWN_STATUSES)
+    drawn = pyogrio.read_dataframe(
+        gpkg,
+        layer=LABELS_LAYER,
+        bbox=tuple(flag.geometry.bounds),
+        where=f"status IN ({statuses})",
+        columns=["status"],
+    )
+    if not shapely.intersects(flag.geometry, drawn.geometry.to_numpy()).any():
+        raise NoRoadDrawn(int(flag.name))
 
 
 def _rows_to_delete(gpkg, flag) -> list[int]:
