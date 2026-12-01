@@ -52,6 +52,8 @@ def _answer(request: dict) -> dict:
                 annotator=request["annotator"],
             )
             answer["deleted"] = list(deleted)
+            # Walk on to the next item in order, done or not.
+            review.go_past(gpkg, review.FLAGS_LAYER, request["fid"], queue_filter)
         case "review_tile":
             review.review_tile(
                 gpkg,
@@ -59,10 +61,17 @@ def _answer(request: dict) -> dict:
                 annotator=request["annotator"],
                 note=request.get("note"),
             )
-        case "back":
+            review.go_past(gpkg, review.TILES_LAYER, request["fid"], queue_filter)
+        case "previous":
             answer["moved"] = review.go_back(gpkg, queue_filter) is not None
-        case "forward":
+        case "next":
             answer["moved"] = review.go_forward(gpkg, queue_filter) is not None
+        case "back":
+            moved = review.go_back_to_undone(gpkg, queue_filter)
+            answer["moved"] = moved is not None
+        case "forward":
+            moved = review.go_forward_to_undone(gpkg, queue_filter)
+            answer["moved"] = moved is not None
         case "go_to":
             review.go_to(gpkg, request["kind"], request["fid"], queue_filter)
         case op:

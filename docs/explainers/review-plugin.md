@@ -18,12 +18,15 @@ The annotator opens a zone project, and a panel docked on the right shows one qu
 
 ## Details that matter
 
-- **The keys.** `A` accept and `X` reject a proposal, `R` real and `N` not a defect for a flag, `Q` needs_qgis for either, `T` or Enter in the note field to mark a tile reviewed, `B` back, `F` forward, `S` Sentinel-2 on or off. A key that does not fit the current item does nothing and says so.
+- **The keys.** `A` accept and `X` reject a proposal, `R` real and `N` not a defect for a flag, `Q` needs_qgis for either, `T` or Enter in the note field to mark a tile reviewed, `,` previous item and `.` next item, `B` back and `F` forward to the nearest item not done, `S` Sentinel-2 on or off. `N` was taken, so the one-step moves use the keys under `<` and `>`; Shift is not needed. A key that does not fit the current item does nothing and says so.
 - **The keys work while the panel has focus, and there they take priority over QGIS's.** QGIS binds S, T and R window-wide, to snapping, tracing and stream digitizing. Qt fires neither of two shortcuts that match one key. So the panel does not use shortcuts. It claims its keys from the `ShortcutOverride` event while focus is inside it. The note field is left out, so a note can hold those letters. A click on the map moves the focus away, and the keys go back to QGIS.
+- **A decision walks on in order.** After `decide` or `review_tile`, the service calls `review.go_past`, which stores the item after the decided one as the position, done or not. The core's own decision clears the position, as the CLI expects, and the service then sets it. So redoing a finished zone from item 4 is a run of decision keys. After the last item, `go_past` clears the position and the panel lands on the first item not done.
+- **The jump list.** An editable list under the item's place holds the whole filtered queue, one entry per item, named as the map labels flags (`3. #12 not_a_road? · real`). Picking an entry sends `go_to` with the item's kind and fid. Typing in it filters the entries by substring. Every state answer carries the queue as `items`, one short `[kind, fid, name, status]` list per item. The panel rebuilds the list only when the items' order changes, and otherwise rewrites the entries whose status changed.
+- **The jump list types its keys.** It is left out of the key capture, like the note field, so `#12` or `stub` can be typed. A click into it selects its text, so typing replaces the current entry instead of adding to it.
 - **Filters and hidden detectors.** The filters are three lists, one per `QueueFilter` field. Their values come from the service. Hidden detectors are listed as text, because hiding one takes a `detect` re-run, as [review-queue.md](review-queue.md) explains.
 - **A selected area is outlined, not filled.** Zone projects set no selection colour, so QGIS uses opaque white and fills a selected polygon with it. A selected `missing?` or `phantom?` flag, or a tile, then hides the imagery the annotator has to judge. When the panel opens a zone, `Zone.outline_selection` gives the flag-area and tile layers a selection symbol of a 0.8 mm yellow outline with no fill. Point flags keep QGIS's default selection.
 - **A closed panel does not move the map.** Opening a zone with the panel closed leaves the project's saved view.
-- **Each state request takes 0.08 s** on the synthetic zone, measured over 20 requests, because the service builds the queue three times. The first request also starts the service. Importing the review core took 0.5 s here.
+- **Each answer reads the zone once.** `_state` takes one `review.snapshot` and derives the queue, current item, progress and `needs_qgis` count from it. Before, it built the queue four times, and a step back or forward added a fifth read. A move (`previous`, `next`, `back`, `forward`, `go_to`) still reads once to move and once to answer. A decision reads more: the core's own reads, then `go_past`, then the answer. Not re-measured since: the old figure was 0.08 s per state request on the synthetic zone. The first request also starts the service. Importing the review core took 0.5 s.
 
 ## Why it's like this
 
@@ -39,6 +42,7 @@ The annotator opens a zone project, and a panel docked on the right shows one qu
 - **Only the panel fixes the selection style.** Observed. A zone opened without the plugin still draws a selected area as a white box. The packager could write the selection symbol into the project, but repackaging refuses zones with cleaning work, so the plugin sets it at run time.
 - **Every item turns the layers back on.** A layer the annotator hid comes back on the next item.
 - **Each call blocks QGIS.** The panel waits for each answer. Not measured on a zone with thousands of flags, where a slow call would freeze QGIS while it runs.
+- **Every answer carries the whole queue.** The jump list needs it. On a zone with thousands of flags, that is some hundreds of kilobytes of JSON per key. Not measured.
 - **The plugin finds layers by id.** It uses the ids `qgis_project` writes. A layer the annotator removed and added again gets a new id, and the panel no longer turns it on or selects in it.
 - **The plugin knows the decisions and item kinds.** `panel.ACTIONS` names `real`, `not_defect`, `needs_qgis` and the three kinds. A new decision or kind in the contract needs a change here too.
 - **The QGIS-side code is not checked by pyright.** Observed. `qgis.PyQt` re-exports PyQt5, which the repo venv lacks, so pyright cannot resolve the Qt names.
@@ -48,7 +52,7 @@ The annotator opens a zone project, and a panel docked on the right shows one qu
 - `cleaning/review_service.py`, `handle`, `serve`: the review service, one JSON line in and one out.
 - `cleaning/qgis_plugin/rosa_review_queue/client.py`, `ReviewClient`, `service_python`: starts the service and sends it requests. No QGIS import.
 - `cleaning/qgis_plugin/rosa_review_queue/zone.py`, `Zone`, `Zone.outline_selection`: finds the zone layers, saves hand edits, reloads, zooms, selects, and outlines selected areas.
-- `cleaning/qgis_plugin/rosa_review_queue/panel.py`, `ReviewPanel`, `ACTIONS`, `ReviewPanel.eventFilter`: the docked panel and its keys.
+- `cleaning/qgis_plugin/rosa_review_queue/panel.py`, `ReviewPanel`, `ACTIONS`, `ReviewPanel.eventFilter`, `ReviewPanel._render_jump`: the docked panel, its keys and the jump list.
 - `cleaning/qgis_plugin/rosa_review_queue/plugin.py`, `ReviewQueuePlugin`: the menu entry, the dock, and rebinding when a project opens or closes.
 - `cleaning/plugin_install.py`, `install`, and `cli.py`, `install_qgis_plugin`: copy the plugin into a QGIS profile.
 - `tests/sentinel2data/test_review_service.py`: the service's requests and refusals.

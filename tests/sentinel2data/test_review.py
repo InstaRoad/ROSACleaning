@@ -555,6 +555,18 @@ def test_going_back_from_the_first_item_or_forward_from_the_last_stays_put(zone)
     assert review.current_item(zone) == queue[-1]
 
 
+def test_going_to_an_item_stores_it_as_the_position_until_a_decision(zone):
+    queue = review.build_queue(zone)
+    assert review.go_to(zone, queue[4].kind, queue[4].fid) == queue[4]
+    assert review.current_item(zone) == queue[4]
+    assert review.go_back(zone) == queue[3]
+    review.decide_flag(zone, queue[3].fid, "not_defect", annotator="Thandi")
+    assert review.current_item(zone) == queue[0]
+    tile = next(i for i in queue if i.kind == "tile")
+    with pytest.raises(ValueError, match="no tile"):
+        review.go_to(zone, "tile", tile.fid, review.QueueFilter(kind="flag"))
+
+
 def test_going_back_under_a_filter_steps_through_the_filtered_queue(zone):
     tiles = review.QueueFilter(kind="tile")
     first, second = kept_tiles(zone)

@@ -176,7 +176,7 @@ with ReviewClient(service_python) as client:
     panel.body.setFocus()
     app.processEvents()
     before = panel.state["index"]
-    for key in (Qt.Key.Key_S, Qt.Key.Key_B):
+    for key in (Qt.Key.Key_S, Qt.Key.Key_Comma):
         QTest.keyClick(app.focusWidget(), key)
         app.processEvents()
     report["panel_keys"] = {

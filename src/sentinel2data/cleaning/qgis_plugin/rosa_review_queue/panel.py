@@ -3,10 +3,11 @@ service. It holds no review logic: every key sends one request and the panel
 shows the state that comes back."""
 
 from qgis.core import QgsApplication
-from qgis.PyQt.QtCore import QEvent, Qt
+from qgis.PyQt.QtCore import QEvent, Qt, QTimer
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDockWidget,
     QFormLayout,
     QGridLayout,
@@ -21,7 +22,7 @@ from .client import ReviewClient, ServiceError
 from .zone import HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
-# What it does is a decision for a flag, or "tile", "back" or "forward".
+# What it does is a decision for a flag, "tile", or one of MOVES.
 ACTIONS = {
     "A": ("Accept", ("proposal",), "real"),
     "X": ("Reject", ("proposal",), "not_defect"),
@@ -29,9 +30,15 @@ ACTIONS = {
     "N": ("Not a defect", ("flag",), "not_defect"),
     "Q": ("Needs QGIS", ("proposal", "flag"), "needs_qgis"),
     "T": ("Reviewed", ("tile",), "tile"),
-    "B": ("Back", ("proposal", "flag", "tile", None), "back"),
-    "F": ("Forward", ("proposal", "flag", "tile"), "forward"),
+    ",": ("Previous item", ("proposal", "flag", "tile", None), "previous"),
+    ".": ("Next item", ("proposal", "flag", "tile"), "next"),
+    "B": ("Back to undone", ("proposal", "flag", "tile"), "back"),
+    "F": ("Forward to undone", ("proposal", "flag", "tile"), "forward"),
 }
+
+# Moves write nothing: previous and next step one item, back and forward
+# step to the nearest item not done.
+MOVES = ("previous", "next", "back", "forward")
 
 # Turns the Sentinel-2 RGB on or off.
 S2_KEY = "S"
@@ -72,9 +79,23 @@ class ReviewPanel(QDockWidget):
             self.annotator_label,
             self.item_label,
             self.position_label,
-            self.progress_label,
         ):
             layout.addWidget(label)
+
+        # Jump to any item of the queue: pick it from the list, or type part
+        # of its name ("#12", "stub") and pick a match.
+        self.jump = QComboBox()
+        self.jump.setEditable(True)
+        self.jump.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.jump.setMaxVisibleItems(20)
+        self.jump.lineEdit().setPlaceholderText("Jump to item: #flag number or type")
+        completer = self.jump.completer()
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.jump.activated.connect(self._jump)
+        self._entries: list = []
+        layout.addWidget(self.jump)
+        layout.addWidget(self.progress_label)
 
         buttons = QGridLayout()
         self.buttons = {}
@@ -116,17 +137,28 @@ class ReviewPanel(QDockWidget):
         layout.addStretch()
         self.body = body
         self.setWidget(body)
-        # The keys work while the panel has focus, except in the note field.
+        # The keys work while the panel has focus, except in the note field
+        # and the jump list, where they are typed.
         for widget in (body, *body.findChildren(QWidget)):
-            if widget is not self.note:
+            if widget is not self.note and not (
+                widget is self.jump or self.jump.isAncestorOf(widget)
+            ):
                 widget.installEventFilter(self)
+        self.jump.lineEdit().installEventFilter(self)
         self.bind(None)
 
     def eventFilter(self, watched, event):  # QObject calls it by this name
         """Take the panel's keys before QGIS's own shortcuts see them. QGIS
         binds S, T and R window-wide, and Qt fires neither of two shortcuts
         that match one key, so the panel claims the key instead: accepting the
-        ShortcutOverride makes Qt deliver it as a key press."""
+        ShortcutOverride makes Qt deliver it as a key press.
+
+        In the jump list's text, a click selects the whole entry, so typing
+        replaces it, and every key is typed."""
+        if watched is self.jump.lineEdit():
+            if event.type() == QEvent.Type.FocusIn:
+                QTimer.singleShot(0, watched.selectAll)
+            return super().eventFilter(watched, event)
         if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return super().eventFilter(watched, event)
         key = event.text().upper()
@@ -172,16 +204,23 @@ class ReviewPanel(QDockWidget):
         if kind not in kinds:
             self._say(f"{key} does not apply to {_kind_name(kind)}.", error=True)
             return
-        if what in ("back", "forward"):
+        if what in MOVES:
             self._send(what)
             return
-        assert item is not None  # only back acts with no item
+        assert item is not None  # only previous acts with no item
         if what == "tile":
             note = self.note.text().strip() or None
             if self._send("review_tile", writes=True, fid=item["fid"], note=note):
                 self.note.clear()
         else:
             self._send("decide", writes=True, fid=item["fid"], decision=what)
+
+    def _jump(self, index: int):
+        """Go to the item picked in the jump list."""
+        if self.zone is None or not 0 <= index < len(self._entries):
+            return
+        kind, fid, _, _ = self._entries[index]
+        self._send("go_to", kind=kind, fid=fid)
 
     def _send(self, op: str, writes: bool = False, **args) -> bool:
         """Send one request and show the state it answers with. A write saves
@@ -213,7 +252,11 @@ class ReviewPanel(QDockWidget):
             return False
         self.state = answer["state"]
         if answer.get("moved") is False:
-            self._say("No item that way.")
+            self._say(
+                "No item left to do that way."
+                if op in ("back", "forward")
+                else "No item that way."
+            )
         elif answer.get("deleted"):
             self._say(f"Deleted label rows {', '.join(map(str, answer['deleted']))}.")
         else:
@@ -246,6 +289,7 @@ class ReviewPanel(QDockWidget):
         for key, (_, kinds, _) in ACTIONS.items():
             self.buttons[key].setEnabled(state is not None and kind in kinds)
         self.note.setEnabled(kind == "tile")
+        self._render_jump(state)
         if state is None:
             for label in (self.item_label, self.position_label, self.progress_label):
                 label.setText("")
@@ -273,6 +317,23 @@ class ReviewPanel(QDockWidget):
                     box.addItem(value, value)
                 box.blockSignals(False)
 
+    def _render_jump(self, state: dict | None):
+        """List the queue in the jump list, on the current item. Rewrites
+        only the entries that changed, as most answers change one or none."""
+        entries = state["items"] if state else []
+        self.jump.blockSignals(True)
+        if [e[:2] for e in entries] != [e[:2] for e in self._entries]:
+            self.jump.clear()
+            self.jump.addItems([_entry_text(n, e) for n, e in enumerate(entries)])
+        else:
+            for n, (new, old) in enumerate(zip(entries, self._entries)):
+                if new != old:
+                    self.jump.setItemText(n, _entry_text(n, new))
+        self._entries = entries
+        self.jump.setEnabled(bool(entries))
+        self.jump.setCurrentIndex(state["index"] if state and state["item"] else -1)
+        self.jump.blockSignals(False)
+
     def _say(self, text: str, error: bool = False):
         self.message.setStyleSheet("color: #c0392b;" if error else "")
         self.message.setText(text)
@@ -295,3 +356,14 @@ def _describe(item: dict | None) -> str:
         f"<b>{what}: {item['type']}</b> from {item['detector']} ({item['source']}), "
         f"flag {item['fid']}, {item['decision']}"
     )
+
+
+def _entry_text(n: int, entry: list) -> str:
+    """A jump list entry, numbered as the panel counts items and named as the
+    map labels flags: "3. #12 not_a_road? · real"."""
+    kind, fid, name, status = entry
+    if kind == "tile":
+        text = f"{n + 1}. Tile {name}"
+    else:
+        text = f"{n + 1}. #{fid} {name}" + (" (proposal)" if kind == "proposal" else "")
+    return text + (f" · {status}" if status and status != "pending" else "")

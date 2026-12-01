@@ -81,19 +81,54 @@ def test_a_refused_request_answers_with_the_error_and_writes_nothing(
     assert_same_rows(read(zone, "flags"), before)
 
 
-def test_back_and_forward_step_through_the_queue_and_say_when_they_cannot(zone):
+def test_previous_and_next_step_one_item_and_say_when_they_cannot(zone):
     first, second = review.build_queue(zone)[:2]
     ask(zone, "decide", fid=first.fid, decision="not_defect", annotator="Thandi")
 
-    back = ask(zone, "back")
-    assert (back["moved"], back["state"]["item"]["fid"], back["state"]["index"]) == (
+    previous = ask(zone, "previous")
+    assert (
+        previous["moved"],
+        previous["state"]["item"]["fid"],
+        previous["state"]["index"],
+    ) == (True, first.fid, 0)
+    assert ask(zone, "previous")["moved"] is False
+    following = ask(zone, "next")
+    assert (following["moved"], following["state"]["item"]["fid"]) == (
         True,
-        first.fid,
-        0,
+        second.fid,
     )
+
+
+def test_back_and_forward_skip_to_the_nearest_item_not_done(zone):
+    queue = review.build_queue(zone)
+    for item in (queue[1], queue[2]):
+        ask(zone, "decide", fid=item.fid, decision="not_defect", annotator="Thandi")
+    ask(zone, "go_to", kind=queue[3].kind, fid=queue[3].fid)
+
+    back = ask(zone, "back")
+    assert (back["moved"], back["state"]["index"]) == (True, 0)
     assert ask(zone, "back")["moved"] is False
     forward = ask(zone, "forward")
-    assert (forward["moved"], forward["state"]["item"]["fid"]) == (True, second.fid)
+    assert (forward["moved"], forward["state"]["index"]) == (True, 3)
+
+
+def test_a_decision_walks_on_to_the_next_item_even_when_it_is_done(zone):
+    queue = review.build_queue(zone)
+    for item in queue[:3]:
+        ask(zone, "decide", fid=item.fid, decision="not_defect", annotator="Thandi")
+    ask(zone, "go_to", kind=queue[0].kind, fid=queue[0].fid)
+
+    answer = ask(zone, "decide", fid=queue[0].fid, decision="real", annotator="Thandi")
+    assert answer["state"]["index"] == 1  # done, but next in order
+
+
+def test_a_decision_on_the_last_item_goes_to_the_first_not_done(zone):
+    queue = review.build_queue(zone, review.QueueFilter(kind="tile"))
+    last = queue[-1]
+    answer = ask(
+        zone, "review_tile", fid=last.fid, annotator="Thandi", filter={"kind": "tile"}
+    )
+    assert answer["state"]["item"]["fid"] == queue[0].fid
 
 
 def test_reviewing_a_tile_stores_the_note_under_the_filter_given(zone):
@@ -132,3 +167,37 @@ def test_state_lists_the_filter_choices_hidden_detectors_and_needs_qgis_count(
         "flag_type": ["gap", "stub", "duplicate", "crossing", "missing?", "phantom?"],
         "source": ["labels", "overture"],
     }
+
+
+def test_state_lists_every_queue_item_for_the_jump_list(zone):
+    queue = review.build_queue(zone)
+    first = queue[0]
+    ask(zone, "decide", fid=first.fid, decision="real", annotator="Thandi")
+    items = ask(zone, "state")["state"]["items"]
+    assert [(kind, fid) for kind, fid, _, _ in items] == [
+        (i.kind, i.fid) for i in queue
+    ]
+    assert items[0] == ["proposal", first.fid, first.type, "real"]
+    tile = next(i for i in queue if i.kind == "tile")
+    assert ["tile", tile.fid, tile.tile_id, ""] in items
+
+
+def test_go_to_jumps_to_any_item_and_refuses_one_outside_the_queue(zone):
+    queue = review.build_queue(zone)
+    target = queue[-1]
+    answer = ask(zone, "go_to", kind=target.kind, fid=target.fid)
+    assert (answer["state"]["item"]["fid"], answer["state"]["index"]) == (
+        target.fid,
+        len(queue) - 1,
+    )
+    tile = next(i for i in queue if i.kind == "tile")
+    refused = handle(
+        {
+            "op": "go_to",
+            "gpkg": str(zone),
+            "kind": tile.kind,
+            "fid": tile.fid,
+            "filter": {"kind": "flag"},
+        }
+    )
+    assert (refused["ok"], refused["error_type"]) == (False, "ValueError")

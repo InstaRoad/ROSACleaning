@@ -33,6 +33,7 @@ The panel shows, from top to bottom:
 - the current item, for example "Flag: stub from stub (labels), flag 12, pending". That number is the
   flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on
 - the item's place in the queue, for example "Item 4 of 37"
+- the jump list, which lists every item in the queue. See [Jump to an item](#jump-to-an-item)
 - progress: items done, flags decided, kept tiles reviewed, and how many flags are marked `needs_qgis`
 - one button per key, the tile note field, the Sentinel-2 checkbox, the filters and **Reload queue**
 
@@ -53,7 +54,15 @@ The filtered queue keeps the usual order. A flag type or a source filter leaves 
 
 Below the filters, the panel lists any hidden detectors. The team lead hides a detector in the detector config, and its flags then stay out of the queue and out of progress. You cannot show a hidden detector from the panel.
 
-**Reload queue** reads the queue again from the zone.
+**Reload queue** reads the queue again from the zone. Use it after you change the zone outside the panel, for example after a `detect` re-run.
+
+## Jump to an item
+
+The jump list below the item's place lists the queue in order, named as the map labels flags, for example `3. #12 not_a_road? · real`. A tile shows as `40. Tile r2c3 · reviewed`. Pick an entry, and the panel goes straight to that item. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. The list follows the filters, so it holds only the filtered queue.
+
+While you type in the jump list, the panel's keys type letters. Picking an item moves focus back to the panel, and the keys work again.
+
+A jump writes no decision. Your next decision takes you on to the item after the one you decided, so to redo a zone from its 4th item, jump to item 4 and keep pressing decision keys.
 
 On each item, the panel turns these layers back on: NGI aerial, raw labels, labels, both flag layers and tiles. A layer you hid comes back on the next item. The Sentinel-2 RGB starts off and follows the checkbox and `S`. It lies above the aerial imagery, so while it is on, it hides the aerial imagery.
 
@@ -151,8 +160,10 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `Q` | Proposal or flag | Needs QGIS. Leaves the fix for plain QGIS editing |
 | `T` | Kept tile | Reviewed, with the note if you typed one |
 | Enter | Kept tile, in the note field | Reviewed, with the note |
-| `B` | Any | Back to the previous item |
-| `F` | Any | Forward to the next item |
+| `,` | Any | Previous item, one step back in queue order |
+| `.` | Any | Next item, one step forward in queue order |
+| `B` | Any | Back to the nearest earlier item that is not done |
+| `F` | Any | Forward to the nearest later item that is not done |
 | `S` | Any | Sentinel-2 RGB on or off |
 
 Each key also has a button in the panel. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." The panel ignores keys pressed with Ctrl, Alt or Shift, and QGIS gets them.
@@ -176,12 +187,14 @@ Every write records your computer account's full name as the annotator. If the a
 
 To change a decision:
 
-1. Press `B` until you reach the item.
+1. Pick the item in the jump list, or press `,` until you reach it.
 2. Press the key for the new decision.
 
 The panel undoes the old decision first. A road the old `R` deleted comes back, and a connector you accepted turns back into a proposal. A road you edited in QGIS after the old decision keeps your edit.
 
-`B` and `F` write no decision. A decision always takes you to the first item that is not done. So `F` past a pending item skips it, and your next decision brings you back to it.
+`,`, `.`, `B`, `F` and the jump list write no decision.
+
+After a decision, the panel goes to the next item in queue order, even one that is already done. So after you change a decision, you carry on through the items after it. Press `F` to skip ahead to the next item that is not done. After the last item, the panel goes to the first item that is not done, or says that every item is done.
 
 ## Items that need QGIS
 

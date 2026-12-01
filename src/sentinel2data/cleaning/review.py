@@ -296,9 +296,9 @@ def current_item(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | N
     """The item the annotator is on: the stored position, when it is in the
     queue, or else the first item that is not done. None when all are done.
 
-    The position is stored by ``go_back``, ``go_forward`` and ``go_to`` and
-    cleared by every decision, so reopening the zone resumes where the
-    annotator was."""
+    The position is stored by the ``go_*`` functions and cleared by every
+    decision, so reopening the zone resumes where the annotator was. The
+    review service then stores the next item with ``go_past``."""
     return snapshot(gpkg).current(queue_filter)
 
 
@@ -326,6 +326,55 @@ def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | Non
     following = queue[queue.index(current) + 1]
     _store_position(gpkg, following)
     return following
+
+
+def go_back_to_undone(
+    gpkg, queue_filter: QueueFilter | None = None
+) -> QueueItem | None:
+    """Step to the nearest item before the current one that is not done and
+    store it as the position. None, and no move, when there is none."""
+    snap = snapshot(gpkg)
+    queue = snap.queue(queue_filter)
+    current = _current(snap.position, queue)
+    at = len(queue) if current is None else queue.index(current)
+    item = next((i for i in reversed(queue[:at]) if not i.done), None)
+    if item is not None:
+        _store_position(gpkg, item)
+    return item
+
+
+def go_forward_to_undone(
+    gpkg, queue_filter: QueueFilter | None = None
+) -> QueueItem | None:
+    """Step to the nearest item after the current one that is not done and
+    store it as the position. None, and no move, when there is none."""
+    snap = snapshot(gpkg)
+    queue = snap.queue(queue_filter)
+    current = _current(snap.position, queue)
+    if current is None:
+        return None
+    after = queue[queue.index(current) + 1 :]
+    item = next((i for i in after if not i.done), None)
+    if item is not None:
+        _store_position(gpkg, item)
+    return item
+
+
+def go_past(
+    gpkg, layer: str, fid: int, queue_filter: QueueFilter | None = None
+) -> QueueItem | None:
+    """Store the item after the one on ``layer`` with ``fid`` as the
+    position, done or not, so decisions walk the queue in order. At the last
+    item, or one not in the queue, clear the position instead, so the
+    current item is the first not done. Returns the stored item."""
+    queue = snapshot(gpkg).queue(queue_filter)
+    at = next((n for n, i in enumerate(queue) if _item_key(i) == (layer, fid)), None)
+    if at is None or at == len(queue) - 1:
+        with _writing(gpkg) as con:
+            _clear_position(con)
+        return None
+    _store_position(gpkg, queue[at + 1])
+    return queue[at + 1]
 
 
 def go_to(
