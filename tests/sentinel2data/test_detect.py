@@ -184,7 +184,11 @@ def test_each_run_is_recorded_with_the_config_it_used(zones, tmp_path):
     assert len(runs) == 2
     configs = [json.loads(c) for c in runs["config"]]
     assert configs[0] == base_config()
-    assert configs[1]["stub"] == {"enabled": True, "hidden": False, "max_length_m": 20.0}
+    assert configs[1]["stub"] == {
+        "enabled": True,
+        "hidden": False,
+        "max_length_m": 20.0,
+    }
     assert all(pd.Timestamp(t).tzinfo is not None for t in runs["run_at"])
 
 
@@ -306,21 +310,23 @@ def test_tightening_keeps_decided_flags_and_drops_only_pending_ones(zones, tmp_p
     assert after.loc[still_found, "decision"] == "pending"
 
 
-def test_a_pending_flag_whose_roads_changed_is_replaced_with_the_current_raw_ids(
+def test_correcting_the_labels_never_changes_what_a_rerun_finds(
     zones, tmp_path, shared_synthetic_zone
 ):
-    # An isolated branch of two rows, flagged at its start. Deleting its last
-    # row leaves the start, and so the flag location, where it was.
+    # Detectors read the raw_labels snapshot, so deleting a labels row, here
+    # the last row of an isolated two-row branch, changes no flag.
     first, last = shared_synthetic_zone.cases["split_dead_end"].geometries
     run_detect(zones, "--detector-config", long_config(tmp_path))
+    before = read_flags_by_fid(zones)
+    assert flags_near(read_flags(zones), first)["raw_ids"].tolist() == [
+        ",".join(map(str, sorted([raw_id_of(zones, first), raw_id_of(zones, last)])))
+    ]
     labels = pyogrio.read_dataframe(gpkg(zones), layer="labels", fid_as_index=True)
     last_fid = labels.index[labels["raw_id"] == raw_id_of(zones, last)]
     update_in_place(zones, "labels", "status", "deleted", last_fid)
 
     run_detect(zones, "--detector-config", long_config(tmp_path))
-    assert flags_near(read_flags(zones), first)["raw_ids"].tolist() == [
-        str(raw_id_of(zones, first))
-    ]
+    pd.testing.assert_frame_equal(read_flags_by_fid(zones), before)
 
 
 def test_tightening_until_nothing_is_found_removes_every_pending_flag(zones, tmp_path):

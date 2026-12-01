@@ -27,9 +27,9 @@ from sentinel2data.cleaning.contract import (
     FLAGS_LAYER,
     LABELS_LAYER,
     PENDING,
+    RAW_LABELS_LAYER,
     ROAD_BUFFER,
     ROAD_SCALE,
-    ROAD_STATUSES,
     TILES_LAYER,
     is_pending_detector_output,
 )
@@ -67,13 +67,12 @@ def find_packaged_zones(zones_dir) -> dict:
 
 
 def load_zone(gpkg) -> Zone:
-    labels = pyogrio.read_dataframe(gpkg, layer=LABELS_LAYER, fid_as_index=True)
+    """The zone as detectors see it: the frozen ``raw_labels`` snapshot the
+    packager wrote, never the ``labels`` annotators edit. So a correction never
+    changes what a re-run finds."""
+    raw = pyogrio.read_dataframe(gpkg, layer=RAW_LABELS_LAYER, fid_as_index=True)
     tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER)
-    roads = labels[
-        labels["status"].isin(ROAD_STATUSES)
-        & ~labels.geometry.is_empty
-        & labels.geometry.notna()
-    ]
+    roads = raw[~raw.geometry.is_empty & raw.geometry.notna()]
     roads = roads.explode(index_parts=False)
     # Real zones store LineString Z; flags are 2D locations.
     roads = roads.set_geometry(shapely.force_2d(roads.geometry.values), crs=roads.crs)

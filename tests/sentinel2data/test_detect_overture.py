@@ -10,6 +10,7 @@ labels are matched and only the test's own roads can produce flags.
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyogrio
 import shapely
 import yaml
 from shapely import affinity
@@ -24,10 +25,12 @@ from tests.sentinel2data.synthetic_zone import (
 from tests.sentinel2data.test_detect import (
     DEFAULT_CONFIG,
     decide,
+    gpkg,
     raw_id_of,
     read_flags,
     read_flags_by_fid,
     run_detect,
+    update_in_place,
 )
 
 # r0_c1 is kept; cols 128-255, rows 0-127.
@@ -167,10 +170,35 @@ def test_switching_a_class_off_removes_its_missing_flags(
     assert flags.empty
 
 
-def test_a_class_switched_off_by_default_gets_no_missing_flag(
+def test_a_class_not_listed_gets_no_missing_flag(
+    zones, tmp_path, shared_synthetic_zone
+):
+    roads = [*label_copies(shared_synthetic_zone), ("service", LONG_ROAD)]
+    assert detect_overture(zones, tmp_path, roads).empty
+
+
+def test_a_track_with_no_label_gets_a_missing_flag_by_default(
     zones, tmp_path, shared_synthetic_zone
 ):
     roads = [*label_copies(shared_synthetic_zone), ("track", LONG_ROAD)]
+    assert detect_overture(zones, tmp_path, roads)["type"].tolist() == ["missing?"]
+
+
+def test_a_label_an_annotator_deleted_gets_no_missing_flag(
+    zones, tmp_path, shared_synthetic_zone
+):
+    # Overture has the 720 m split_dead_end road, and the raw labels have it.
+    # Deleting it from the labels, as a not-a-road decision does, must not make
+    # Overture's copy look missing: detectors read the raw_labels snapshot.
+    roads = label_copies(shared_synthetic_zone)
+    labels = pyogrio.read_dataframe(gpkg(zones), layer="labels", fid_as_index=True)
+    ids = [
+        raw_id_of(zones, g)
+        for g in shared_synthetic_zone.cases["split_dead_end"].geometries
+    ]
+    update_in_place(
+        zones, "labels", "status", "deleted", labels.index[labels["raw_id"].isin(ids)]
+    )
     assert detect_overture(zones, tmp_path, roads).empty
 
 

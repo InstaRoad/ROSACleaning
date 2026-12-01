@@ -46,14 +46,20 @@ def zone_line(*pixels):
 
 
 def add_roads(zones, *lines):
-    """Append ``added`` label rows, the way an annotator draws new roads."""
-    labels = pyogrio.read_dataframe(gpkg(zones), layer="labels")
-    new = labels.iloc[[0] * len(lines)].reset_index(drop=True)
-    for column in new.columns.drop(["geometry", "status"]):
-        new[column] = None
-    new["status"] = "added"
-    new = new.set_geometry(list(lines), crs=labels.crs)
-    pyogrio.write_dataframe(new, gpkg(zones), layer="labels", append=True)
+    """Add ``lines`` to the zone as if the packager had found them: rows of the
+    ``raw_labels`` snapshot the detectors read, with new raw_ids, mirrored as
+    ``kept`` labels rows."""
+    raw = pyogrio.read_dataframe(gpkg(zones), layer="raw_labels")
+    new = raw.iloc[[0] * len(lines)].reset_index(drop=True)
+    new = new.set_geometry(list(lines), crs=raw.crs)
+    new["raw_id"] = int(raw["raw_id"].max()) + 1 + pd.RangeIndex(len(lines))
+    pyogrio.write_dataframe(new, gpkg(zones), layer="raw_labels", append=True)
+    labels = pyogrio.read_dataframe(gpkg(zones), layer="labels", max_features=1)
+    mirror = new.assign(**{c: None for c in labels.columns if c not in new.columns})
+    mirror["status"] = "kept"
+    pyogrio.write_dataframe(
+        mirror[list(labels.columns)], gpkg(zones), layer="labels", append=True
+    )
 
 
 def near(flags, geom, distance=1.0) -> gpd.GeoDataFrame:

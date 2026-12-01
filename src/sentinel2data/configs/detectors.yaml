@@ -62,8 +62,10 @@ overture:
     residential: true
     living_street: true
     unclassified: true
-    # Faint vehicle tracks are not roads under the ROSA definition.
-    track: false
+    # Overture (OSM) tags many real gravel roads in rural zones as track. The
+    # annotator rejects a faint vehicle track (N), which is not a road under
+    # the ROSA definition.
+    track: true
 
 # Duplicate, flag only: a road row with at least min_overlap_share of its
 # length within max_distance_m of one other row. Rows shorter than

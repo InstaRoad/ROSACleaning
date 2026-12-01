@@ -114,7 +114,7 @@ The review queue reads `hidden` from the zone's latest run. After you change `hi
 A detector is a function that reads one zone and the config and returns its flags. The [detectors explainer](../explainers/detectors.md) describes the detectors that exist and how the runner merges their flags. All the code named below is in `src/sentinel2data/cleaning/`.
 
 1. **Write the function** in `detectors.py`, with the `Detector` signature `(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame`. A `Zone` holds:
-    - `roads`, the label rows with status `kept`, `modified` or `added`, one 2D LineString each, indexed by labels fid, with their `raw_id`.
+    - `roads`, the `raw_labels` rows, one 2D LineString each, indexed by raw_labels fid, with their `raw_id`. This is the snapshot from before any cleaning. Detectors never read the `labels` that annotators edit, so a correction never changes a flag.
     - `kept_area`, the union of the kept tiles. Use `zone.in_kept_tiles` to keep only flags that lie inside or touch a kept tile.
     - `boundary`, the zone outline. Use `zone.on_boundary` to skip ends that the zone edge cut.
 

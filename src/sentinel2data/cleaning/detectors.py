@@ -1,6 +1,7 @@
 """Detectors: model-agnostic checks that flag suspected defects in a zone.
 
-Each detector takes a ``Zone`` (read from the zone GeoPackage only) and the
+Each detector takes a ``Zone`` (read from the zone GeoPackage's frozen
+``raw_labels`` snapshot only) and the
 ``DetectorConfig``, and returns the flags it places, one row per suspected
 defect with ``flag_key``, ``type``, ``source``, ``raw_ids`` and a location
 geometry. The runner in ``detect`` adds the rest of the flag fields. Queries
@@ -145,9 +146,9 @@ def _parse_mapping(kinds, raw, where):
 class Zone:
     """What detectors see of a zone GeoPackage.
 
-    ``roads`` holds the label rows that are roads now, one 2D LineString each,
-    indexed by labels fid. ``kept_area`` is the union of the kept tiles, and
-    ``boundary`` the zone outline.
+    ``roads`` holds the ``raw_labels`` rows, the snapshot from before any
+    cleaning, one 2D LineString each, indexed by raw_labels fid. ``kept_area``
+    is the union of the kept tiles, and ``boundary`` the zone outline.
     """
 
     roads: gpd.GeoDataFrame

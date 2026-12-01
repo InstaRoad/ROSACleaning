@@ -157,6 +157,60 @@ class Progress:
         return self.total - self.done
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    """One read of a zone's review state: every item, hidden detectors' flags
+    included, the hidden detectors and the stored position. The queue, the
+    current item, progress and the ``needs_qgis`` list all come from it, so a
+    caller that needs several of them reads the GeoPackage once."""
+
+    items: tuple[QueueItem, ...]
+    hidden: frozenset[str]
+    position: tuple[str, int] | None
+
+    def queue(self, queue_filter: QueueFilter | None = None) -> list[QueueItem]:
+        """See ``build_queue``."""
+        return [
+            i
+            for i in self.items
+            if not (isinstance(i, FlagItem) and i.detector in self.hidden)
+            and (queue_filter is None or queue_filter.keeps(i))
+        ]
+
+    def current(self, queue_filter: QueueFilter | None = None) -> QueueItem | None:
+        """See ``current_item``."""
+        return _current(self.position, self.queue(queue_filter))
+
+    def progress(self) -> Progress:
+        """See ``progress``."""
+        queue = self.queue()
+        flags = [i for i in queue if isinstance(i, FlagItem)]
+        tiles = [i for i in queue if isinstance(i, TileItem)]
+        return Progress(
+            flags_decided=sum(i.done for i in flags),
+            flags_total=len(flags),
+            tiles_reviewed=sum(i.done for i in tiles),
+            tiles_kept=len(tiles),
+        )
+
+    def needs_qgis(self) -> list[FlagItem]:
+        """See ``needs_qgis_items``."""
+        return [
+            i
+            for i in self.items
+            if isinstance(i, FlagItem) and i.decision == "needs_qgis"
+        ]
+
+
+def snapshot(gpkg) -> Snapshot:
+    """Read the zone's review state once (see ``Snapshot``)."""
+    return Snapshot(
+        items=tuple(_all_items(gpkg)),
+        hidden=frozenset(hidden_detectors(gpkg)),
+        position=_read_position(gpkg),
+    )
+
+
 def build_queue(gpkg, queue_filter: QueueFilter | None = None) -> list[QueueItem]:
     """Every proposal, then every other flag, then every kept tile, each in
     spatial order, keeping only the items ``queue_filter`` keeps.
@@ -166,13 +220,7 @@ def build_queue(gpkg, queue_filter: QueueFilter | None = None) -> list[QueueItem
     when it lies on a shared edge), and inside a tile flags go north to south,
     then west to east. Ties go by fid.
     """
-    hidden = hidden_detectors(gpkg)
-    return [
-        i
-        for i in _all_items(gpkg)
-        if not (isinstance(i, FlagItem) and i.detector in hidden)
-        and (queue_filter is None or queue_filter.keeps(i))
-    ]
+    return snapshot(gpkg).queue(queue_filter)
 
 
 def hidden_detectors(gpkg) -> set[str]:
@@ -241,27 +289,25 @@ def _all_items(gpkg) -> list[QueueItem]:
 def needs_qgis_items(gpkg) -> list[FlagItem]:
     """Every flag marked ``needs_qgis``, in queue order, hidden detectors'
     flags included: a hidden flag marked so still needs fixing in QGIS."""
-    return [
-        i
-        for i in _all_items(gpkg)
-        if isinstance(i, FlagItem) and i.decision == "needs_qgis"
-    ]
+    return snapshot(gpkg).needs_qgis()
 
 
 def current_item(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
     """The item the annotator is on: the stored position, when it is in the
     queue, or else the first item that is not done. None when all are done.
 
-    The position is stored by ``go_back`` and ``go_forward`` and cleared by
-    every decision, so reopening the zone resumes where the annotator was."""
-    return _current(gpkg, build_queue(gpkg, queue_filter))
+    The position is stored by ``go_back``, ``go_forward`` and ``go_to`` and
+    cleared by every decision, so reopening the zone resumes where the
+    annotator was."""
+    return snapshot(gpkg).current(queue_filter)
 
 
 def go_back(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
     """Step to the item before the current one and store it as the position.
     When every item is done, the last item. None, and no move, at the first."""
-    queue = build_queue(gpkg, queue_filter)
-    current = _current(gpkg, queue)
+    snap = snapshot(gpkg)
+    queue = snap.queue(queue_filter)
+    current = _current(snap.position, queue)
     at = len(queue) if current is None else queue.index(current)
     if at == 0:
         return None
@@ -272,8 +318,9 @@ def go_back(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
 def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
     """Step to the item after the current one and store it as the position.
     None, and no move, at the last item or when every item is done."""
-    queue = build_queue(gpkg, queue_filter)
-    current = _current(gpkg, queue)
+    snap = snapshot(gpkg)
+    queue = snap.queue(queue_filter)
+    current = _current(snap.position, queue)
     if current is None or current == queue[-1]:
         return None
     following = queue[queue.index(current) + 1]
@@ -281,8 +328,22 @@ def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | Non
     return following
 
 
-def _current(gpkg, queue: list[QueueItem]) -> QueueItem | None:
-    position = _read_position(gpkg)
+def go_to(
+    gpkg, kind: str, fid: int, queue_filter: QueueFilter | None = None
+) -> QueueItem:
+    """Jump to the queue item of ``kind`` and ``fid`` and store it as the
+    position. Refuses an item that is not in the (filtered) queue."""
+    queue = snapshot(gpkg).queue(queue_filter)
+    item = next((i for i in queue if i.kind == kind and i.fid == fid), None)
+    if item is None:
+        raise ValueError(f"no {kind} with fid {fid} in this queue")
+    _store_position(gpkg, item)
+    return item
+
+
+def _current(
+    position: tuple[str, int] | None, queue: list[QueueItem]
+) -> QueueItem | None:
     stored = next((i for i in queue if _item_key(i) == position), None)
     return stored or next((i for i in queue if not i.done), None)
 
@@ -525,15 +586,7 @@ def review_tile(gpkg, fid: int, *, annotator: str, note: str | None = None):
 
 def progress(gpkg) -> Progress:
     """Flags decided and kept tiles reviewed, out of the zone's queue."""
-    queue = build_queue(gpkg)
-    flags = [i for i in queue if isinstance(i, FlagItem)]
-    tiles = [i for i in queue if isinstance(i, TileItem)]
-    return Progress(
-        flags_decided=sum(i.done for i in flags),
-        flags_total=len(flags),
-        tiles_reviewed=sum(i.done for i in tiles),
-        tiles_kept=len(tiles),
-    )
+    return snapshot(gpkg).progress()
 
 
 def _checked_annotator(annotator) -> str:

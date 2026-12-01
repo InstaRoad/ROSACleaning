@@ -63,29 +63,41 @@ def _answer(request: dict) -> dict:
             answer["moved"] = review.go_back(gpkg, queue_filter) is not None
         case "forward":
             answer["moved"] = review.go_forward(gpkg, queue_filter) is not None
+        case "go_to":
+            review.go_to(gpkg, request["kind"], request["fid"], queue_filter)
         case op:
             raise ValueError(f"unknown op {op!r}")
     return answer | {"state": _state(gpkg, queue_filter)}
 
 
 def _state(gpkg, queue_filter) -> dict:
-    queue = review.build_queue(gpkg, queue_filter)
-    item = review.current_item(gpkg, queue_filter)
-    p = review.progress(gpkg)
+    snap = review.snapshot(gpkg)  # the one read of the zone for this answer
+    queue = snap.queue(queue_filter)
+    item = snap.current(queue_filter)
+    p = snap.progress()
     return {
         "item": None if item is None else _item(item),
         "index": len(queue) if item is None else queue.index(item),
         "length": len(queue),
+        "items": [_entry(i) for i in queue],
         "progress": {
             "done": p.done,
             "total": p.total,
             "remaining": p.remaining,
             **dataclasses.asdict(p),
         },
-        "hidden": sorted(review.hidden_detectors(gpkg)),
-        "needs_qgis": len(review.needs_qgis_items(gpkg)),
+        "hidden": sorted(snap.hidden),
+        "needs_qgis": len(snap.needs_qgis()),
         "choices": FILTER_CHOICES,
     }
+
+
+def _entry(item: review.QueueItem) -> list:
+    """One queue item for the plugin's jump list, kept short because the
+    whole queue goes with every answer: kind, fid, name and status."""
+    if isinstance(item, review.TileItem):
+        return [item.kind, item.fid, item.tile_id, "reviewed" if item.done else ""]
+    return [item.kind, item.fid, item.type, item.decision]
 
 
 def _item(item: review.QueueItem) -> dict:
