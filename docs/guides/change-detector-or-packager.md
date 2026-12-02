@@ -8,67 +8,85 @@ Terms such as zone package, flag key, cleaning work and pending detector output 
 
 ## What you need
 
-You need the full data, not only a zone package. The [Data Description](../guides/data-and-files.md) page lists each file and where to get it. Packaging reads these four inputs:
+You need the full data, not only a zone package. The [Data Description](../guides/data-and-files.md) page lists each file and where to get it. Building zones reads these five inputs:
 
 - The roads parquet that `generate` was run with, for example `<data-dir>/cdngi_dense.parquet`.
 - The pre-split imagery root that `generate` was run with. It holds `train/`, `val/` and `test/`, one zone COG per zone.
 - The baseline dataset directory that `generate` wrote. The packager reads its `tile_status/` tables and its `generation_report.yaml`.
+- The allocation, `src/sentinel2data/configs/allocation.csv` in the repo. It gives each zone's split, its owner (`A`, `B` or `C`) and whether it is shared.
 - The Overture roads parquet, for example `<data-dir>/overture_dense.parquet`. The packager needs it only with `--overture`. The `overture` detector always needs it unless you disable that detector.
 
 Use the same roads parquet and imagery root that `generate` used. The packager does not check this, and a different parquet gives raw labels that no longer match the tiles.
 
 You also need the repo and its `.venv`, set up as the [Setup](setup.md) guide describes.
 
-## Package a zone
+## Build zones
 
-Run `package-zones` from `<repo>`:
+Run `build-zones` from `<repo>`:
 
 ```sh
-.venv/bin/python -m sentinel2data.cli package-zones \
+.venv/bin/python -m sentinel2data.cli build-zones \
   --roads <data-dir>/cdngi_dense.parquet \
   --imagery-dir <data-dir>/<imagery root> \
   --dataset-dir <data-dir>/<baseline dataset> \
   --output-dir <data-dir>/<zones folder> \
+  --allocation src/sentinel2data/configs/allocation.csv \
   --overture <data-dir>/overture_dense.parquet \
   --zone <zone filename stem>
 ```
 
-- `--zone` takes a zone filename stem. Repeat it to package several zones. Leave it out to package every zone.
+The command writes one folder per annotator, split by the allocation:
+
+```text
+<zones folder>/
+  A/
+    Shared/<zone>/   one copy of each shared zone
+    Train/<zone>/    the zones A owns, by split
+    Val/<zone>/
+    Test/<zone>/
+  B/ ...
+  C/ ...
+```
+
+Each annotator gets the zones they own under their split, and their own copy of each of the three shared zones under `Shared`. A shared zone is never under `Test` as well. Upload each annotator's folder as it is.
+
+- `--allocation` is required. The command checks it against the imagery before it writes anything. It stops if the file has other columns, an owner other than `A`, `B` or `C`, a `shared` value other than `true` or `false`, a zone listed twice, a zone left out, a zone with no imagery, or a split that differs from the imagery's `train/`, `val/` or `test/` folder. To change who cleans what, edit the CSV and the methodology doc together. Write codes only, never names, because the repo is public.
+- `--zone` takes a zone filename stem and builds every copy of that zone. Repeat it to build several zones. Leave it out to build every zone.
 - `--overture` adds a read-only Overture roads layer to each zone, written as `<zone>_overture.gpkg`. Give it the same file as `overture.path` in the detector config, so the layer shows the roads that `additional_overture_road` and `missing_overture_road` flags were measured against. Without `--overture`, the zone has no Overture layer, and the packager deletes an old `<zone>_overture.gpkg`.
 
-The command prints `Packaged <zone> -> <folder>` for each zone. Each zone folder holds `<zone>.gpkg`, `<zone>.qgs`, `<zone>_s2_rgbnir.tif` and, with `--overture`, `<zone>_overture.gpkg`. A `--zone` name with no zone COG stops the command before it packages anything.
+The command prints `Built <code>/<folder>/<zone> -> <path>` for each copy. Each zone folder holds `<zone>.gpkg`, `<zone>.qgs`, `<zone>_s2_rgbnir.tif` and, with `--overture`, `<zone>_overture.gpkg`. A `--zone` name with no zone COG stops the command before it builds anything.
 
 A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-a-detector) shows.
 
-## Repackage safely
+## Rebuild safely
 
-The packager refuses to replace a zone in two cases:
+`build-zones` refuses to replace a zone in two cases:
 
-- **The zone holds cleaning work.** Cleaning work is any human change in the GeoPackage. Examples are a changed label `status`, `defect`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag.
-- **QGIS has the zone open.** A `<zone>.gpkg-wal` file next to the GeoPackage means some program has it open. The packager refuses such a zone even with `--overwrite`. Close the zone in QGIS and run the command again.
+- **The zone holds cleaning work.** Cleaning work is any human change in the GeoPackage. Examples are a changed label `status`, `defect`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag. The refusal names `migrate-zones`, the planned command that rebuilds a zone and carries its work over. It does not exist yet.
+- **QGIS has the zone open.** A `<zone>.gpkg-wal` file next to the GeoPackage means some program has it open. `build-zones` refuses such a zone even with `--overwrite`. Close the zone in QGIS and run the command again.
 
-Pending detector output is not cleaning work. That is every `pending` flag, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Repackaging drops it. Run `detect` again to bring it back.
+Pending detector output is not cleaning work. That is every `pending` flag, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Rebuilding drops it. Run `detect` again to bring it back.
 
-For each refused zone the command prints `Refused <zone>: <reason>`. It packages the other zones, then exits with code 1.
+For each refused copy the command prints `Refused <code>/<folder>/<zone>: <reason>`. It builds the other copies, then exits with code 1.
 
 !!! warning "`--overwrite` replaces the zone"
-    With `--overwrite`, the packager repackages a zone that holds cleaning work. It first renames the old file to `<zone>.gpkg.<timestamp>.bak`, for example `<zone>.gpkg.20261123T153000.bak`. The new GeoPackage has none of the old cleaning work. No command copies work from a `.bak` file back into a zone. Do not use `--overwrite` on a zone that a teammate is cleaning or has handed back.
+    With `--overwrite`, `build-zones` rebuilds a zone that holds cleaning work. It first renames the old file to `<zone>.gpkg.<timestamp>.bak`, for example `<zone>.gpkg.20261123T153000.bak`. The new GeoPackage has none of the old cleaning work. No command copies work from a `.bak` file back into a zone. Do not use `--overwrite` on a zone that a teammate is cleaning or has handed back.
 
 The packager always rewrites `<zone>.qgs` and `<zone>_s2_rgbnir.tif`. A layer or style that someone added to the project is lost.
 
-`raw_id` depends only on each road's clipped geometry and its road class. Repackaging from the same baseline gives the same `raw_id` values.
+`raw_id` depends only on each road's clipped geometry and its road class. Rebuilding from the same baseline gives the same `raw_id` values, and the three copies of a shared zone have the same `raw_id` values.
 
 ## Refresh a zone's project
 
-A zone's `<zone>.qgs` is written when the zone is packaged, so it holds the styling, value lists and flag categories of that moment. After a change to `cleaning/qgis_project.py`, a new flag type or a changed label, a zone packaged earlier keeps its old project. A flag whose type the project has no category for is not drawn at all. Repackaging would fix it, but it rebuilds the labels and refuses a zone that holds cleaning work, so write the projects again instead:
+A zone's `<zone>.qgs` is written when the zone is built, so it holds the styling, value lists and flag categories of that moment. After a change to `cleaning/qgis_project.py`, a new flag type or a changed label, a zone built earlier keeps its old project. A flag whose type the project has no category for is not drawn at all. Rebuilding would fix it, but it rebuilds the labels and refuses a zone that holds cleaning work, so write the projects again instead:
 
 ```bash
 python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 ```
 
-`--zone <zone>` limits it to one zone; repeat the option for several. It replaces only `<zone>.qgs` and reads the GeoPackage only for its field names, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
+`--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces only `<zone>.qgs` and reads the GeoPackage only for its field names, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
 
-Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone whose GeoPackage has a `-wal` file, prints `Refused <zone>: <reason>`, rewrites the other zones and exits with code 1.
+Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone whose GeoPackage has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1.
 
 ## Tune a detector
 
@@ -87,13 +105,13 @@ Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.y
       --zone <zone filename stem>
     ```
 
-    Without `--detector-config`, `detect` reads the default file. Without `--zone`, it runs on every zone under `--zones-dir`.
+    Without `--detector-config`, `detect` reads the default file. Without `--zone`, it runs on every zone at any depth under `--zones-dir`, each copy of a shared zone included. `--zone` works as in [Refresh a zone's project](#refresh-a-zones-project).
 
-6. Read the counts. `detect` prints the flags found per type for each zone, then a line of totals, for example `All zones: crossing 1, duplicate 1, stub 1`.
+6. Read the counts. `detect` prints the flags found per type for each zone, labelled by its path under `--zones-dir`, then a line of totals, for example `All zones: crossing 1, duplicate 1, stub 1`.
 
 The config must hold exactly the expected keys with the expected types. A missing, unknown or mistyped key stops `detect` before it runs on any zone. A missing Overture file stops it too, unless `overture.enabled` is `false`.
 
-`detect` refuses a zone that QGIS has open, and a zone packaged before the current flag contract. It runs the other zones and exits with code 1. Repackage an outdated zone first.
+`detect` refuses a zone that QGIS has open, and a zone packaged before the current flag contract. It runs the other zones and exits with code 1. Rebuild an outdated zone first.
 
 A re-run never loses review work. `detect` matches this run's flags against the stored flags by flag key:
 
@@ -127,7 +145,7 @@ A detector is a function that reads one zone and the config and returns its flag
 
 6. **Add a new flag type, if it has one.** Add the type to `FLAG_TYPES` in `contract.py`. Add its style to `FLAG_TYPE_STYLES` in `qgis_project.py`, with `Point` or `Polygon` to pick the flag layer. The module fails to import if a type has no style. If `real` on the flag should delete roads, add the type to `DELETING_FLAG_TYPES` in `review.py`.
 
-7. **Write the tests.** Test the detector end to end on the packaged synthetic zone, as `tests/sentinel2data/test_geometry_detectors.py` does. Check that two runs with the same config leave the flags unchanged.
+7. **Write the tests.** Test the detector end to end on the built synthetic zone, as `tests/sentinel2data/test_geometry_detectors.py` does. Check that two runs with the same config leave the flags unchanged.
 
 ## Check your change
 
@@ -169,11 +187,13 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
   --zone <zone filename stem>
 ```
 
-Without `--zone`, the report covers every zone. It prints one line per zone, detector and flag type, for example:
+Without `--zone`, the report covers every zone under `--zones-dir`. It prints one line per zone, detector and flag type, labelled by the zone's path, for example:
 
 ```text
-Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4
+B/Train/Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4
 ```
+
+With `--by-annotator`, it also prints the counts of each annotator's zones together, labelled `Annotator A`, `Annotator B` and `Annotator C`. The annotator comes from the zone path `<code>/<folder>/<zone>`. A zone outside that layout counts as `No annotator`. Each copy of a shared zone counts for the annotator who cleaned it. The `All zones` lines add up every copy, so a shared zone's flags count once per annotator.
 
 Then it prints the same lines for all the zones together, labelled `All zones`, or `N selected zone(s)` under `--zone`. The overall lines add up the counts over the zones before they divide, so a zone with many flags counts for more.
 

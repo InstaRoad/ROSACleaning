@@ -25,7 +25,7 @@ from tests.sentinel2data.test_geometry_detectors import (
     raw_ids_of,
     zone_line,
 )
-from tests.sentinel2data.test_package_zones import run_package
+from tests.sentinel2data.test_build_zones import run_build
 
 
 def read_labels(zones) -> gpd.GeoDataFrame:
@@ -265,7 +265,7 @@ def test_a_zone_with_only_pending_gap_proposals_repackages_without_overwrite(
     run_detect(zones, "--zone", TRAIN_ZONE, "--detector-config", only_gaps)
     assert len(proposed(zones)) > 0 and set(read_flags(zones)["type"]) == {"gap"}
 
-    run_package(shared_synthetic_zone, baseline, zones, "--zone", TRAIN_ZONE)
+    run_build(shared_synthetic_zone, baseline, zones, "--zone", TRAIN_ZONE)
     assert read_flags(zones).empty and proposed(zones).empty
 
 

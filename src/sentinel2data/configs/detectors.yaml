@@ -6,7 +6,7 @@
 # `hidden` from the zone's latest run, so re-run `detect` after changing it.
 # Values are provisional (KEL-11) and are tuned during cleaning.
 # Usage:
-#   python -m sentinel2data.cli detect --zones-dir <package-zones output> --detector-config <this file>
+#   python -m sentinel2data.cli detect --zones-dir <build-zones output> --detector-config <this file>
 
 # A road end within this distance of another road is connected to it.
 connect_tolerance_m: 0.5

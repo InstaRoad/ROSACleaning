@@ -79,7 +79,7 @@ def generate(
 
 
 @app.command()
-def package_zones(
+def build_zones(
     roads: Annotated[
         Path,
         typer.Option(help="The baseline roads parquet that `generate` was run with"),
@@ -94,15 +94,21 @@ def package_zones(
     ],
     output_dir: Annotated[
         Path,
-        typer.Option(help="Directory to write one folder per zone into"),
+        typer.Option(help="Directory to write <code>/<Shared|Train|Val|Test>/<zone>/ into"),
+    ],
+    allocation: Annotated[
+        Path,
+        typer.Option(help="Allocation CSV: zone, split, owner code and shared marker per zone "
+                          "(src/sentinel2data/configs/allocation.csv)"),
     ],
     zone: Annotated[
         Optional[List[str]],
-        typer.Option(help="Zone filename stem to package. Repeat for several; default all zones"),
+        typer.Option(help="Zone filename stem to build, every copy of it. Repeat for several; default all zones"),
     ] = None,
     overwrite: Annotated[
         bool,
-        typer.Option(help="Repackage zones whose GeoPackage already holds cleaning work (old file kept as .bak)"),
+        typer.Option(help="Rebuild zones whose GeoPackage already holds cleaning work, losing it "
+                          "(old file kept as .bak)"),
     ] = False,
     overture: Annotated[
         Optional[Path],
@@ -110,12 +116,18 @@ def package_zones(
                           "Each zone gets a read-only Overture roads layer clipped to it"),
     ] = None,
 ):
-    """Package zones for cleaning: a zone GeoPackage and a QGIS project per zone."""
+    """Build fresh zone packages into one folder per annotator: a zone GeoPackage and a QGIS project per copy."""
+    from sentinel2data.cleaning.allocation import Allocation, AllocationError
     from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, find_zones, package_zone
 
     if overture is not None and not overture.expanduser().is_file():
         raise typer.BadParameter(f"No second-source roads file at {overture}", param_hint="--overture")
     zones = find_zones(imagery_dir)
+    try:
+        plan = Allocation.load(allocation)
+        plan.check_against_imagery({name: z.split for name, z in zones.items()})
+    except AllocationError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--allocation") from exc
     names = list(zone) if zone else sorted(zones)
     unknown = [n for n in names if n not in zones]
     if unknown:
@@ -123,44 +135,58 @@ def package_zones(
 
     refused = []
     for name in names:
-        try:
-            folder = package_zone(
-                zones[name], roads_path=roads, dataset_dir=dataset_dir,
-                output_dir=output_dir, overwrite=overwrite,
-                overture_path=overture.expanduser() if overture else None,
-            )
-        except (ZoneHasCleaningWork, ZoneIsOpen) as exc:
-            refused.append(name)
-            typer.echo(f"Refused {name}: {exc}", err=True)
-            continue
-        typer.echo(f"Packaged {name} -> {folder.root}")
+        for copy in plan.copies(name):
+            label = copy.relative_dir.as_posix()
+            try:
+                folder = package_zone(
+                    zones[name], roads_path=roads, dataset_dir=dataset_dir,
+                    output_dir=output_dir / copy.relative_dir.parent, overwrite=overwrite,
+                    overture_path=overture.expanduser() if overture else None,
+                )
+            except (ZoneHasCleaningWork, ZoneIsOpen) as exc:
+                refused.append(label)
+                typer.echo(f"Refused {label}: {exc}", err=True)
+                continue
+            typer.echo(f"Built {label} -> {folder.root}")
 
     if refused:
-        typer.echo(f"{len(refused)} zone(s) not repackaged (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
+        typer.echo(f"{len(refused)} zone(s) not rebuilt (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
         raise typer.Exit(1)
 
 
+ZONES_DIR_HELP = "Directory `build-zones` wrote, or any folder under it; zone folders are found at any depth"
+ZONE_HELP = "Zone filename stem (every copy of it) or zone path under --zones-dir. Repeat for several; default all zones"
+
+
 def _packaged_zones(zones_dir, names) -> dict:
-    """zone filename -> zone GeoPackage under ``zones_dir``, for ``names`` or
-    every zone when none are given. An unknown name stops the command."""
+    """zone path under ``zones_dir`` -> zone GeoPackage, for ``names`` or every
+    zone when none are given. A name matches a zone path, or the last part of
+    one, so a zone filename picks every copy of a shared zone. A name that
+    matches nothing stops the command."""
     from sentinel2data.cleaning.detect import find_packaged_zones
 
+    def matches(key, name):
+        return name in (key, key.rsplit("/", 1)[-1])
+
     zones = find_packaged_zones(zones_dir)
-    unknown = [n for n in names or () if n not in zones]
+    if not names:
+        return zones
+    picked = {key: gpkg for key, gpkg in zones.items() if any(matches(key, n) for n in names)}
+    unknown = [n for n in names if not any(matches(key, n) for key in picked)]
     if unknown:
         raise typer.BadParameter(f"No zone GeoPackage under {zones_dir} for: {', '.join(unknown)}")
-    return {n: zones[n] for n in names} if names else zones
+    return picked
 
 
 @app.command()
 def detect(
     zones_dir: Annotated[
         Path,
-        typer.Option(help="Directory `package-zones` wrote, one folder per zone"),
+        typer.Option(help=ZONES_DIR_HELP),
     ],
     zone: Annotated[
         Optional[List[str]],
-        typer.Option(help="Zone filename stem to run on. Repeat for several; default all zones"),
+        typer.Option(help=ZONE_HELP),
     ] = None,
     detector_config: Annotated[
         Optional[Path],
@@ -204,11 +230,11 @@ def detect(
 def rewrite_qgis_project(
     zones_dir: Annotated[
         Path,
-        typer.Option(help="Directory `package-zones` wrote, one folder per zone"),
+        typer.Option(help=ZONES_DIR_HELP),
     ],
     zone: Annotated[
         Optional[List[str]],
-        typer.Option(help="Zone filename stem to rewrite. Repeat for several; default all zones"),
+        typer.Option(help=ZONE_HELP),
     ] = None,
 ):
     """Write each zone's QGIS project again with the current styling. Close the zone in QGIS first."""
@@ -224,7 +250,7 @@ def rewrite_qgis_project(
     refused = []
     for name, gpkg in zones.items():
         try:
-            project = rewrite_zone_project(ZoneFolder(gpkg.parent, name))
+            project = rewrite_zone_project(ZoneFolder(gpkg.parent, gpkg.stem))
         except (ZoneIsOpen, ZoneProjectIncomplete) as exc:
             refused.append(name)
             typer.echo(f"Refused {name}: {exc}", err=True)
@@ -244,11 +270,11 @@ def rewrite_qgis_project(
 def progress(
     zones_dir: Annotated[
         Path,
-        typer.Option(help="Directory `package-zones` wrote, one folder per zone"),
+        typer.Option(help=ZONES_DIR_HELP),
     ],
     zone: Annotated[
         Optional[List[str]],
-        typer.Option(help="Zone filename stem to report on. Repeat for several; default all zones"),
+        typer.Option(help=ZONE_HELP),
     ] = None,
 ):
     """Print how far through its review queue each zone is."""
@@ -268,11 +294,11 @@ def progress(
 def needs_qgis(
     zones_dir: Annotated[
         Path,
-        typer.Option(help="Directory `package-zones` wrote, one folder per zone"),
+        typer.Option(help=ZONES_DIR_HELP),
     ],
     zone: Annotated[
         Optional[List[str]],
-        typer.Option(help="Zone filename stem to list. Repeat for several; default all zones"),
+        typer.Option(help=ZONE_HELP),
     ] = None,
 ):
     """List every flag marked needs_qgis, with a point on it in the zone CRS, to fix in QGIS."""
@@ -288,15 +314,21 @@ def needs_qgis(
 def precision(
     zones_dir: Annotated[
         Path,
-        typer.Option(help="Directory `package-zones` wrote, one folder per zone"),
+        typer.Option(help=ZONES_DIR_HELP),
     ],
     zone: Annotated[
         Optional[List[str]],
-        typer.Option(help="Zone filename stem to report on. Repeat for several; default all zones"),
+        typer.Option(help=ZONE_HELP),
     ] = None,
+    by_annotator: Annotated[
+        bool,
+        typer.Option(help="Also pool the flags of each annotator's zones, the annotator read from "
+                          "the zone path <code>/<Shared|Train|Val|Test>/<zone>"),
+    ] = False,
 ):
     """Print detector precision, the share of decided flags marked real, per zone and over all of them."""
     from sentinel2data.cleaning import precision as prec
+    from sentinel2data.cleaning.allocation import annotator_of
 
     def line(label, group, c):
         detector, flag_type = group
@@ -307,8 +339,15 @@ def precision(
         )
         return f"{label}: {detector}:{flag_type} {share}, needs_qgis {c.needs_qgis}, pending {c.pending}"
 
+    def report(label, groups):
+        if not groups:
+            typer.echo(f"{label}: no flags")
+        for group, c in groups.items():
+            typer.echo(line(label, group, c))
+
+    zones = _packaged_zones(zones_dir, zone)
     try:
-        per_zone = {name: prec.zone_counts(gpkg) for name, gpkg in _packaged_zones(zones_dir, zone).items()}
+        per_zone = {name: prec.zone_counts(gpkg) for name, gpkg in zones.items()}
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1)
@@ -319,10 +358,13 @@ def precision(
         "the zone shares."
     )
     for name, groups in per_zone.items():
-        if not groups:
-            typer.echo(f"{name}: no flags")
-        for group, c in groups.items():
-            typer.echo(line(name, group, c))
+        report(name, groups)
+    if by_annotator:
+        owners = {name: annotator_of(gpkg.parent) for name, gpkg in zones.items()}
+        # Annotators by code, then the zones outside the layout.
+        for code in sorted(set(owners.values()), key=lambda c: (c is None, c or "")):
+            label = f"Annotator {code}" if code else "No annotator"
+            report(label, prec.pooled(per_zone[n] for n in per_zone if owners[n] == code))
     for group, c in prec.pooled(per_zone.values()).items():
         typer.echo(line(overall, group, c))
 

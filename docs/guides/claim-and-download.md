@@ -6,7 +6,7 @@ Download from the shared Drive.
 
 Each zone package is a folder named after its zone in the shared Drive. Ask kelviy for the link.
 
-1. In the shared Drive, find the folder of the zone you claimed. For a shared zone, take the copy made for you. Ask kelviy if you cannot tell the copies apart.
+1. In the shared Drive, open the folder with your annotator code, `A`, `B` or `C`. It holds `Shared/`, with your own copy of each shared zone, and `Train/`, `Val/` and `Test/`, with the zones you own. Find the folder of the zone you claimed.
 2. Download the whole folder. Drive downloads a folder as a zip file.
 3. Unzip it into `<zones-dir>`, a folder you choose for zone packages. You get `<zones-dir>/<zone>/`.
 4. Check that `<zone>.gpkg` and `<zone>.qgs` are in that folder.
@@ -19,7 +19,7 @@ The review queue panel docks on the right and goes to the first item that is not
 
 ## What is in a zone package
 
-Kelviy built the package with `package-zones` and then ran the detectors on it with `detect`. The GeoPackage already holds the detectors' flags and proposals when you download it.
+Kelviy built the package with `build-zones` and then ran the detectors on it with `detect`. The GeoPackage already holds the detectors' flags and proposals when you download it.
 
 | File | What it is |
 | --- | --- |

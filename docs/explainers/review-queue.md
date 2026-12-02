@@ -18,7 +18,7 @@ The review queue is every proposal in the zone, then every other flag, then ever
 6. **Review a tile.** `review_tile` sets `reviewed`, `note` and `annotator` on a kept tile. Reviewing it again replaces the annotator. It replaces the note only when a new one is given, so a second review without a note keeps the first note.
 7. **Report progress.** `progress` counts decided flags out of all queued flags and reviewed tiles out of kept tiles. Hidden detectors' flags are not counted. The `progress` command prints one line per zone, for example `Z: 3/9 done, 6 remaining (flags 2/7 decided, kept tiles 1/2 reviewed)`.
 8. **List the `needs_qgis` flags.** `needs_qgis_items` returns every flag marked `needs_qgis`, in queue order, each with a point on it and its extent. The `needs-qgis` command prints one line per flag, for example `Z: flag 12 stub at 512340.0, 6249050.0`, in the zone's CRS.
-9. **Report precision.** `precision.zone_counts` counts each zone's flags by detector, flag type and decision, and `precision.pooled` sums those counts over zones. The `precision` command prints one line per zone, detector and type, then the same lines for the zones together, labelled `All zones` or, under `--zone`, `N selected zone(s)`, for example `Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4`.
+9. **Report precision.** `precision.zone_counts` counts each zone's flags by detector, flag type and decision, and `precision.pooled` sums those counts over zones. The `precision` command prints one line per zone, detector and type, then the same lines for the zones together, labelled `All zones` or, under `--zone`, `N selected zone(s)`, for example `B/Train/Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4`. Each zone is labelled by its path under `--zones-dir`. With `--by-annotator`, it also prints the lines pooled per annotator, read from the path, as [zone cleaning](zone-cleaning.md) describes.
 
 ## Which rows `real` deletes
 
@@ -40,7 +40,7 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - **`needs_qgis` leaves the row `proposed`.** The annotator draws the fix in QGIS.
 - **A row changed in QGIS is left alone.** If the proposed row is no longer `proposed` when the decision is written, the decision is recorded and `labels` is not touched.
 - **Re-running `detect` leaves decided proposals alone.** A decided flag is never replaced, and its `flag_key` stops the same gap getting a new flag. After an accept, the gap is closed, so the detector does not find it again.
-- **The zone counts as cleaning work.** A decided flag and an `added` row both stop `package-zones` without `--overwrite`.
+- **The zone counts as cleaning work.** A decided flag and an `added` row both stop `build-zones` without `--overwrite`.
 
 ## Changing a decision
 

@@ -20,7 +20,7 @@ While QGIS has a zone GeoPackage open, it writes your changes to a separate file
 
 If a `-wal` file is still there after QGIS crashed, start QGIS, open `<zone>.qgs`, and quit QGIS again. That writes the edits from the `-wal` file into `<zone>.gpkg`. Do not delete a `-wal` file yourself, because your last edits may be in it.
 
-`package-zones` also refuses a zone that has a `-wal` file, so a forgotten `-wal` file blocks kelviy too.
+`build-zones` also refuses a zone that has a `-wal` file, so a forgotten `-wal` file blocks kelviy too.
 
 ## Assembler
 
