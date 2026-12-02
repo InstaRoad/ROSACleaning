@@ -55,7 +55,7 @@ class ZoneResult:
 
 
 def zone_band_names(img) -> list:
-    """Names of a zone COG's bands, mapped by position onto the GEE layout.
+    """Names of a zone COG's bands, mapped by position onto the source band layout.
 
     Zone COGs carry their own band descriptions (e.g. ``B4`` not ``B4_R``), so
     names are positional. Where the file does name a band, the S1 bands must
@@ -64,7 +64,7 @@ def zone_band_names(img) -> list:
     names = list(SOURCE_BANDS)
     if img.count != len(names):
         raise ValueError(
-            f"{img.name}: {img.count} bands, expected the {len(names)}-band GEE layout"
+            f"{img.name}: {img.count} bands, expected the {len(names)}-band source layout"
         )
     for i, (own, expected) in enumerate(zip(img.descriptions, names), start=1):
         if own and own.startswith(("VV_", "VH_")) and own != expected:

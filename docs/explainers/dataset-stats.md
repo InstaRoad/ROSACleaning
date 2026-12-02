@@ -26,14 +26,13 @@ Three small commands run on a finished dataset. `norm-stats` reads every train t
 ## Why it's like this
 
 - **Train split only.** The CLI help says "Pre-compute per-band mean and std over train split". No document gives the reason. Reason unknown, see KEL-20.
-- **Stats printed by band name.** KEL-8 dropped the S1 descending bands. Its acceptance criteria require the normalisation stats to "select the same physical bands as before the change (checked by band name, not index)". So `norm-stats` names each band from the tile rather than by position.
 - **Zero treated as missing by default.** Reason unknown, see KEL-22.
 
 ## Weak spots and ideas
 
 - **`norm-stats` output reaches the models by hand.** Observed. Nothing in this repo reads `norm_stats.yaml`, and GeoSAMRoad did not read it at the split. A consumer copies the numbers into its own code, so a change to the train tiles or the imagery needs a new run and a new copy. The `rosa.yaml` comment points at `src/unet/configs/norm_stats.yaml`, a path that does not exist.
 - **Excluded segment counts depend on how you count.** Observed in KEL-10. `change-report` (from `generate`) counts each source segment that touches the zone once (1,170 Track/Slipway segments), with km clipped to the zone (1,063.8 km). Counting the pieces left after clipping gives 1,183, and counting by WGS84 bounding box gives 1,197. Quote the method with the number.
-- **The zero rule is wrong for some bands.** Observed in the frozen numbers. Binary urban bands get a useless std of 0. Slope, aspect and the enhanced RGB lose real zeros, which biases their mean upward. A per-band rule, or a real nodata value written by `generate`, would fix it.
+- **The zero rule is wrong for some bands.** Observed in the KEL-10 run. Binary urban bands get a useless std of 0. Slope, aspect and the enhanced RGB lose real zeros, which biases their mean upward. A per-band rule, or a real nodata value written by `generate`, would fix it.
 - **The SAR clip is not recorded.** Observed. `--sar-clip` changes the SAR stats, but `norm_stats.yaml` does not say whether it was used, so a consumer cannot tell which stats it has.
 - **One-pass variance.** Suspected. Sum of squares minus squared mean in float64 is fine at these magnitudes, but Welford's method would be safer for elevation, with mean 690.6.
 - **`summary` gives no per-zone or road length view.** Observed. It reports shares of tiles only. A split can match on tile shares and still differ in road length or zone count. Nothing consumes `dataset_summary.yaml`.

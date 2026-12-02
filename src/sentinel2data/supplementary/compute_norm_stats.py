@@ -4,6 +4,8 @@ import pandas as pd
 import rasterio
 from rosa_contract import BANDS
 
+from sentinel2data.generator.config import DatasetPaths
+
 IMAGERY_COLS = "image_path"
 SAR_NAMES = {"VV_ascending", "VH_ascending", "VV_descending", "VH_descending"}
 
@@ -17,7 +19,7 @@ def _band_names(src):
     return names
 
 def _train_imagery_paths(dataset_dir):
-    csv = Path(dataset_dir) / "splits" / "train.csv"
+    csv = DatasetPaths(dataset_dir).splits_dir / "train.csv"
     if not csv.exists():
         raise FileNotFoundError(f"Split CSV not found: {csv}")
     df = pd.read_csv(csv)

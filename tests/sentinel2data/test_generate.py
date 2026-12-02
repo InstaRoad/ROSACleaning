@@ -139,6 +139,15 @@ def test_tile_with_only_excluded_roads_is_dropped(dataset, shared_synthetic_zone
     assert shared_synthetic_zone.tile_stem(EXCLUDED_ONLY_TILE) not in written_stems(dataset, "train", "imagery")
 
 
+def test_keep_all_road_classes_keeps_the_excluded_roads(shared_synthetic_zone, tmp_path):
+    out = run_generate(shared_synthetic_zone, tmp_path / "out", "--keep-all-road-classes")
+    stem = shared_synthetic_zone.tile_stem(EXCLUDED_ONLY_TILE)
+    assert stem in written_stems(out, "train", "imagery")
+    roads = gpd.read_parquet(out / "train" / "masks_graph" / f"{stem}.parquet")
+    assert set(roads["road_class"]) == EXCLUDED_CLASSES
+    assert read_report(out)["label_changes"]["excluded_road_classes"] == []
+
+
 def test_written_band_order_is_the_contract_band_order(dataset):
     assert rosa_contract.BANDS == BASELINE_BANDS
     for split, expected in EXPECTED_TILES.items():
