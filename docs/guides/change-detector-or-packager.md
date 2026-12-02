@@ -6,9 +6,6 @@ Change how zones are flagged or packaged, check the change, and regenerate zone 
 
 Terms such as zone package, flag key, cleaning work and pending detector output are defined in the [glossary](../glossary.md).
 
-!!! warning "Never use `uv run` or plain `uv sync`"
-    Both sync `.venv` to the default dependency groups only. That uninstalls the extra groups, such as torch and terratorch, from `.venv`. Run every command on this page with the venv's own programs, for example `.venv/bin/python` and `.venv/bin/ruff`.
-
 ## What you need
 
 You need the full data, not only a zone package. The [Data Description](../guides/data-and-files.md) page lists each file and where to get it. Packaging reads these four inputs:

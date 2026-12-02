@@ -29,24 +29,15 @@ The repo uses [uv](https://docs.astral.sh/uv/) to manage its Python environment.
     uv sync
     ```
 
-    This creates `<repo>/.venv` with the dataset and cleaning tools, the tests, Ruff and Pyright. That is all you need to clean labels.
+    This creates `<repo>/.venv` with the dataset and cleaning tools, the tests, Ruff and Pyright. It installs no PyTorch or CUDA packages. Run `uv sync` again whenever `uv.lock` changes.
 
-3. If you also train or run models, install every extra instead. That adds PyTorch and the model libraries, which are several gigabytes:
-
-    ```sh
-    uv sync --all-extras
-    ```
-
-4. Check that the CLI runs. It prints a list of commands:
+3. Check that the CLI runs. It prints a list of commands:
 
     ```sh
     .venv/bin/python -m sentinel2data.cli --help
     ```
 
 The lock file covers Linux on x86-64 and macOS on Apple silicon only. An Intel Mac is not supported.
-
-!!! danger "Never use `uv run` for the dev tools"
-    Run Python, Ruff and Pyright straight from the venv, for example `.venv/bin/ruff check <paths>` and `.venv/bin/pyright <paths>`. `uv run` first syncs `.venv` to the default dependency groups. That sync uninstalls every extra you added with `--all-extras`, such as `torch` and `terratorch`. A plain `uv sync` does the same, so add `--all-extras` each time you sync if you use the extras.
 
 ## Install QGIS
 

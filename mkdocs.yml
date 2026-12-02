@@ -76,18 +76,10 @@ nav:
           - explainers/zone-assignment.md
           - cleaning/open-directions.md
       - Data:
-          - explainers/imagery-fetch.md
           - explainers/road-vectors.md
           - explainers/dataset-tiling.md
           - explainers/dataset-stats.md
-      - Models:
-          - explainers/training-data.md
-          - explainers/models.md
-          - explainers/training.md
-          - explainers/inference.md
-          - explainers/mask-postprocessing.md
-          - explainers/evaluation.md
-          - explainers/web-app.md
       - Decisions:
           - adr/0001-aerial-authority-with-temporal-override.md
+          - adr/0002-split-from-geosamroad-and-dataset-contract.md
   - Glossary: glossary.md

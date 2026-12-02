@@ -56,7 +56,7 @@ Retiling uses no new tiling code. Ticket KEL-5 plans to pass the cleaned road la
 
 `generate` then decides each tile's status again from the cleaned roads. A kept tile whose only road you deleted as a phantom becomes `dropped_no_road`. A tile can also be gained when a cleaned road reaches a tile that had none. KEL-5 plans a report of each tile's baseline status against its cleaned status, so the paper can count tiles gained and lost.
 
-Each kept tile gets the same five artifacts as before: imagery, road mask, road lines, adjacency graph and keypoint mask. [Training data](../explainers/training-data.md) explains how the models read them. The tile format does not change, so training reads cleaned tiles the same way it reads baseline tiles.
+Each kept tile gets the same five artifacts as before: imagery, road mask, road lines, adjacency graph and keypoint mask. [Dataset tiling](../explainers/dataset-tiling.md) describes them. The tile format does not change, so a model reads cleaned tiles the same way it reads baseline tiles.
 
 These parts are not decided yet:
 
