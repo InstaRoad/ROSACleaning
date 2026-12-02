@@ -518,6 +518,20 @@ wheels = [
 name = "rosa-contract"
 version = "1.0.0"
 source = { editable = "packages/rosa-contract" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pyarrow" },
+    { name = "rasterio" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.24.0" },
+    { name = "pandas", specifier = ">=2.0.0" },
+    { name = "pyarrow", specifier = ">=18.0.0" },
+    { name = "rasterio", specifier = ">=1.3.0" },
+]
 
 [[package]]
 name = "rosacleaning"

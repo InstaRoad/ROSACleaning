@@ -2,7 +2,12 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 
 import geopandas as gpd
-from rosa_contract import S1_DESCENDING_BANDS, TILE_STATUSES
+from rosa_contract import (
+    S1_DESCENDING_BANDS,
+    TILE_STATUSES,
+    build_manifest,
+    write_manifest,
+)
 
 from sentinel2data.generator.config import (
     EXCLUDED_ROAD_CLASSES,
@@ -121,6 +126,10 @@ class RosaPipeline:
         gdf = gdf[schema.columns]
         write_geoparquet(gdf, self.paths.metadata_path)
         write_split_csvs(gdf, self.paths.splits_dir, schema.split_csv_columns)
+        write_manifest(
+            self.paths.root,
+            build_manifest("raw", tile_size=self.processor.tile_spec.tile_size),
+        )
 
         print("-" * 50)
         print(f"Wrote {len(gdf)} images to {self.paths.metadata_path}")

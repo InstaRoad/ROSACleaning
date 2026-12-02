@@ -68,7 +68,13 @@ def dataset(shared_synthetic_zone, tmp_path_factory):
 
 
 def run_generate(zone: SyntheticZone, output_dir, *extra_args):
-    result = CliRunner().invoke(
+    result = invoke_generate(zone, output_dir, *extra_args)
+    assert result.exit_code == 0, result.output + repr(result.exception)
+    return output_dir
+
+
+def invoke_generate(zone: SyntheticZone, output_dir, *extra_args):
+    return CliRunner().invoke(
         app,
         [
             "generate",
@@ -80,8 +86,6 @@ def run_generate(zone: SyntheticZone, output_dir, *extra_args):
             *extra_args,
         ],
     )
-    assert result.exit_code == 0, result.output + repr(result.exception)
-    return output_dir
 
 
 def written_stems(output_dir, split, subdir):
@@ -258,3 +262,36 @@ def test_report_counts_tile_statuses_per_zone(dataset):
     assert tiles[TRAIN_ZONE] == {"kept": 2, "dropped_no_road": 2, "dropped_nan": 0, "untiled": 5}
     assert tiles[VAL_ZONE] == {"kept": 1, "dropped_no_road": 0, "dropped_nan": 0, "untiled": 0}
 
+
+
+def test_generate_writes_a_raw_label_manifest_with_the_contract_bands(dataset, shared_synthetic_zone):
+    manifest = rosa_contract.read_manifest(dataset)
+    assert manifest.contract_version == "1.0.0"
+    assert manifest.labels == "raw"
+    assert manifest.bands == BASELINE_BANDS
+    assert manifest.tile_size == shared_synthetic_zone.tile_size
+    assert manifest.pixel_size == 10.0
+    assert (manifest.border_eps, manifest.keypoint_radius) == (1.0, 1)
+    assert [a.folder for a in manifest.artifacts] == list(SUBDIR_SUFFIXES)
+    assert [a.extension for a in manifest.artifacts] == list(SUBDIR_SUFFIXES.values())
+
+
+def test_generated_dataset_meets_the_contract(dataset):
+    report = rosa_contract.validate(dataset)
+    assert report.ok, str(report)
+
+
+def test_generate_fails_and_prints_the_report_when_the_dataset_breaks_the_contract(shared_synthetic_zone, tmp_path):
+    # A split CSV left in the output folder by an earlier run names a tile
+    # this run did not write.
+    out = tmp_path / "out"
+    (out / "splits").mkdir(parents=True)
+    stale = pd.DataFrame([{c: 0 if t == "int" else 0.5 if t == "float" else "x"
+                           for c, t in rosa_contract.SPLIT_COLUMNS.items()}])
+    stale.assign(image_path="old/imagery/Old_r0_c0.tif").to_csv(out / "splits" / "old.csv", index=False)
+
+    result = invoke_generate(shared_synthetic_zone, out)
+
+    assert result.exit_code != 0
+    assert "split-tile-unknown" in result.output
+    assert "splits/old.csv" in result.output

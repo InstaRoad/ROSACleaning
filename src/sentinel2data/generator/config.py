@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from rosa_contract import TILE_SIZE, TILE_SUBDIRS
+from rosa_contract import METADATA_COLUMNS, SPLIT_COLUMNS, TILE_SIZE, TILE_SUBDIRS
 
 ## GENERAL CONSTANTS ##
 
@@ -102,46 +102,9 @@ def flatten_classification(road_classification_config: dict, exclude_class: tupl
 CLASS_LABELS = ["Low", "Medium", "High"]
 EMPTY_LABEL = "Empty"
 
-ROSA_METADATA_COLUMNS = [
-    # indexing
-    "image_id",
-    "zone_name",
-    "image_path",
-    "mask_path",          # raster mask
-    "mask_graph_path",
-    "mask_adj_graph_path",
-    "mask_keypoint_path",
-
-    # tile metadata
-    "road_pixels",
-    "road_density",                 # road percentage of tile area
-    "road_density_classification",  # Jenks class from road_density, over the whole dataset
-    "urbanisation_classification",  # from google earth engine (ESA + WSF), parsed from the filename
-    "biome",
-    "satellite_image_dates",
-    "split_set",
-
-    # image metadata
-    "crs",
-    "tile_bounding_geometry",   # for visualisation of dataset tiles
-    "tile_size",                # tile edge in px. Constant (512px x 512px)
-    "band_count",               # kept source bands + 3 appended enhanced-RGB bands (21)
-    "spatial_resolution",       # spatial resolution. Constant (10)
-]
-
-ROSA_SPLIT_CSV_COLUMNS = [
-    "image_id",
-    "zone_name",
-    "split_set",
-    "image_path",
-    "mask_path",
-    "mask_graph_path",
-    "mask_adj_graph_path",
-    "mask_keypoint_path",
-    "road_density",
-    "biome",
-    "urbanisation_classification",
-]
+# Metadata table and split CSV columns: the contract's required columns.
+ROSA_METADATA_COLUMNS = list(METADATA_COLUMNS)
+ROSA_SPLIT_CSV_COLUMNS = list(SPLIT_COLUMNS)
 
 # Tile-status table: one row per tile position of each zone, in the zone CRS.
 # Statuses are rosa_contract.TILE_STATUSES.
