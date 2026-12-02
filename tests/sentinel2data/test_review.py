@@ -127,7 +127,7 @@ def test_real_on_a_stub_flag_deletes_its_label_row(zone, zones, shared_synthetic
     assert len(after) == len(before)  # a deletion never removes a row
     deleted = after[after["status"] == "deleted"]
     assert deleted["raw_id"].tolist() == [stub_raw_id]
-    assert list(zip(deleted["defect"], deleted["annotator"])) == [("stub", "Thandi")]
+    assert list(zip(deleted["reason"], deleted["annotator"])) == [("stub", "Thandi")]
     untouched = after.index != deleted.index[0]
     assert_same_rows(after[untouched], before[untouched])
 
@@ -205,7 +205,7 @@ def split_dead_end(zones, shared_synthetic_zone):
     return (long, raw_id_of(zones, long)), (last, raw_id_of(zones, last))
 
 
-def phantom_area(*lines):
+def missing_road_area(*lines):
     """The area the second-source detector puts over ``lines``: their bounding
     box grown by the 15 m match tolerance."""
     return shapely.box(*shapely.union_all(lines).buffer(15.0).bounds)
@@ -215,7 +215,7 @@ def test_real_on_a_missing_overture_road_flag_deletes_the_rows_it_names(
     zone, zones, shared_synthetic_zone
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    area = phantom_area(long, last)
+    area = missing_road_area(long, last)
     fid = add_missing_overture_road_flag(zone, area, [long_id, last_id])
 
     deleted = review.decide_flag(zone, fid, "real", annotator="Thandi")
@@ -224,8 +224,8 @@ def test_real_on_a_missing_overture_road_flag_deletes_the_rows_it_names(
     rows = labels[labels["raw_id"].isin([long_id, last_id])]
     assert sorted(deleted) == sorted(rows.index)
     assert (
-        list(zip(rows["status"], rows["defect"], rows["annotator"]))
-        == [("deleted", "phantom", "Thandi")] * 2
+        list(zip(rows["status"], rows["reason"], rows["annotator"]))
+        == [("deleted", "missing_overture_road", "Thandi")] * 2
     )
 
 
@@ -267,7 +267,7 @@ def test_not_defect_and_needs_qgis_change_no_label(
         fid = flag_of_type(zone, "stub").fid
     else:
         (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-        area = phantom_area(long, last)
+        area = missing_road_area(long, last)
         fid = add_missing_overture_road_flag(zone, area, [long_id, last_id])
     before = read(zone, "labels")
 
@@ -407,14 +407,14 @@ def test_reviewing_a_tile_again_without_a_note_keeps_its_note(zone):
 def test_real_leaves_a_row_already_deleted_as_it_is(zone, zones, shared_synthetic_zone):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
     fid = add_missing_overture_road_flag(
-        zone, phantom_area(long, last), [long_id, last_id]
+        zone, missing_road_area(long, last), [long_id, last_id]
     )
     labels = read(zone, "labels")
     (last_fid,) = labels.index[labels["raw_id"] == last_id]
-    # Deleted in QGIS, as a misalignment.
+    # Deleted in QGIS, as a duplicate.
     for column, value in [
         ("status", "deleted"),
-        ("defect", "misalignment"),
+        ("reason", "duplicate"),
         ("annotator", "Sipho"),
     ]:
         update_in_place(zones, "labels", column, value, [int(last_fid)])
@@ -423,7 +423,7 @@ def test_real_leaves_a_row_already_deleted_as_it_is(zone, zones, shared_syntheti
 
     stored = read(zone, "labels").loc[last_fid]
     assert last_fid not in deleted
-    assert (stored["defect"], stored["annotator"]) == ("misalignment", "Sipho")
+    assert (stored["reason"], stored["annotator"]) == ("duplicate", "Sipho")
 
 
 def test_changing_real_to_not_defect_on_a_stub_restores_its_label_row(zone):
@@ -438,7 +438,26 @@ def test_changing_real_to_not_defect_on_a_stub_restores_its_label_row(zone):
     assert (stored["decision"], stored["annotator"]) == ("not_defect", "Sipho")
 
 
-def test_changing_a_real_stub_restores_a_modified_row_with_its_own_defect(
+def test_changing_a_real_missing_overture_road_restores_its_rows_with_no_reason(
+    zone, zones, shared_synthetic_zone
+):
+    (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    fid = add_missing_overture_road_flag(
+        zone, missing_road_area(long, last), [long_id, last_id]
+    )
+    before = read(zone, "labels")
+    review.decide_flag(zone, fid, "real", annotator="Thandi")
+
+    review.decide_flag(zone, fid, "not_defect", annotator="Thandi")
+
+    after = read(zone, "labels")
+    assert_same_rows(after, before)
+    restored = after[after["raw_id"].isin([long_id, last_id])]
+    assert set(restored["status"]) == {"kept"}
+    assert all(pd.isna(reason) for reason in restored["reason"])
+
+
+def test_changing_a_real_stub_restores_a_modified_row_with_its_own_reason(
     zone, zones, shared_synthetic_zone
 ):
     stub_road = shared_synthetic_zone.cases["dangling_stub"].geometries[1]
@@ -446,7 +465,7 @@ def test_changing_a_real_stub_restores_a_modified_row_with_its_own_defect(
     (row,) = labels.index[labels["raw_id"] == raw_id_of(zones, stub_road)]
     for column, value in [
         ("status", "modified"),
-        ("defect", "misalignment"),
+        ("reason", "misalignment"),
         ("annotator", "Sipho"),
     ]:
         update_in_place(zones, "labels", column, value, [int(row)])
@@ -468,7 +487,7 @@ def test_changing_not_defect_to_real_applies_the_deletion(zone):
     labels = read(zone, "labels")
     assert labels.index[labels["status"] == "deleted"].tolist() == list(deleted)
     assert len(deleted) == 1
-    assert labels.loc[deleted[0], ["defect", "annotator"]].tolist() == ["stub", "Sipho"]
+    assert labels.loc[deleted[0], ["reason", "annotator"]].tolist() == ["stub", "Sipho"]
     assert read(zone, "flags").loc[fid, "annotator"] == "Sipho"
 
 
@@ -477,12 +496,12 @@ def test_undo_keeps_a_row_changed_in_qgis_after_the_deletion(zone, zones):
     (row,) = review.decide_flag(zone, fid, "real", annotator="Thandi")
     # Restored by hand in QGIS, then redrawn.
     update_in_place(zones, "labels", "status", "modified", [int(row)])
-    update_in_place(zones, "labels", "defect", "misalignment", [int(row)])
+    update_in_place(zones, "labels", "reason", "misalignment", [int(row)])
 
     review.decide_flag(zone, fid, "not_defect", annotator="Thandi")
 
     stored = read(zone, "labels").loc[row]
-    assert (stored["status"], stored["defect"]) == ("modified", "misalignment")
+    assert (stored["status"], stored["reason"]) == ("modified", "misalignment")
 
 
 @pytest.mark.parametrize(
@@ -502,7 +521,7 @@ def test_a_filter_keeps_exactly_its_flags_in_the_default_order(
     zone, zones, shared_synthetic_zone, queue_filter, wanted
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    add_missing_overture_road_flag(zone, phantom_area(long, last), [long_id, last_id])
+    add_missing_overture_road_flag(zone, missing_road_area(long, last), [long_id, last_id])
     flags = read(zone, "flags")
     expected = set(flags.index[wanted(flags)])
     assert expected and expected != set(flags.index)
@@ -671,7 +690,7 @@ def test_undo_keeps_a_row_another_real_flag_also_deletes(
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
     first = add_missing_overture_road_flag(
-        zone, phantom_area(long, last), [long_id, last_id]
+        zone, missing_road_area(long, last), [long_id, last_id]
     )
     second = add_missing_overture_road_flag(zone, last.buffer(15.0).envelope, [last_id])
     review.decide_flag(zone, first, "real", annotator="Thandi")

@@ -37,7 +37,7 @@ The contract fixes this split. In `cleaning/contract.py`, `ROAD_STATUSES` is `ke
 
 Other parts of the zone are read like this:
 
-- **The `defect` field** does not reach the tiles. It feeds the raw versus cleaned statistics that KEL-5 plans: label revisions by status and defect, and km added, deleted and modified, per zone, split and urbanisation class.
+- **The `reason` field** does not reach the tiles. It feeds the raw versus cleaned statistics that KEL-5 plans: label revisions by status and reason, and km added, deleted and modified, per zone, split and urbanisation class.
 - **Flags** never become roads. A flag holds only a location. Its `decision` feeds the detector precision report, which the review core already computes.
 - **Proposals.** Accepting a proposal turns its row into `added`, and rejecting it removes the row. A proposal still `proposed` at assembly is a pending decision.
 - **Tiles.** The `reviewed` field shows that someone looked at every kept tile. The assembler uses it to check that the zone is finished. `generate` decides each tile's status again from the cleaned roads.
@@ -54,7 +54,7 @@ Retiling uses no new tiling code. Ticket KEL-5 plans to pass the cleaned road la
 - **The same splits.** The split comes from the imagery folder, one split per zone. A cleaned zone stays in its train, val or test split.
 - **Seams stay consistent.** Cleaning happens per zone, and the roads are cut into tiles only at the end. A road that crosses two tiles is one line in both.
 
-`generate` then decides each tile's status again from the cleaned roads. A kept tile whose only road you deleted as a phantom becomes `dropped_no_road`. A tile can also be gained when a cleaned road reaches a tile that had none. KEL-5 plans a report of each tile's baseline status against its cleaned status, so the paper can count tiles gained and lost.
+`generate` then decides each tile's status again from the cleaned roads. A kept tile whose only road you deleted becomes `dropped_no_road`. A tile can also be gained when a cleaned road reaches a tile that had none. KEL-5 plans a report of each tile's baseline status against its cleaned status, so the paper can count tiles gained and lost.
 
 Each kept tile gets the same five artifacts as before: imagery, road mask, road lines, adjacency graph and keypoint mask. [Dataset tiling](../explainers/dataset-tiling.md) describes them. The tile format does not change, so a model reads cleaned tiles the same way it reads baseline tiles.
 
@@ -69,9 +69,9 @@ These parts are not decided yet:
 
 The assembler trusts your rows. Two mistakes change what it reads.
 
-**You delete a row instead of setting `status = deleted`.** The road is gone from the tiles, so the mask is still right. The label revision is lost: who removed the road, and the defect it was. The statistics also see a raw row with no cleaned row. How the assembler reports that case is not decided yet. Always set `status = deleted`. [Clean by hand](clean-by-hand.md) shows how.
+**You delete a row instead of setting `status = deleted`.** The road is gone from the tiles, so the mask is still right. The label revision is lost: who removed the road, and why. The statistics also see a raw row with no cleaned row. How the assembler reports that case is not decided yet. Always set `status = deleted`. [Clean by hand](clean-by-hand.md) shows how.
 
-**You move a road but leave `status = kept`.** The assembler takes the geometry from the row, so the moved road reaches the tiles correctly. The change is lost from the statistics, because they count revisions by `status`. The defect is lost too, since you never set it. Set `status = modified` and the `defect` yourself after every move. QGIS does not set them for you.
+**You move a road but leave `status = kept`.** The assembler takes the geometry from the row, so the moved road reaches the tiles correctly. The change is lost from the statistics, because they count revisions by `status`. The reason is lost too, since you never set it. Set `status = modified` and the `reason` yourself after every move. QGIS does not set them for you.
 
 Two other rules protect the link back to the raw labels:
 

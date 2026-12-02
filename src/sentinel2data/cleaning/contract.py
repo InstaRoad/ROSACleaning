@@ -14,6 +14,9 @@ FLAG_DELETIONS_LAYER = "flag_deletions"
 PROPOSAL_ROWS_LAYER = "proposal_rows"
 CONNECTOR_VERTICES_LAYER = "connector_vertices"
 REVIEW_POSITION_LAYER = "review_position"
+# The package's own tables, with no geometry.
+LABEL_REASONS_LAYER = "label_reasons"
+PACKAGE_METADATA_LAYER = "package_metadata"
 # The one layer of <zone>_overture.gpkg, a separate file from the zone GeoPackage.
 OVERTURE_LAYER = "overture_roads"
 
@@ -21,7 +24,31 @@ OVERTURE_LAYER = "overture_roads"
 LABEL_STATUSES = ("kept", "modified", "added", "deleted", "proposed")
 # Label statuses that are roads now; ``deleted`` and ``proposed`` rows are not.
 ROAD_STATUSES = ("kept", "modified", "added")
-DEFECTS = ("gap", "stub", "misalignment", "phantom", "missing", "temporal")
+# The methodology's label layer standard: each status a changed row can have,
+# and the reasons allowed with it. ``kept`` and ``proposed`` rows have no reason.
+LABEL_REASONS = {
+    "added": (
+        "gap",
+        "additional_overture_road",
+        "identified_satellite_road",
+        "temporally_added",
+        "parallel_lines",
+    ),
+    "deleted": (
+        "stub",
+        "missing_overture_road",
+        "invalid_car_overture_road",
+        "identified_satellite_no_road",
+        "duplicate",
+        "temporally_removed",
+        "parallel_lines",
+    ),
+    "modified": ("misalignment", "crossing", "parallel_lines"),
+}
+
+# The package format the code writes. A package with no package_metadata
+# table is version 1, which had ``defect`` where v2 has ``reason``.
+PACKAGE_VERSION = 2
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
 # rows; write single-part geometries).

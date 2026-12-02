@@ -62,7 +62,7 @@ A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-
 
 `build-zones` refuses to replace a zone in two cases:
 
-- **The zone holds cleaning work.** Cleaning work is any human change in the GeoPackage. Examples are a changed label `status`, `defect`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag. The refusal names `migrate-zones`, the planned command that rebuilds a zone and carries its work over. It does not exist yet.
+- **The zone holds cleaning work.** Cleaning work is any human change in the GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag. The refusal names `migrate-zones`, the planned command that rebuilds a zone and carries its work over. It does not exist yet.
 - **QGIS has the zone open.** A `<zone>.gpkg-wal` file next to the GeoPackage means some program has it open. `build-zones` refuses such a zone even with `--overwrite`. Close the zone in QGIS and run the command again.
 
 Pending detector output is not cleaning work. That is every `pending` flag, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Rebuilding drops it. Run `detect` again to bring it back.
@@ -87,6 +87,8 @@ python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 `--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces only `<zone>.qgs` and reads the GeoPackage only for its field names, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
 
 Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone whose GeoPackage has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1.
+
+It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`, so its project can't be rewritten. KEL-94's `migrate-zones` will bring such zones to version 2. Until then, leave their projects as they are.
 
 ## Tune a detector
 

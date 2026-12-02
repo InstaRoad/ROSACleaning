@@ -10,6 +10,7 @@ import math
 
 from qgis.core import (
     Qgis,
+    QgsDefaultValue,
     QgsFeature,
     QgsFeatureRequest,
     QgsGeometry,
@@ -117,42 +118,23 @@ def cut(
     return [road.id(), *added]
 
 
-def mark_deleted(layer: QgsVectorLayer, fids, defect: str, annotator: str) -> list[int]:
-    """Set the rows ``fids`` to ``status = deleted`` with ``defect``. Every
-    other piece of the same raw road that is still ``kept`` is shorter than
-    its raw road now, so it becomes ``modified`` with the same defect.
-    Returns the ids of those other pieces."""
+def mark_deleted(layer: QgsVectorLayer, fids, reason: str, annotator: str):
+    """Set the rows ``fids`` to ``status = deleted`` with ``reason``. Other
+    pieces of the same raw road stay as they are: a piece cut from its raw
+    road still lies on it, so it is still ``kept``."""
     rows = _rows(layer, fids)
     if any(f["status"] == PROPOSED for f in rows):
         raise RoadEditError("A proposal is accepted or rejected with A or X.")
-    raw_ids = sorted({int(f["raw_id"]) for f in rows if not is_null(f["raw_id"])})
-    others = []
-    if raw_ids:
-        listed = ", ".join(map(str, raw_ids))
-        request = QgsFeatureRequest().setFilterExpression(
-            f'"raw_id" IN ({listed}) AND "status" = \'kept\''
-        )
-        others = [f.id() for f in layer.getFeatures(request) if f.id() not in fids]
     with _command(layer, "Delete road piece"):
         for fid in fids:
-            _set(layer, fid, annotator, status=DELETED, defect=defect)
-        for fid in others:
-            _set(layer, fid, annotator, status="modified", defect=defect)
-    return others
+            _set(layer, fid, annotator, status=DELETED, reason=reason)
 
 
-def mark_kept(
-    layer: QgsVectorLayer,
-    raw_layer: QgsVectorLayer | None,
-    fids,
-    defect: str,
-    annotator: str,
-) -> dict[int, str]:
+def mark_kept(layer: QgsVectorLayer, fids, add_reason: str, annotator: str) -> dict[int, str]:
     """Make the deleted rows ``fids`` roads again and return their new
-    status. A row with no raw road becomes ``added``. A row whose line is
-    still its raw road's becomes ``kept`` with no defect. Any other row, such
-    as a cut piece, becomes ``modified``, keeping its defect or else taking
-    ``defect``. Rows that are already roads are left alone."""
+    status. A row with no raw road becomes ``added`` with ``add_reason``. Any
+    other row, a cut piece included, becomes ``kept`` with no reason. Rows
+    that are already roads are left alone."""
     rows = _rows(layer, fids)
     if any(f["status"] == PROPOSED for f in rows):
         raise RoadEditError("A proposal is accepted or rejected with A or X.")
@@ -163,37 +145,33 @@ def mark_kept(
                 continue
             if is_null(f["raw_id"]):
                 changed[f.id()] = "added"
-                _set(layer, f.id(), annotator, status="added")
-            elif _is_raw(f, raw_layer):
-                changed[f.id()] = "kept"
-                _set(layer, f.id(), annotator, status="kept", defect=None)
+                _set(layer, f.id(), annotator, status="added", reason=add_reason)
             else:
-                changed[f.id()] = "modified"
-                kept_defect = defect if is_null(f["defect"]) else f["defect"]
-                _set(layer, f.id(), annotator, status="modified", defect=kept_defect)
+                changed[f.id()] = "kept"
+                _set(layer, f.id(), annotator, status="kept", reason=None)
     return changed
 
 
-def fill_drawn(layer: QgsVectorLayer, fid: int, defect: str, annotator: str) -> bool:
-    """Give a road just drawn with the panel's Draw road the panel's defect
-    and the annotator, when it is ``added`` and its form left the defect
-    empty. Returns whether it changed the row."""
+def fill_drawn(layer: QgsVectorLayer, fid: int, reason: str, annotator: str) -> bool:
+    """Give a road just drawn with the panel's Draw road the panel's add
+    reason and the annotator, when it is ``added`` and its form left the
+    reason empty. Returns whether it changed the row."""
     row = layer.getFeature(fid)
-    if not row.isValid() or row["status"] != "added" or not is_null(row["defect"]):
+    if not row.isValid() or row["status"] != "added" or not is_null(row["reason"]):
         return False
     with _command(layer, "Fill drawn road"):
-        _set(layer, fid, annotator, defect=defect)
+        _set(layer, fid, annotator, reason=reason)
     return True
 
 
-def _is_raw(row: QgsFeature, raw_layer: QgsVectorLayer | None) -> bool:
-    if raw_layer is None:
-        return False
-    request = QgsFeatureRequest().setFilterExpression(
-        f'"raw_id" = {int(row["raw_id"])}'
+def set_default_reason(layer: QgsVectorLayer, reason: str | None):
+    """Make ``reason`` the default reason of a new labels row, or remove the
+    default with None. The form refuses an added road with no reason, so the
+    panel's Draw road sets its add reason as the default while drawing."""
+    layer.setDefaultValueDefinition(
+        layer.fields().indexOf("reason"),
+        QgsDefaultValue("'" + reason.replace("'", "''") + "'" if reason else ""),
     )
-    raw = next(raw_layer.getFeatures(request), None)
-    return raw is not None and row.geometry().isGeosEqual(raw.geometry())
 
 
 def _rows(layer, fids) -> list[QgsFeature]:

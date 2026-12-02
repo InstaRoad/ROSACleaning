@@ -249,14 +249,14 @@ def _write_proposals(gpkg, geometries, crs, after) -> list[int]:
     their fids, in order. ``after`` is the largest labels fid before the write.
 
     A connector is a road an annotator would add, so it takes the default added
-    road class. It has no ``raw_id`` and no ``annotator``.
+    road class. It has no ``raw_id``, ``reason`` or ``annotator``: a proposal
+    takes its reason when it is accepted.
     """
     if not geometries:
         return []
     road_class = ADDED_ROAD_CLASSES[0]
     values = {
         "status": "proposed",
-        "defect": "gap",
         "road_class": road_class,
         "scale_class": ROAD_SCALE[road_class],
         "buffer": ROAD_BUFFER[road_class],

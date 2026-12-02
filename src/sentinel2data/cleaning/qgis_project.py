@@ -6,8 +6,10 @@ between annotators' machines. Layers, top to bottom:
 
 * Flags (points), Flags (areas): two views of the one ``flags`` table.
 * Labels: editable, styled by ``status``, with value lists for ``status``,
-  ``defect`` and ``road_class``. A new road defaults to ``added`` /
-  ``Other Road``, and its ``buffer`` follows its ``road_class``.
+  ``reason`` and ``road_class``. The ``reason`` list offers only the reasons
+  the row's status allows, and a constraint refuses any other pair. A new road
+  defaults to ``added`` / ``Other Road``, and its ``buffer`` follows its
+  ``road_class``.
 * Raw labels: read-only.
 * Overture roads: read-only, drawn as a line of circles, when the zone was
   packaged with a second source. Snapping never uses it, so an annotator
@@ -16,6 +18,9 @@ between annotators' machines. Layers, top to bottom:
 * Sentinel-2 RGB and Sentinel-2 false colour (NIR, red, green), two views of
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
+
+The ``label_reasons`` table is in the project for the ``reason`` list but not
+in the layer tree.
 
 QGIS fills every element left out here with its defaults.
 """
@@ -27,11 +32,12 @@ from rosa_contract import TILE_STATUSES
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES,
-    DEFECTS,
     FLAG_DECISIONS,
     FLAG_FIELDS,
     FLAG_TYPES,
     FLAGS_LAYER,
+    LABEL_REASONS,
+    LABEL_REASONS_LAYER,
     LABEL_STATUSES,
     LABELS_LAYER,
     OVERTURE_LAYER,
@@ -90,9 +96,13 @@ def _el(parent, tag, text=None, **attrs):
 
 
 def _options(parent, options: dict):
+    """A QGIS option map. A bool value is written as a bool, anything else as text."""
     m = _el(parent, "Option", type="Map")
     for name, value in options.items():
-        _el(m, "Option", type="QString", name=name, value=value)
+        if isinstance(value, bool):
+            _el(m, "Option", type="bool", name=name, value=str(value).lower())
+        else:
+            _el(m, "Option", type="QString", name=name, value=value)
     return m
 
 
@@ -234,6 +244,8 @@ def _field_config(layer, fields: dict):
                 _el(_el(lst, "Option", type="Map"), "Option", type="QString", name=label, value=value)
         elif widget_type == "CheckBox":
             _options(cfg, {"CheckedState": "", "UncheckedState": "", "TextDisplayMethod": "0"})
+        elif widget_type == "ValueRelation":
+            _options(cfg, config)
         else:
             _el(cfg, "Option")
         expr, on_update = spec.get("default", ("", False))
@@ -253,6 +265,34 @@ def _case(column, mapping, fallback, quote=False):
     # QGIS expressions only have the searched form (CASE WHEN <condition>).
     whens = " ".join(f"WHEN \"{column}\" = '{k}' THEN {lit(v)}" for k, v in mapping.items())
     return f'CASE {whens} ELSE "{fallback}" END'
+
+
+def _reason_rule():
+    """A row's reason is one its status allows; kept and proposed rows have none."""
+    def listed(values):
+        return ", ".join(f"'{v}'" for v in values)
+    whens = " ".join(
+        f"WHEN \"status\" = '{status}' THEN \"reason\" IN ({listed(reasons)})"
+        for status, reasons in LABEL_REASONS.items()
+    )
+    return f'coalesce(CASE {whens} ELSE "reason" IS NULL END, false)'
+
+
+def _reason_widget(gpkg_src):
+    """The reasons ``label_reasons`` lists for the status the form shows."""
+    return ("ValueRelation", {
+        "Layer": _layer_id("label_reasons"),
+        "LayerName": "Label reasons",
+        "LayerSource": f"{gpkg_src}|layername={LABEL_REASONS_LAYER}",
+        "LayerProviderName": "ogr",
+        "Key": "reason",
+        "Value": "reason",
+        "FilterExpression": "\"status\" = current_value('status')",
+        "AllowNull": True,
+        "AllowMulti": False,
+        "OrderByValue": False,
+        "UseCompleter": False,
+    })
 
 
 def _road_class_rule():
@@ -389,11 +429,19 @@ def write_zone_project(path, *, gpkg, s2_imagery, crs, extent, road_columns, ove
     _field_config(ml, {
         "raw_id": {"readonly": True},
         "status": {"widget": _value_map(LABEL_STATUSES), "default": ("'added'", False)},
-        "defect": {"widget": _value_map(DEFECTS, allow_null=True)},
+        "reason": {
+            "widget": _reason_widget(gpkg_src),
+            "constraint": (_reason_rule(), ("Changed rows take a reason their status allows; "
+                                            "kept and proposed rows have none")),
+        },
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
         **_road_fields(road_columns),
     })
     add(ml)
+
+    # The allowed (status, reason) pairs, for the reason list. Not in the tree.
+    _vector_layer(layers, layer_id="label_reasons", name="Label reasons", crs=crs, geometry="No geometry",
+                  wkb_type="NoGeometry", source=f"{gpkg_src}|layername={LABEL_REASONS_LAYER}", read_only=True)
 
     # Raw labels: read-only reference
     ml = _vector_layer(layers, layer_id="raw_labels", name="Raw labels", crs=crs, geometry="Line",

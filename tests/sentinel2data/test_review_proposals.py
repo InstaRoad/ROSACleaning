@@ -55,7 +55,7 @@ def test_accepting_a_proposal_adds_its_connector_and_joins_the_two_roads(
 
     labels = read(zone, "labels")
     added = labels.loc[row]
-    assert (added["status"], added["defect"], added["annotator"]) == (
+    assert (added["status"], added["reason"], added["annotator"]) == (
         "added",
         "gap",
         "Thandi",
@@ -96,11 +96,9 @@ def test_accepting_a_connector_that_ends_mid_road_adds_a_vertex_to_that_road(zon
 
     labels = read(zone, "labels")
     road = labels.loc[through]
-    assert (road["status"], road["defect"], road["annotator"]) == (
-        "modified",
-        "gap",
-        "Thandi",
-    )
+    # Its line does not move, so it stays kept; only the connector is added.
+    assert road["status"] == "kept"
+    assert pd.isna(road["reason"]) and pd.isna(road["annotator"])
     connector = labels.geometry.loc[
         int(read(zone, "flags").loc[item.fid, "proposal_fid"])
     ]
@@ -228,11 +226,7 @@ def test_a_road_two_connectors_end_on_keeps_each_vertex_until_its_own_undo(zones
 
     review.decide_flag(zone, first.fid, "not_defect", annotator="Thandi")
     road = read(zone, "labels").loc[through]
-    assert (road["status"], road["defect"], road["annotator"]) == (
-        "modified",
-        "gap",
-        "Sipho",
-    )
+    assert road["status"] == "kept" and pd.isna(road["reason"])
     assert len(road.geometry.coords) == len(before.geometry.coords) + 1
 
     review.decide_flag(zone, second.fid, "not_defect", annotator="Sipho")

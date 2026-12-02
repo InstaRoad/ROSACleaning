@@ -23,6 +23,7 @@ from qgis.core import (
     QgsPointXY,
     QgsProject,
     QgsVectorLayer,
+    QgsVectorLayerUtils,
 )
 from qgis.gui import QgsMapCanvas
 from qgis.PyQt.QtCore import QSize, Qt
@@ -49,6 +50,11 @@ labels = project.mapLayer(LABELS)
 assert isinstance(labels, QgsVectorLayer)
 
 
+def plain(value):
+    """An attribute value, with QGIS's NULL as None."""
+    return None if value is None or (hasattr(value, "isNull") and value.isNull()) else value
+
+
 def stored(sql, *args):
     with sqlite3.connect(zone.gpkg) as con:
         return con.execute(sql, args).fetchall()
@@ -70,7 +76,7 @@ with ReviewClient(service_python) as client:
         if f["status"] == "kept" and f.id() != proposal_fid
     )
     labels.startEditing()
-    labels.changeAttributeValue(kept, labels.fields().indexOf("defect"), "misalignment")
+    labels.changeAttributeValue(kept, labels.fields().indexOf("reason"), "misalignment")
     labels.changeAttributeValue(kept, labels.fields().indexOf("status"), "modified")
     # And an unsaved decision typed on the same flag. Saved only after the
     # accept, it would leave the flag needs_qgis on an accepted proposal.
@@ -97,10 +103,10 @@ with ReviewClient(service_python) as client:
     report["commit_after"] = labels.commitChanges() and flag_points.commitChanges()
 
     report["stored_proposal"] = stored(
-        "SELECT status, defect, annotator FROM labels WHERE fid = ?", proposal_fid
+        "SELECT status, reason, annotator FROM labels WHERE fid = ?", proposal_fid
     )[0]
     report["stored_hand_edit"] = stored(
-        "SELECT status, defect FROM labels WHERE fid = ?", kept
+        "SELECT status, reason FROM labels WHERE fid = ?", kept
     )[0]
     report["stored_flag"] = stored(
         "SELECT decision, annotator FROM flags WHERE fid = ?", item["fid"]
@@ -211,13 +217,17 @@ with ReviewClient(service_python) as client:
     pick_tool_after_cut = canvas.mapTool() is panel.tools["P"]
     panel._pick_at(line.interpolate(line.length() / 4).asPoint())
     picked = labels.selectedFeatureIds()
-    panel.defect.setCurrentText("stub")
+    reason_lists = {
+        "delete": [panel.delete_reason.itemData(i) for i in range(panel.delete_reason.count())],
+        "add": [panel.add_reason.itemData(i) for i in range(panel.add_reason.count())],
+    }
+    panel.delete_reason.setCurrentText("stub")
     panel.road("D")
-    after_delete = sorted((f["status"], f["defect"]) for f in same_raw(raw_id))
+    after_delete = sorted((f["status"], plain(f["reason"])) for f in same_raw(raw_id))
     panel.road("K")
-    after_keep = sorted((f["status"], f["defect"]) for f in same_raw(raw_id))
+    after_keep = sorted((f["status"], plain(f["reason"])) for f in same_raw(raw_id))
     labels.undoStack().undo()
-    after_undo = sorted((f["status"], f["defect"]) for f in same_raw(raw_id))
+    after_undo = sorted((f["status"], plain(f["reason"])) for f in same_raw(raw_id))
     report["roads"] = {
         "cut_tool_on": cut_tool_on,
         "cut_message": cut_message,
@@ -228,42 +238,53 @@ with ReviewClient(service_python) as client:
         < 1e-6,
         "pick_tool_after_cut": pick_tool_after_cut,
         "picked_one_piece": len(picked) == 1 and picked[0] in {f.id() for f in pieces},
+        "reason_lists": reason_lists,
         "after_delete": after_delete,
         "after_keep": after_keep,
         "after_undo": after_undo,
         "saved": labels.commitChanges(),
         "stored": sorted(
-            stored("SELECT status, defect FROM labels WHERE raw_id = ?", raw_id)
+            stored("SELECT status, reason FROM labels WHERE raw_id = ?", raw_id)
         ),
     }
 
-    # Draw road: a road finished while drawing gets the panel's defect when
+    # Draw road: a road finished while drawing gets the panel's add reason when
     # its form left it empty; one added otherwise is left alone. With no
     # QGIS interface (as here), the Draw road button is off.
-    def drawn(defect=None):
+    def drawn(reason=None):
         road = QgsFeature(labels.fields())
         road.setGeometry(
             QgsGeometry.fromPolylineXY([line.asPolyline()[0], line.asPolyline()[-1]])
         )
-        road["status"], road["defect"] = "added", defect
+        road["status"], road["reason"] = "added", reason
         road["road_class"] = "Other Road"
         labels.addFeature(road)
         app.processEvents()
         return road.id()
 
+    def new_road_reason():
+        """The reason a new road's form starts on."""
+        feat = QgsVectorLayerUtils.createFeature(labels, context=labels.createExpressionContext())
+        return plain(feat["reason"])
+
     labels.startEditing()
-    panel.defect.setCurrentText("missing")
+    panel.add_reason.setCurrentText("additional_overture_road")
     panel._drawing = True
-    filled = labels.getFeature(drawn())["defect"]
-    own_defect = labels.getFeature(drawn("temporal"))["defect"]
+    panel._draw_default()
+    form_while_drawing = new_road_reason()
+    filled = labels.getFeature(drawn())["reason"]
+    own_reason = labels.getFeature(drawn("temporally_added"))["reason"]
     panel._drawing = False
-    not_drawing = labels.getFeature(drawn())["defect"]
+    panel._draw_default()
+    form_after_drawing = new_road_reason()
+    not_drawing = plain(labels.getFeature(drawn())["reason"])
     report["draw"] = {
         "button_enabled": panel.road_buttons["L"].isEnabled(),
+        "form_while_drawing": form_while_drawing,
+        "form_after_drawing": form_after_drawing,
         "filled": filled,
-        "own_defect": own_defect,
-        "not_drawing_null": not_drawing is None
-        or (hasattr(not_drawing, "isNull") and not_drawing.isNull()),
+        "own_reason": own_reason,
+        "not_drawing": not_drawing,
     }
     labels.rollBack()
     panel.release_tools()

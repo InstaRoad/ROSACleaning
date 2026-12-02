@@ -179,22 +179,35 @@ def test_the_road_tools_cut_with_one_click_then_delete_and_keep_a_piece(qgis_che
     assert roads["cut_tool_on"] and roads["pick_tool_after_cut"]
     assert roads["pieces"] == 2 and roads["lengths_add_up"]
     assert roads["picked_one_piece"]
-    # The deleted piece takes the defect; the rest of the raw road is
-    # shorter now, so it is modified with the same defect.
-    assert roads["after_delete"] == [["deleted", "stub"], ["modified", "stub"]]
-    # Kept again, the piece is not its whole raw road, so it is modified.
-    assert roads["after_keep"] == [["modified", "stub"], ["modified", "stub"]]
+    assert roads["reason_lists"] == {
+        "delete": [
+            "stub", "missing_overture_road", "invalid_car_overture_road",
+            "identified_satellite_no_road", "duplicate", "temporally_removed", "parallel_lines",
+        ],
+        "add": [
+            "gap", "additional_overture_road", "identified_satellite_road", "temporally_added",
+            "parallel_lines",
+        ],
+    }
+    # The deleted piece takes the delete reason; the rest of the raw road still
+    # lies on it, so it stays kept.
+    assert roads["after_delete"] == [["deleted", "stub"], ["kept", None]]
+    # Kept again, the piece is kept with no reason.
+    assert roads["after_keep"] == [["kept", None], ["kept", None]]
     assert roads["after_undo"] == roads["after_delete"]
     assert roads["saved"]
     assert roads["stored"] == roads["after_delete"]
 
 
-def test_a_road_drawn_from_the_panel_takes_the_panels_defect(qgis_check):
+def test_a_road_drawn_from_the_panel_takes_the_panels_add_reason(qgis_check):
     assert qgis_check["draw"] == {
         "button_enabled": False,  # no QGIS interface in this check
-        "filled": "missing",
-        "own_defect": "temporal",
-        "not_drawing_null": True,
+        # The form refuses an added road with no reason, so it starts on one.
+        "form_while_drawing": "additional_overture_road",
+        "form_after_drawing": None,
+        "filled": "additional_overture_road",
+        "own_reason": "temporally_added",
+        "not_drawing": None,
     }
 
 

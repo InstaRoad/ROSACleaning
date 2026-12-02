@@ -2,10 +2,11 @@
 core's write transaction (see ``review.decide_flag``).
 
 Accepting a gap proposal turns its ``proposed`` label row into an ``added``
-road with defect ``gap`` and gives each road it ends on mid-segment a vertex
+road with reason ``gap`` and gives each road it ends on mid-segment a vertex
 there, so the road graph, which joins lines only at shared vertices, joins
-them. Rejecting removes the row. Both are logged, so changing the decision
-puts the labels back.
+them. The vertex lies on the road's line, so the road keeps its status,
+reason and annotator. Rejecting removes the row. Both are logged, so changing
+the decision puts the labels back.
 """
 
 import json
@@ -31,26 +32,23 @@ TABLES = {
     # whole row as it was, as JSON.
     PROPOSAL_ROWS_LAYER: "flag_fid INTEGER NOT NULL, label_fid INTEGER NOT NULL, "
     "removed INTEGER NOT NULL, before TEXT NOT NULL",
-    # One row per vertex an accept added to a road row. status, defect and
-    # annotator are the row's values before, set only when this vertex made a
-    # kept row modified.
+    # One row per vertex an accept added to a road row.
     CONNECTOR_VERTICES_LAYER: "flag_fid INTEGER NOT NULL, "
-    "label_fid INTEGER NOT NULL, x REAL NOT NULL, y REAL NOT NULL, "
-    "status TEXT, defect TEXT, annotator TEXT",
+    "label_fid INTEGER NOT NULL, x REAL NOT NULL, y REAL NOT NULL",
 }
 
 
 def accept(con, flag_fid, row, annotator):
-    """Turn proposed label ``row`` into an added road with defect ``gap``, and
-    give each road row a connector end lies on mid-segment a vertex there. A
-    ``kept`` road so edited becomes ``modified`` with defect ``gap``. A row
-    that is no longer ``proposed`` changed in QGIS and is left alone."""
+    """Turn proposed label ``row`` into an added road with reason ``gap``, and
+    give each road row a connector end lies on mid-segment a vertex there,
+    changing nothing else on that row. A row that is no longer ``proposed``
+    changed in QGIS and is left alone."""
     proposal = _label_row(con, row)
     if proposal is None or proposal["status"] != "proposed":
         return
     _log_row(con, flag_fid, row, proposal, removed=False)
     con.execute(
-        f'UPDATE "{LABELS_LAYER}" SET status = ?, defect = ?, annotator = ? '
+        f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
         "WHERE fid = ?",
         ("added", "gap", annotator, row),
     )
@@ -61,20 +59,12 @@ def accept(con, flag_fid, row, annotator):
             line = _with_vertex(gpkg_geometry.decode(road[geom]), (x, y))
             if line is None:
                 continue
-            restyled = road["status"] == "kept"
             con.execute(
-                f'INSERT INTO "{CONNECTOR_VERTICES_LAYER}" (flag_fid, label_fid, x, y, '
-                "status, defect, annotator) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (flag_fid, fid, x, y)
-                + (
-                    (road["status"], road["defect"], road["annotator"])
-                    if restyled
-                    else (None,) * 3
-                ),
+                f'INSERT INTO "{CONNECTOR_VERTICES_LAYER}" (flag_fid, label_fid, x, y) '
+                "VALUES (?, ?, ?, ?)",
+                (flag_fid, fid, x, y),
             )
             road[geom] = gpkg_geometry.reencode(road[geom], line)
-            if restyled:
-                road |= {"status": "modified", "defect": "gap", "annotator": annotator}
             _write_label(con, fid, road)
 
 
@@ -95,11 +85,7 @@ def undo(con, flag_fid, decided_by):
       by ``decided_by``. Its geometry stays, with any vertex another accept
       added to it.
     * Each added vertex goes, unless another accepted connector ends on it:
-      then the vertex, and the edit, move to that connector's flag.
-    * A row the accept made ``modified`` goes back to its old status, defect
-      and annotator once no other accept's vertex remains on it, while it is
-      still ``modified`` for ``gap`` by its last decider. While one remains,
-      the row stays ``modified`` for that flag.
+      then the vertex moves to that connector's flag.
     """
     logged = con.execute(
         f'SELECT label_fid, removed, before FROM "{PROPOSAL_ROWS_LAYER}" '
@@ -111,12 +97,12 @@ def undo(con, flag_fid, decided_by):
     con.execute(f'DELETE FROM "{PROPOSAL_ROWS_LAYER}" WHERE flag_fid = ?', (flag_fid,))
 
     vertices = con.execute(
-        f"SELECT fid, label_fid, x, y, status, defect, annotator FROM "
+        f"SELECT fid, label_fid, x, y FROM "
         f'"{CONNECTOR_VERTICES_LAYER}" WHERE flag_fid = ? ORDER BY fid',
         (flag_fid,),
     ).fetchall()
-    for entry, row, x, y, *was in vertices:
-        _undo_vertex(con, entry, row, (x, y), was, decided_by)
+    for entry, row, x, y in vertices:
+        _undo_vertex(con, entry, row, (x, y))
 
 
 def _restore_row(con, row, removed, before, decided_by):
@@ -127,7 +113,7 @@ def _restore_row(con, row, removed, before, decided_by):
         return
     if current is not None and (
         current["status"],
-        current["defect"],
+        current["reason"],
         current["annotator"],
     ) == (
         "added",
@@ -135,65 +121,28 @@ def _restore_row(con, row, removed, before, decided_by):
         decided_by,
     ):
         con.execute(
-            f'UPDATE "{LABELS_LAYER}" SET status = ?, defect = ?, annotator = ? '
+            f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
             "WHERE fid = ?",
-            (before["status"], before["defect"], before["annotator"], row),
+            (before["status"], before["reason"], before["annotator"], row),
         )
 
 
-def _undo_vertex(con, entry, row, point, was, decided_by):
-    road = _label_row(con, row)
-    heir = _accepted_connector_ending_at(con, point)
-    if heir is not None:
+def _undo_vertex(con, entry, row, point):
+    if (heir := _accepted_connector_ending_at(con, point)) is not None:
         con.execute(
             f'UPDATE "{CONNECTOR_VERTICES_LAYER}" SET flag_fid = ? WHERE fid = ?',
             (heir, entry),
         )
-        if road is not None and was[0] is not None:
-            _hand_row_to(con, row, heir)
         return
     con.execute(f'DELETE FROM "{CONNECTOR_VERTICES_LAYER}" WHERE fid = ?', (entry,))
+    road = _label_row(con, row)
     if road is None:
         return
     geom = _geometry_column(con)
     line = _without_vertex(gpkg_geometry.decode(road[geom]), point)
     if line is not None:
         road[geom] = gpkg_geometry.reencode(road[geom], line)
-    if was[0] is not None:
-        later = con.execute(
-            f'SELECT fid, flag_fid FROM "{CONNECTOR_VERTICES_LAYER}" '
-            "WHERE label_fid = ? ORDER BY fid LIMIT 1",
-            (row,),
-        ).fetchone()
-        if later is not None:
-            # The row stays modified for the next accept still on it.
-            con.execute(
-                f'UPDATE "{CONNECTOR_VERTICES_LAYER}" SET status = ?, defect = ?, '
-                "annotator = ? WHERE fid = ?",
-                (*was, later[0]),
-            )
-            road["annotator"] = _annotator_of(con, later[1])
-        elif (road["status"], road["defect"], road["annotator"]) == (
-            "modified",
-            "gap",
-            decided_by,
-        ):
-            road |= dict(zip(("status", "defect", "annotator"), was))
-    _write_label(con, row, road)
-
-
-def _hand_row_to(con, row, flag_fid):
-    con.execute(
-        f'UPDATE "{LABELS_LAYER}" SET annotator = ? WHERE fid = ?',
-        (_annotator_of(con, flag_fid), row),
-    )
-
-
-def _annotator_of(con, flag_fid):
-    (annotator,) = con.execute(
-        f'SELECT annotator FROM "{FLAGS_LAYER}" WHERE fid = ?', (flag_fid,)
-    ).fetchone()
-    return annotator
+        _write_label(con, row, road)
 
 
 def _accepted_connector_ending_at(con, point) -> int | None:
