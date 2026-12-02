@@ -516,3 +516,27 @@ def test_decided_v1_gap_proposals_are_carried_over_and_their_decisions_can_still
     labels = read_labels(gpkg)
     assert labels.at[accepted_row, "status"] == "proposed"
     assert labels.at[rejected_row, "status"] == "proposed"
+
+
+def test_a_gap_proposal_decided_needs_qgis_keeps_its_proposed_row(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    (old / TRAIN_ZONE).mkdir(parents=True)
+    old_gpkg = gpkg_in(old / TRAIN_ZONE)
+    shutil.copy(gpkg_in(zone_dir(packaged, TRAIN_ZONE)), old_gpkg)
+    detect_zone(old_gpkg, DetectorConfig.load(detector_config))
+    flags = read_flags(old_gpkg)
+    fid = flags.index[flags["proposal_fid"].notna()][0]
+    row = int(flags.at[fid, "proposal_fid"])
+    # needs_qgis leaves the proposed row as detect wrote it, with no annotator.
+    decide_flag(old_gpkg, int(fid), "needs_qgis", annotator="ann")
+    out = tmp_path / "out"
+
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+
+    gpkg = gpkg_in(out / TRAIN_DIR)
+    assert read_flags(gpkg).at[fid, "decision"] == "needs_qgis"
+    assert read_labels(gpkg).at[row, "status"] == "proposed"
+    decide_flag(gpkg, int(fid), "real", annotator="ann")
+    assert read_labels(gpkg).at[row, "status"] == "added"

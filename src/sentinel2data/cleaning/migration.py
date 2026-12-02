@@ -9,7 +9,7 @@ the cleaning work of its old package over.
 2. Compares its ``raw_labels`` with the rebuilt one by ``raw_id`` and exact
    geometry, and refuses the zone on any difference.
 3. Writes its ``labels`` into the staged package with their fids, leaving out
-   ``proposed`` rows no annotator saved, copies the tiles' ``reviewed``,
+   ``proposed`` rows no annotator saved and no decided flag names, copies the tiles' ``reviewed``,
    ``note`` and ``annotator``, and writes its decided flags with their fids.
 
 Then it runs the detectors on the staged package. ``detect`` never changes a
@@ -142,28 +142,27 @@ def _v1_to_v2(package: OldPackage) -> StepResult:
         deletions["reason"] = was.map(V1_DEFECT_REASONS, na_action="ignore")
     proposal_rows = package.logs.get(PROPOSAL_ROWS_LAYER)
     if proposal_rows is not None:
-        proposal_rows["before"] = proposal_rows["before"].map(_v1_logged_row)
+        translated = []
+        for fid, before in zip(proposal_rows.index, proposal_rows["before"]):
+            row = json.loads(str(before))
+            defect = row.pop("defect", None)
+            if defect is not None and defect not in V1_DEFECT_REASONS:
+                result.problems.append(f"proposal_rows fid {fid}: defect {defect!r} has no v2 reason")
+            row["reason"] = V1_DEFECT_REASONS.get(defect) if defect is not None else row.get("reason")
+            translated.append(json.dumps(row))
+        proposal_rows["before"] = translated
     vertices = package.logs.get(CONNECTOR_VERTICES_LAYER)
     if vertices is not None and "status" in vertices:
         # v1 made a kept road an accept added a vertex to ``modified``; v2
         # leaves it as it is, so its undo cannot put that status back.
-        restyled = sum(not _missing(status) for status in vertices["status"])
-        if restyled:
+        made_modified = sum(not _missing(status) for status in vertices["status"])
+        if made_modified:
             result.translations.append(
-                f"{restyled} connector vertex log row(s) lose the status they restored; "
+                f"{made_modified} connector vertex log row(s) lose the status they restored; "
                 "undoing their flag leaves the road modified"
             )
         package.logs[CONNECTOR_VERTICES_LAYER] = vertices.drop(columns=["status", "defect", "annotator"], errors="ignore")
     return result
-
-
-def _v1_logged_row(text: str) -> str:
-    """A labels row a v1 proposal log holds as JSON, with ``reason`` for ``defect``."""
-    row = json.loads(text)
-    if "defect" in row:
-        defect = row.pop("defect")
-        row["reason"] = V1_DEFECT_REASONS.get(defect, defect)
-    return json.dumps(row)
 
 
 def _v1_flag_key(key):
@@ -264,9 +263,10 @@ def migrate_zone(
 ) -> ZoneMigration:
     """Build ``zone`` into ``staging_dir`` and carry ``old_gpkg``'s work into
     it, then run the detectors and keep the carried decided flags the run
-    found again. ``build`` holds the ``package_zone`` inputs. A migration
-    with problems stops before the detector run, so its staged folder must
-    not be used."""
+    found again. ``build`` holds the ``package_zone`` inputs. A problem in
+    the carry-over stops the migration before the detector run; writing the
+    review logs after it can add one too. A migration with problems must not
+    have its staged folder used."""
     folder = package_zone(zone, output_dir=staging_dir, **build)
     migration = ZoneMigration(folder)
     package = None
@@ -302,9 +302,11 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> Old
         return None
 
     old_labels = package.labels
+    # A decided flag keeps its proposed row, saved or not: needs_qgis leaves it unsaved.
+    decided_proposals = {int(fid) for fid in package.decided_flags()["proposal_fid"].dropna()}
     unsaved_proposals = [
         fid for fid, status, annotator in zip(old_labels.index, old_labels["status"], old_labels["annotator"])
-        if status == "proposed" and _missing(annotator)
+        if status == "proposed" and _missing(annotator) and int(fid) not in decided_proposals
     ]
     labels = old_labels.drop(index=unsaved_proposals)
     migration.summary = summarise_labels(labels)
@@ -316,20 +318,26 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> Old
 
 def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: ZoneMigration):
     """Drop and list each carried decided flag whose key the detector run did
-    not find, and give the others their review logs back."""
+    not find, with its proposed row if no one saved it, and give the others
+    their review logs back."""
     decided = package.decided_flags()
-    lost = decided[~decided["flag_key"].isin(list(found_keys))]
+    not_found = decided[~decided["flag_key"].isin(list(found_keys))]
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
-        con.executemany(f'DELETE FROM "{FLAGS_LAYER}" WHERE fid = ?', [(int(fid),) for fid in lost.index])
+        con.executemany(f'DELETE FROM "{FLAGS_LAYER}" WHERE fid = ?', [(int(fid),) for fid in not_found.index])
+        con.executemany(
+            f'DELETE FROM "{LABELS_LAYER}" WHERE fid = ? AND status = \'proposed\' AND annotator IS NULL',
+            [(int(fid),) for fid in not_found["proposal_fid"] if not _missing(fid)],
+        )
         ensure_review_tables(con)
     migration.dropped_flags = [
-        f"fid {fid} {flag_type} {decision}" for fid, flag_type, decision in zip(lost.index, lost["type"], lost["decision"])
+        f"fid {fid} {flag_type} {decision}"
+        for fid, flag_type, decision in zip(not_found.index, not_found["type"], not_found["decision"])
     ]
-    migration.carried_flags = len(decided) - len(lost)
-    kept = decided.index.difference(lost.index)
+    carried = decided.index.difference(not_found.index)
+    migration.carried_flags = len(carried)
     for table, rows in package.logs.items():
-        migration.problems += _write_rows(gpkg, table, rows.loc[rows["flag_fid"].isin(list(kept))])
+        migration.problems += _write_rows(gpkg, table, rows.loc[rows["flag_fid"].isin(list(carried))])
 
 
 def _raw_mismatch(old_gpkg, new_gpkg) -> list[str]:
@@ -360,7 +368,7 @@ def _read_old(gpkg, version) -> OldPackage:
         logs = {table: _read_table(con, table) for table in REVIEW_LOGS if table in tables}
         # GeoPackage fids only grow: sqlite_sequence holds the largest one ever used.
         sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (LABELS_LAYER,)).fetchone()
-    for column in ("flag_key", "type", "decision", "annotator"):
+    for column in ("flag_key", "type", "decision", "annotator", "proposal_fid"):
         if column not in flags:
             flags[column] = pd.Series(pd.NA, index=flags.index, dtype="object")
     last_fid = max([int(fid) for fid in labels.index] + [int(sequence[0]) if sequence else 0], default=0)

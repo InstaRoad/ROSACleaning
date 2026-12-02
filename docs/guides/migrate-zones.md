@@ -37,7 +37,7 @@ For each zone with an old copy, the command:
 1. Builds the zone fresh into a temporary folder.
 2. Brings the old package up to the current package version. From version 1 it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
-4. Copies the old `labels` rows into the new package with their fids, apart from `proposed` roads that no one saved. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
+4. Copies the old `labels` rows into the new package with their fids, apart from `proposed` roads that no one saved and no decided flag names. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
 5. Runs `detect`, so new proposals get new fids.
 6. Keeps each decided flag that `detect` found again, with its decision, annotator and the log that lets the review panel undo it. It drops the other decided flags and lists them in the summary.
 
