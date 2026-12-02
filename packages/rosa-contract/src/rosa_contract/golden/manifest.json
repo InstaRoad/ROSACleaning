@@ -1,0 +1,80 @@
+{
+  "contract_version": "1.0.0",
+  "labels": "raw",
+  "bands": [
+    "B4_R",
+    "B3_G",
+    "B2_B",
+    "B8_NIR",
+    "B5",
+    "B6",
+    "B7",
+    "B8A",
+    "B11",
+    "B12",
+    "VV_ascending",
+    "VH_ascending",
+    "elevation",
+    "slope",
+    "aspect",
+    "esa_urban_10m",
+    "gisa_urban_10m",
+    "wsf_urban_10m",
+    "B4_R_enhanced",
+    "B3_G_enhanced",
+    "B2_B_enhanced"
+  ],
+  "tile_size": 128,
+  "pixel_size": 10.0,
+  "crs_rule": "zone_utm",
+  "border_eps": 1.0,
+  "keypoint_radius": 1,
+  "artifacts": [
+    {
+      "folder": "imagery",
+      "extension": ".tif",
+      "format": "geotiff",
+      "column": "image_path",
+      "dtype": "float32",
+      "values": null
+    },
+    {
+      "folder": "masks_raster",
+      "extension": ".tif",
+      "format": "geotiff",
+      "column": "mask_path",
+      "dtype": "uint8",
+      "values": [
+        0,
+        1
+      ]
+    },
+    {
+      "folder": "masks_graph",
+      "extension": ".parquet",
+      "format": "geoparquet",
+      "column": "mask_graph_path",
+      "dtype": null,
+      "values": null
+    },
+    {
+      "folder": "mask_adj_graphs",
+      "extension": ".pkl",
+      "format": "pickle",
+      "column": "mask_adj_graph_path",
+      "dtype": null,
+      "values": null
+    },
+    {
+      "folder": "mask_keypoints",
+      "extension": ".tif",
+      "format": "geotiff",
+      "column": "mask_keypoint_path",
+      "dtype": "uint8",
+      "values": [
+        0,
+        255
+      ]
+    }
+  ]
+}

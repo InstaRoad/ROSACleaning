@@ -43,6 +43,7 @@ from rosa_contract.manifest import (
     read_manifest,
     write_manifest,
 )
+from rosa_contract.reader import Dataset, Tile, golden_fixture_dir, read_tile
 from rosa_contract.validate import Report, Violation, validate
 
 __all__ = [
@@ -69,18 +70,22 @@ __all__ = [
     "Artifact",
     "ColumnType",
     "ContractError",
+    "Dataset",
     "Manifest",
     "ManifestError",
     "Report",
     "RestrictedUnpickler",
+    "Tile",
     "UnknownVersionError",
     "UnsafePickleError",
     "Violation",
     "build_manifest",
+    "golden_fixture_dir",
     "load_adjacency",
     "load_pickle",
     "manifest_schema",
     "read_manifest",
+    "read_tile",
     "tile_stem",
     "validate",
     "write_manifest",
