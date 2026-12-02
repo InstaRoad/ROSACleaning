@@ -33,6 +33,7 @@ The blue steps are yours. The dashed steps do not exist yet.
 | Step | Who | Guide |
 | --- | --- | --- |
 | Package zones and run detectors | kelviy, or anyone changing a detector | [Change a detector or the packager](guides/change-detector-or-packager.md) |
+| Rebuild zones that hold cleaning work | kelviy | [Migrate an annotator's zones](guides/migrate-zones.md) |
 | Claim and download a zone | you | [File Downloads](guides/claim-and-download.md) |
 | Review flags and proposals | you | [Review with the plugin](guides/review-with-plugin.md) |
 | Fix what is left | you | [Clean by hand in QGIS](guides/clean-by-hand.md) |

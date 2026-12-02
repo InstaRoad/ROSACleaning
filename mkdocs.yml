@@ -63,6 +63,7 @@ nav:
       - guides/review-with-plugin.md
       - guides/clean-by-hand.md
       - guides/change-detector-or-packager.md
+      - guides/migrate-zones.md
       - guides/hand-back.md
       - guides/assemble-and-retile.md
   - How it works:
@@ -70,6 +71,7 @@ nav:
       - explainers/overview.md
       - Cleaning:
           - explainers/zone-cleaning.md
+          - explainers/zone-migration.md
           - explainers/detectors.md
           - explainers/review-queue.md
           - explainers/review-plugin.md

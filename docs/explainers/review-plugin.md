@@ -48,7 +48,7 @@ The annotator opens a zone project, and a panel docked on the right shows one qu
 - **Each call blocks QGIS.** The panel waits for each answer. Not measured on a zone with thousands of flags, where a slow call would freeze QGIS while it runs.
 - **Every answer carries the whole queue.** The jump list needs it. On a zone with thousands of flags, that is some hundreds of kilobytes of JSON per key. Not measured.
 - **The plugin finds layers by id.** It uses the ids `qgis_project` writes. A layer the annotator removed and added again gets a new id, and the panel no longer turns it on or selects in it.
-- **Keep makes a reshaped row `kept`.** Observed in the code. `K` cannot tell a cut piece from a row someone reshaped, deleted and then kept again, so both become `kept`. The reshaped one should be `modified`. KEL-94's migration reports a `kept` piece off its raw line as an error.
+- **Keep makes a reshaped row `kept`.** Observed in the code. `K` cannot tell a cut piece from a row someone reshaped, deleted and then kept again, so both become `kept`. The reshaped one should be `modified`. KEL-95's migration checks will report a `kept` piece off its raw line as an error.
 - **A drawn road's default can outlive the drawing.** Suspected. If QGIS saves the project while the panel is drawing, the add reason is saved as the project's default for `reason`.
 - **The plugin knows the label statuses.** `roads.ROAD_STATUSES` copies the contract's list, because QGIS's Python cannot import the contract. The reasons come from the package instead.
 - **The plugin knows the decisions and item kinds.** `panel.ACTIONS` names `real`, `not_defect`, `needs_qgis` and the three kinds. A new decision or kind in the contract needs a change here too.

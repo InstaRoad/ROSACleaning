@@ -78,6 +78,23 @@ def generate(
         raise typer.Exit(1)
 
 
+def _build_inputs(imagery_dir, allocation, overture):
+    """The zones of the imagery (zone filename -> ZoneInputs) and the
+    allocation checked against them. A bad input stops the command."""
+    from sentinel2data.cleaning.allocation import Allocation, AllocationError
+    from sentinel2data.cleaning.packager import find_zones
+
+    if overture is not None and not overture.expanduser().is_file():
+        raise typer.BadParameter(f"No second-source roads file at {overture}", param_hint="--overture")
+    zones = find_zones(imagery_dir)
+    try:
+        plan = Allocation.load(allocation)
+        plan.check_against_imagery({name: z.split for name, z in zones.items()})
+    except AllocationError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--allocation") from exc
+    return zones, plan
+
+
 @app.command()
 def build_zones(
     roads: Annotated[
@@ -117,17 +134,9 @@ def build_zones(
     ] = None,
 ):
     """Build fresh zone packages into one folder per annotator: a zone GeoPackage and a QGIS project per copy."""
-    from sentinel2data.cleaning.allocation import Allocation, AllocationError
-    from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, find_zones, package_zone
+    from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, package_zone
 
-    if overture is not None and not overture.expanduser().is_file():
-        raise typer.BadParameter(f"No second-source roads file at {overture}", param_hint="--overture")
-    zones = find_zones(imagery_dir)
-    try:
-        plan = Allocation.load(allocation)
-        plan.check_against_imagery({name: z.split for name, z in zones.items()})
-    except AllocationError as exc:
-        raise typer.BadParameter(str(exc), param_hint="--allocation") from exc
+    zones, plan = _build_inputs(imagery_dir, allocation, overture)
     names = list(zone) if zone else sorted(zones)
     unknown = [n for n in names if n not in zones]
     if unknown:
@@ -152,6 +161,109 @@ def build_zones(
     if refused:
         typer.echo(f"{len(refused)} zone(s) not rebuilt (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
         raise typer.Exit(1)
+
+
+@app.command()
+def migrate_zones(
+    annotator: Annotated[str, typer.Option(help="Annotator code (A, B or C) whose zones to migrate")],
+    old: Annotated[
+        Path,
+        typer.Option(help="Folder of the old zone packages, flat (<zone>/) or in the annotator layout. "
+                          "Only read, never changed"),
+    ],
+    out: Annotated[Path, typer.Option(help="Directory to write <code>/<Shared|Train|Val|Test>/<zone>/ into")],
+    roads: Annotated[Path, typer.Option(help="The baseline roads parquet that `generate` was run with")],
+    imagery_dir: Annotated[
+        Path,
+        typer.Option(help="Pre-split imagery root (train, val, test) that `generate` was run with"),
+    ],
+    dataset_dir: Annotated[
+        Path,
+        typer.Option(help="Baseline dataset directory written by `generate` (holds tile_status/)"),
+    ],
+    allocation: Annotated[
+        Path,
+        typer.Option(help="Allocation CSV: zone, split, owner code and shared marker per zone "
+                          "(src/sentinel2data/configs/allocation.csv)"),
+    ],
+    overture: Annotated[
+        Optional[Path],
+        typer.Option(help="Second-source roads parquet; each zone gets a read-only Overture roads layer"),
+    ] = None,
+    detector_config: Annotated[
+        Optional[Path],
+        typer.Option(help="Detector thresholds and toggles (default src/sentinel2data/configs/detectors.yaml)"),
+    ] = None,
+    yes: Annotated[bool, typer.Option("--yes", help="Write without asking")] = False,
+):
+    """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old."""
+    import shutil
+    import tempfile
+    from collections import defaultdict
+
+    from sentinel2data.cleaning.allocation import ANNOTATORS
+    from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
+    from sentinel2data.cleaning.migration import find_old_copies, migrate_zone
+
+    if annotator not in ANNOTATORS:
+        raise typer.BadParameter(f"not one of {', '.join(ANNOTATORS)}", param_hint="--annotator")
+    if not old.is_dir():
+        raise typer.BadParameter(f"No folder at {old}", param_hint="--old")
+    try:
+        config = DetectorConfig.load(detector_config or DEFAULT_CONFIG_PATH)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--detector-config") from exc
+    zones, plan = _build_inputs(imagery_dir, allocation, overture)
+    copies = [c for name in sorted(zones) for c in plan.copies(name) if c.annotator == annotator]
+
+    old_copies = find_old_copies(old, annotator)
+
+    problems = defaultdict(list)
+    with tempfile.TemporaryDirectory(prefix="migrate-zones-") as staging:
+        migrations = {}
+        for copy in copies:
+            label = copy.relative_dir.as_posix()
+            found = old_copies.get(copy.zone, [])
+            if len(found) > 1:
+                problems[label].append(f"several old copies: {', '.join(key for key, _ in found)}")
+                continue
+            if (out / copy.relative_dir).exists():
+                problems[label].append(f"{out / copy.relative_dir} already exists; pick a fresh --out")
+                continue
+            migration = migrate_zone(
+                zones[copy.zone], found[0][1] if found else None, Path(staging) / copy.relative_dir.parent,
+                config, roads_path=roads, dataset_dir=dataset_dir,
+                overture_path=overture.expanduser() if overture else None,
+            )
+            problems[label] += migration.problems
+            migrations[label] = migration
+            typer.echo(f"{label}:")
+            for line in migration.report():
+                typer.echo(f"  {line}")
+
+        refused = {label: p for label, p in problems.items() if p}
+        if refused:
+            for label, zone_problems in refused.items():
+                for problem in zone_problems:
+                    typer.echo(f"Refused {label}: {problem}", err=True)
+            typer.echo(f"{len(refused)} zone(s) refused, so nothing was written to {out}", err=True)
+            raise typer.Exit(1)
+        if not yes and not typer.confirm(f"Write {len(migrations)} zone(s) to {out}?", default=False):
+            typer.echo("Nothing written.")
+            raise typer.Exit(1)
+        # Copy every zone next to its place first, then rename them all in,
+        # so a failed copy leaves nothing in --out.
+        pending = {label: (out / label).with_name(f".{Path(label).name}.migrating") for label in migrations}
+        try:
+            for label, migration in migrations.items():
+                shutil.copytree(migration.staged.root, pending[label])
+        except BaseException:
+            for partial in pending.values():
+                shutil.rmtree(partial, ignore_errors=True)
+            raise
+        for label, partial in pending.items():
+            partial.rename(out / label)
+            typer.echo(f"Wrote {out / label}")
 
 
 ZONES_DIR_HELP = "Directory `build-zones` wrote, or any folder under it; zone folders are found at any depth"
