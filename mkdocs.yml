@@ -1,8 +1,8 @@
-site_name: GeoSAMRoad
+site_name: ROSACleaning
 site_description: How to clean the ROSA road labels, and how the pipeline works.
-site_url: https://kelviy.github.io/GeoSAMRoad/
-repo_url: https://github.com/kelviy/GeoSAMRoad
-repo_name: kelviy/GeoSAMRoad
+site_url: https://instaroad.github.io/ROSACleaning/
+repo_url: https://github.com/InstaRoad/ROSACleaning
+repo_name: InstaRoad/ROSACleaning
 edit_uri: ""
 
 docs_dir: docs

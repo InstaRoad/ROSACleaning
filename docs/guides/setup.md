@@ -9,12 +9,11 @@ You do this once per computer. When you finish, QGIS 3.44 or later is installed,
 
 ## Clone the repo
 
-The cleaning tools live in the GeoSAMRoad repo. Until the cleaning work merges into `main`, it is on the `semi-automation` branch.
+The cleaning tools live in the ROSACleaning repo, on the `main` branch.
 
 ```sh
-git clone https://github.com/kelviy/GeoSAMRoad.git
-cd GeoSAMRoad
-git checkout semi-automation
+git clone https://github.com/InstaRoad/ROSACleaning.git
+cd ROSACleaning
 ```
 
 The rest of the guides call this folder `<repo>`.
