@@ -34,8 +34,11 @@ from sentinel2data.cleaning.contract import (
 
 # Flag types whose ``real`` decision deletes label rows, with the flag type as
 # the rows' reason.
-DELETING_FLAG_TYPES = ("stub", "missing_overture_road")
+DELETING_FLAG_TYPES = ("stub", "missing_overture_road", "invalid_car_overture_road")
 assert set(DELETING_FLAG_TYPES) <= set(LABEL_REASONS["deleted"])
+# Deleting flag types that are areas: ``real`` deletes only the named rows
+# lying wholly inside the area.
+AREA_DELETING_FLAG_TYPES = ("missing_overture_road", "invalid_car_overture_road")
 
 # Label statuses that count as the road an ``additional_overture_road`` flag
 # asks for: one drawn by hand, or an existing road reshaped to cover it.
@@ -459,8 +462,8 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
 
     * ``stub``: every road row the flag's ``raw_ids`` name. They make up the
       short branch.
-    * ``missing_overture_road``: the named road rows that lie wholly inside the
-      flag area.
+    * ``missing_overture_road`` and ``invalid_car_overture_road``: the named
+      road rows that lie wholly inside the flag area.
       A named row that runs outside it stays, because part of it matched the
       second source. If named road rows exist but none lies inside, nothing
       is written and ``NothingToDelete`` is raised.
@@ -649,7 +652,7 @@ def _rows_to_delete(gpkg, flag) -> list[int]:
     named = labels[
         labels["raw_id"].isin(raw_ids) & labels["status"].isin(ROAD_STATUSES)
     ]
-    if flag["type"] == "missing_overture_road":
+    if flag["type"] in AREA_DELETING_FLAG_TYPES:
         inside = named[shapely.covers(flag.geometry, named.geometry.to_numpy())]
         if len(named) and inside.empty:
             raise NothingToDelete(int(flag.name), raw_ids)

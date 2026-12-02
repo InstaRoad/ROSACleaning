@@ -9,7 +9,7 @@ Before you start, install the plugin and set your full name, as [Setup](setup.md
 The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you to each item in turn, and one key decides it:
 
 - **A proposal.** `A` accepts the connector and makes it a road. `X` rejects it and removes it.
-- **A `stub` or `missing_overture_road` flag.** `R` confirms the defect and deletes the roads the flag names.
+- **A `stub`, `missing_overture_road` or `invalid_car_overture_road` flag.** `R` confirms the defect and deletes the roads the flag names.
 - **Any other flag.** `R` or `N` records whether the defect is real.
 - **A kept tile.** `T` marks it reviewed after you have looked over the whole tile.
 
@@ -47,7 +47,7 @@ For each item, the map zooms to it and selects it. A flag gets a 50 m margin on 
 The three filters narrow the queue. Their values come from the zone.
 
 - **Kind:** `proposal`, `flag` or `tile`. Kind `flag` means flags that are not proposals.
-- **Flag type:** one of `gap`, `stub`, `duplicate`, `crossing`, `additional_overture_road` and `missing_overture_road`.
+- **Flag type:** one of `gap`, `stub`, `duplicate`, `crossing`, `additional_overture_road`, `missing_overture_road` and `invalid_car_overture_road`.
 - **Source:** `labels` or `overture`.
 
 The filtered queue keeps the usual order. A flag type or a source filter leaves out every tile. To see the whole queue again, set each filter back to its "Any" value.
@@ -134,6 +134,15 @@ If none of the named rows lies wholly inside the area, `R` writes nothing. The p
 
 !!! note "Screenshot: the panel on a missing_overture_road flag, with the purple area outlined in yellow"
 
+### `invalid_car_overture_road`
+
+A brown area over a stretch of `Other Road` label where the only Overture roads within 15 m are ones no car drives on, such as a track or a footway.
+
+- **It is a faint vehicle track or a footpath, not a road.** Press `R`. The named rows that lie wholly inside the area get `status = deleted` and `reason = invalid_car_overture_road`. A row that runs outside the area stays. Check what is left.
+- **A car can drive it.** Many gravel roads in rural zones are tagged as tracks. Press `N`.
+
+If none of the named rows lies wholly inside the area, `R` writes nothing. Press `Q`, then split the road in QGIS and delete the piece that is not a road.
+
 ### Temporal mismatch
 
 When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, or the other way round, the Sentinel-2 imagery decides. Press `S` to show the Sentinel-2 RGB over the aerial imagery. The Sentinel-2 false-colour layer is not on a key. Switch it on in the **Layers** panel.
@@ -157,7 +166,7 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | --- | --- | --- |
 | `A` | Proposal | Accept. The connector becomes an added road |
 | `X` | Proposal | Reject. The connector is removed |
-| `R` | Flag | Real. On a `stub` or `missing_overture_road` flag, it also deletes the named roads |
+| `R` | Flag | Real. On a `stub`, `missing_overture_road` or `invalid_car_overture_road` flag, it also deletes the named roads |
 | `N` | Flag | Not a defect |
 | `Q` | Proposal or flag | Needs QGIS. Leaves the fix for plain QGIS editing |
 | `T` | Kept tile | Reviewed, with the note if you typed one |
@@ -192,7 +201,7 @@ To delete part of a road:
 
 1. Press `C`, then click the road where the part you want to delete starts. The road is cut in two there, and the panel switches to **Pick road**.
 2. Click the piece you want to delete. It is selected.
-3. Check the **Delete reason** list. On a `stub` or `missing_overture_road` flag, it starts on that reason.
+3. Check the **Delete reason** list. On a `stub`, `missing_overture_road` or `invalid_car_overture_road` flag, it starts on that reason.
 4. Press `D`. The piece becomes `deleted` with that reason. The rest of the same raw road still lies on its raw road, so it stays `kept`.
 
 To cut out a middle part, cut the road twice, once at each end of the part.
