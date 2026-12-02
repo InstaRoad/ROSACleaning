@@ -193,7 +193,7 @@ Without `--zone`, the report covers every zone under `--zones-dir`. It prints on
 B/Train/Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4
 ```
 
-With `--by-annotator`, it also prints the counts of each annotator's zones together, labelled `Annotator A`, `Annotator B` and `Annotator C`. The annotator comes from the zone path `<code>/<folder>/<zone>`. A zone outside that layout counts as `No annotator`. Each copy of a shared zone counts for the annotator who cleaned it.
+With `--by-annotator`, it also prints the counts of each annotator's zones together, labelled `Annotator A`, `Annotator B` and `Annotator C`. The annotator comes from the zone path `<code>/<folder>/<zone>`. A zone outside that layout counts as `No annotator`. Each copy of a shared zone counts for the annotator who cleaned it. The `All zones` lines add up every copy, so a shared zone's flags count once per annotator.
 
 Then it prints the same lines for all the zones together, labelled `All zones`, or `N selected zone(s)` under `--zone`. The overall lines add up the counts over the zones before they divide, so a zone with many flags counts for more.
 

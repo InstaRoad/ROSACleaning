@@ -294,9 +294,10 @@ def test_package_zones_no_longer_exists():
 
 
 def test_the_committed_allocation_uses_codes_only_and_shares_three_zones():
-    from sentinel2data.cleaning.allocation import DEFAULT_ALLOCATION_PATH, Allocation
+    from sentinel2data.cleaning.allocation import Allocation
 
-    rows = Allocation.load(DEFAULT_ALLOCATION_PATH).rows
+    committed = Path(__file__).parents[2] / "src" / "sentinel2data" / "configs" / "allocation.csv"
+    rows = Allocation.load(committed).rows
     assert len(rows) == 60
     assert set(rows["owner"]) == {"A", "B", "C"}
     shared = rows[rows["shared"]]

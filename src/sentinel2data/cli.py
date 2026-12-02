@@ -125,7 +125,7 @@ def build_zones(
     zones = find_zones(imagery_dir)
     try:
         plan = Allocation.load(allocation)
-        plan.check_splits({name: z.split for name, z in zones.items()})
+        plan.check_against_imagery({name: z.split for name, z in zones.items()})
     except AllocationError as exc:
         raise typer.BadParameter(str(exc), param_hint="--allocation") from exc
     names = list(zone) if zone else sorted(zones)
@@ -165,11 +165,14 @@ def _packaged_zones(zones_dir, names) -> dict:
     matches nothing stops the command."""
     from sentinel2data.cleaning.detect import find_packaged_zones
 
+    def matches(key, name):
+        return name in (key, key.rsplit("/", 1)[-1])
+
     zones = find_packaged_zones(zones_dir)
     if not names:
         return zones
-    picked = {key: gpkg for key, gpkg in zones.items() if key in names or key.rsplit("/", 1)[-1] in names}
-    unknown = [n for n in names if not any(key == n or key.rsplit("/", 1)[-1] == n for key in picked)]
+    picked = {key: gpkg for key, gpkg in zones.items() if any(matches(key, n) for n in names)}
+    unknown = [n for n in names if not any(matches(key, n) for key in picked)]
     if unknown:
         raise typer.BadParameter(f"No zone GeoPackage under {zones_dir} for: {', '.join(unknown)}")
     return picked

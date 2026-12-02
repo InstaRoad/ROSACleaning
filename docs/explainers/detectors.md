@@ -11,7 +11,7 @@ A detector is a model-agnostic check that reads only the zone GeoPackage and one
 ## How it works
 
 1. **Load the config.** `DetectorConfig.load` reads `src/sentinel2data/configs/detectors.yaml`, or the file given with `--detector-config`. The file must hold exactly the expected keys with the expected types. A missing, unknown or mistyped key stops the command before any zone runs.
-2. **Pick the zones.** `find_packaged_zones` lists every `<zone>/<zone>.gpkg` under `--zones-dir`. `--zone` picks some of them. An unknown name stops the command.
+2. **Pick the zones.** `find_packaged_zones` lists every `<zone>/<zone>.gpkg` at any depth under `--zones-dir`, keyed by its folder's path, such as `A/Shared/<zone>`. `--zone` picks some of them: a zone filename picks every copy, a path picks one. An unknown name stops the command.
 3. **Check the zone.** `detect_zone` refuses a zone that has a `-wal` file, because QGIS has it open. It also refuses a zone packaged before KEL-47: the `flags` fields must match `FLAG_FIELDS`, and the `detector_runs` layer must exist. A refused zone is skipped, the other zones still run, and the command exits with code 1 at the end.
 4. **Read the zone.** `load_zone` builds a `Zone`. Its roads are the `raw_labels` rows, one 2D LineString each. The live `labels` layer is not read. It also holds the union of the `kept` tiles and the zone outline, which is the bounding box of the tile grid.
 5. **Run the detectors.** Each enabled detector in `DETECTORS` returns its flags: `flag_key`, `type`, `source`, `raw_ids` and a geometry. `gap` also returns each flag's connector in a `proposal` column. The runner adds `detector`, `decision = pending` and empty `proposal_fid` and `annotator`.

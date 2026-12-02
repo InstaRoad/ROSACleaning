@@ -18,7 +18,6 @@ ANNOTATORS = ("A", "B", "C")
 SHARED_FOLDER = "Shared"
 SPLIT_FOLDERS = {"train": "Train", "val": "Val", "test": "Test"}
 COLUMNS = ["zone", "split", "owner", "shared"]
-DEFAULT_ALLOCATION_PATH = Path(__file__).parents[1] / "configs" / "allocation.csv"
 
 
 class AllocationError(ValueError):
@@ -75,7 +74,7 @@ class Allocation:
         table["shared"] = table["shared"] == "true"
         return cls(table.set_index("zone", drop=False))
 
-    def check_splits(self, imagery_splits: dict[str, str]):
+    def check_against_imagery(self, imagery_splits: dict[str, str]):
         """Raise unless the allocation lists exactly the zones of the imagery
         (zone -> split), each with the imagery's split."""
         problems = []
