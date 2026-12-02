@@ -131,6 +131,14 @@ _Avoid_: Assignee, cleaner
 A test zone that every annotator cleans in their own copy, independently, so agreement between annotators can be measured. Only its owner's copy is published.
 _Avoid_: Overlap zone, calibration zone
 
+**Allocation**:
+The agreed list of which annotator owns each zone, with each zone's split and whether it is shared. `build-zones` reads it from `src/sentinel2data/configs/allocation.csv`, and lays out each annotator's folder from it.
+_Avoid_: Assignment (that is the `assign-zones` draft), roster
+
+**Annotator code**:
+The letter, `A`, `B` or `C`, that stands for an annotator in the repo and in zone folder paths. The repo is public, so it never holds names.
+_Avoid_: Annotator name, initials
+
 **Review queue**:
 The ordered list of detector proposals, flags and kept tiles that an annotator works through one at a time, deciding on each. Anything that needs drawing is passed on to QGIS.
 _Avoid_: Triage, worklist

@@ -40,7 +40,7 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - **`needs_qgis` leaves the row `proposed`.** The annotator draws the fix in QGIS.
 - **A row changed in QGIS is left alone.** If the proposed row is no longer `proposed` when the decision is written, the decision is recorded and `labels` is not touched.
 - **Re-running `detect` leaves decided proposals alone.** A decided flag is never replaced, and its `flag_key` stops the same gap getting a new flag. After an accept, the gap is closed, so the detector does not find it again.
-- **The zone counts as cleaning work.** A decided flag and an `added` row both stop `package-zones` without `--overwrite`.
+- **The zone counts as cleaning work.** A decided flag and an `added` row both stop `build-zones` without `--overwrite`.
 
 ## Changing a decision
 

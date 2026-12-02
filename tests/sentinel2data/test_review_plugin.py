@@ -21,7 +21,7 @@ from sentinel2data.cleaning.qgis_plugin.rosa_review_queue.client import (
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import TRAIN_ZONE
 from tests.sentinel2data.test_detect import gpkg, run_detect
-from tests.sentinel2data.test_package_zones import _qgis_python
+from tests.sentinel2data.test_build_zones import _qgis_python, zone_dir
 from tests.sentinel2data.test_review import read
 
 
@@ -124,7 +124,7 @@ def qgis_check(packaged, tmp_path):
         )
     qgis_python, env = found
     zones = tmp_path / "zones"
-    shutil.copytree(packaged / TRAIN_ZONE, zones / TRAIN_ZONE)
+    shutil.copytree(zone_dir(packaged), zones / TRAIN_ZONE)
     run_detect(zones)
     script = Path(__file__).with_name("qgis_review_plugin_check.py")
     result = subprocess.run(

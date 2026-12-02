@@ -9,8 +9,8 @@ from tests.sentinel2data.synthetic_zone import (
     SyntheticZone,
     build_synthetic_zone,
 )
+from tests.sentinel2data.test_build_zones import run_build, zone_dir
 from tests.sentinel2data.test_generate import run_generate
-from tests.sentinel2data.test_package_zones import run_package
 
 
 @pytest.fixture
@@ -34,15 +34,29 @@ def baseline(shared_synthetic_zone, tmp_path_factory):
 def packaged(shared_synthetic_zone, baseline, tmp_path_factory):
     """All zones packaged once. Don't modify its files."""
     out = tmp_path_factory.mktemp("packaged")
-    run_package(shared_synthetic_zone, baseline, out)
+    run_build(shared_synthetic_zone, baseline, out)
     return out
 
 
 @pytest.fixture
 def zones(packaged, tmp_path):
-    """A zones folder holding only each zone's GeoPackage."""
+    """A zones folder in the annotator layout holding only each zone's owner
+    GeoPackage, so the shared test zone appears once."""
     out = tmp_path / "zones"
     for zone in (TRAIN_ZONE, VAL_ZONE, TEST_ZONE):
-        (out / zone).mkdir(parents=True)
-        shutil.copy(packaged / zone / f"{zone}.gpkg", out / zone)
+        zone_dir(out, zone).mkdir(parents=True)
+        shutil.copy(zone_dir(packaged, zone) / f"{zone}.gpkg", zone_dir(out, zone))
+    return out
+
+
+@pytest.fixture
+def tree(packaged, tmp_path):
+    """The whole annotator layout holding only the GeoPackages, so the shared
+    test zone appears three times: under A, B and C."""
+    out = tmp_path / "tree"
+    for gpkg in packaged.rglob("*.gpkg"):
+        if gpkg.stem == gpkg.parent.name:
+            target = out / gpkg.parent.relative_to(packaged)
+            target.mkdir(parents=True)
+            shutil.copy(gpkg, target)
     return out

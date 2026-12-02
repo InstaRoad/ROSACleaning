@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 from sentinel2data.cleaning import review
 from sentinel2data.cleaning.contract import FLAG_FIELDS
 from sentinel2data.cli import app
-from tests.sentinel2data.synthetic_zone import TRAIN_ZONE
+from tests.sentinel2data.synthetic_zone import TEST_ZONE, TRAIN_ZONE
 from tests.sentinel2data.test_detect import (
     base_config,
     gpkg,
@@ -390,7 +390,7 @@ def test_the_progress_command_prints_each_zones_progress(zones):
 
     assert result.exit_code == 0, result.output
     expected = (
-        f"{TRAIN_ZONE}: 2/{n_flags + 2} done, {n_flags} remaining "
+        f"B/Train/{TRAIN_ZONE}: 2/{n_flags + 2} done, {n_flags} remaining "
         f"(flags 1/{n_flags} decided, kept tiles 1/2 reviewed)"
     )
     assert result.output.splitlines() == [expected]
@@ -661,7 +661,7 @@ def test_the_needs_qgis_command_lists_each_zones_flags(zone, zones):
     result = CliRunner().invoke(app, ["needs-qgis", "--zones-dir", str(zones)])
 
     assert result.exit_code == 0, result.output
-    assert f"{TRAIN_ZONE}: flag {flag.fid} {flag.type} at {x:.1f}, {y:.1f}" in (
+    assert f"B/Train/{TRAIN_ZONE}: flag {flag.fid} {flag.type} at {x:.1f}, {y:.1f}" in (
         result.output.splitlines()
     )
 
@@ -683,3 +683,16 @@ def test_undo_keeps_a_row_another_real_flag_also_deletes(
 
     review.decide_flag(zone, second, "not_defect", annotator="Thandi")
     assert read(zone, "labels").set_index("raw_id")["status"][last_id] == "kept"
+
+
+def test_progress_reports_every_copy_of_a_shared_zone_under_any_folder(tree):
+    def zones_in(output):
+        return sorted(line.split(":")[0] for line in output.splitlines())
+
+    result = CliRunner().invoke(app, ["progress", "--zones-dir", str(tree), "--zone", TEST_ZONE])
+    assert result.exit_code == 0, result.output
+    assert zones_in(result.output) == [f"{code}/Shared/{TEST_ZONE}" for code in "ABC"]
+
+    result = CliRunner().invoke(app, ["progress", "--zones-dir", str(tree / "C" / "Shared")])
+    assert result.exit_code == 0, result.output
+    assert zones_in(result.output) == [TEST_ZONE]

@@ -12,7 +12,7 @@ ROSA is a road dataset built by laying a national road layer on Sentinel-2 image
 road source (CDNGI)  --roads-->  road parquet --+
                                                 +--generate-->  ROSA dataset (baseline)  --> consumers
 zone imagery (60 COGs, pre-split) --------------+                 |                     (GeoSAMRoad, others)
-                                                      package-zones|
+                                                        build-zones|
                                                                    v
                                      zone packages, cleaned in QGIS
                                      (assembler planned, regenerates)
@@ -21,7 +21,7 @@ zone imagery (60 COGs, pre-split) --------------+                 |             
 1. **Road lines.** The `roads` command maps one road source into a single road parquet with a road class and a buffer per line. The production baseline uses CDNGI. See [road vectors](road-vectors.md).
 2. **Zone imagery.** Each zone is one 10 m image in UTM with 20 bands, already sorted into `train/`, `val/` and `test/` folders. Where these images were made is not recorded, see KEL-28.
 3. **Tiling.** `generate` burns the roads into a mask, cuts a fixed 512 px grid, keeps tiles with roads and no missing pixels, and writes five artifacts per tile plus the metadata and split CSVs. The first run, frozen, is the baseline. See [dataset tiling](dataset-tiling.md). `norm-stats`, `summary` and `change-report` describe the result, see [dataset stats](dataset-stats.md).
-4. **Cleaning.** `package-zones` turns the baseline into one zone package per zone for annotators to correct in QGIS against aerial imagery. `detect` adds flags, and the review queue and QGIS plugin step annotators through them. Merging cleaned zones back into a road layer and running `generate` again is planned, not built. See [zone cleaning](zone-cleaning.md).
+4. **Cleaning.** `build-zones` turns the baseline into zone packages, one folder per annotator as the allocation says, for annotators to correct in QGIS against aerial imagery. `detect` adds flags, and the review queue and QGIS plugin step annotators through them. Merging cleaned zones back into a road layer and running `generate` again is planned, not built. See [zone cleaning](zone-cleaning.md).
 5. **Hand-over.** A consumer reads the tiles, the metadata table and the split CSVs, as the [dataset contract](../contract/spec.md) defines them. `generate` writes a manifest and runs the contract validator before it finishes. The constants, the validator and a tile reader live in the `rosa_contract` package.
 
 ## Details that matter
@@ -44,6 +44,6 @@ zone imagery (60 COGs, pre-split) --------------+                 |             
 
 ## Code map
 
-- `src/sentinel2data/`: the dataset builder and the cleaning tools. `cli.py` has the `roads`, `generate`, `norm-stats`, `summary`, `change-report`, `package-zones`, `detect`, `assign-zones` and review commands. `generator/` tiles, `cleaning/` packages, detects and reviews, `supplementary/` holds roads and stats.
+- `src/sentinel2data/`: the dataset builder and the cleaning tools. `cli.py` has the `roads`, `generate`, `norm-stats`, `summary`, `change-report`, `build-zones`, `detect`, `assign-zones` and review commands. `generator/` tiles, `cleaning/` packages, detects and reviews, `supplementary/` holds roads and stats.
 - `packages/rosa-contract/`: the `rosa_contract` package: the constants every ROSA dataset promises, the manifest, the validator, the tile reader and the golden fixture.
 - `docs/adr/`, `docs/guides/`, `GLOSSARY.md`: decisions, the usage guides and the shared vocabulary.
