@@ -121,3 +121,11 @@ SPLIT_COLUMNS: dict[str, ColumnType] = {
     "biome": "str",
     "urbanisation_classification": "str",
 }
+
+# Required columns of each graph parquet (``masks_graph``), a GeoParquet of the
+# road lines clipped to the tile, in the tile's CRS.
+GRAPH_COLUMNS: dict[str, ColumnType] = {
+    "road_class": "str",
+    "buffer": "float",  # half-width in metres the line was drawn with
+    "geometry": "geometry",
+}

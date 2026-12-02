@@ -12,16 +12,33 @@ from typing import cast
 
 import numpy as np
 import pandas as pd
+import rasterio
 from pandas.api import types as pdt
+from rasterio.crs import CRS
 
+from rosa_contract.adjacency import load_adjacency
 from rosa_contract.constants import (
+    ARTIFACTS,
+    BANDS,
+    BORDER_EPS,
+    CRS_RULE,
+    GRAPH_COLUMNS,
+    KEYPOINT_RADIUS,
     METADATA_COLUMNS,
+    PIXEL_SIZE,
     SPLIT_COLUMNS,
     TILE_STEM_RE,
+    Artifact,
     ColumnType,
 )
-from rosa_contract.errors import ManifestError, UnknownVersionError
+from rosa_contract.errors import (
+    ContractError,
+    ManifestError,
+    UnknownVersionError,
+    UnsafePickleError,
+)
 from rosa_contract.manifest import MANIFEST_NAME, Manifest, read_manifest
+from rosa_contract.wkb import wkb_coords
 
 METADATA_NAME = "metadata.parquet"
 SPLITS_DIR = "splits"
@@ -56,17 +73,18 @@ class Report:
         return "\n".join(lines)
 
 
-def validate(dataset_dir: str | Path, quick: bool = True) -> Report:
+def validate(dataset_dir: str | Path, quick: bool = False) -> Report:
     """Check ``dataset_dir`` against the contract.
 
     Quick mode checks structure: the manifest, the metadata table and split
-    CSV columns, tile names, and that every tile's five files exist.
+    CSV columns, tile names, and that every tile's five files exist. Full
+    mode, the default, also opens every file and checks its contents.
     """
     root = Path(dataset_dir)
-    return Report(root, tuple(_check(root)))
+    return Report(root, tuple(_check(root, quick)))
 
 
-def _check(root: Path) -> Iterator[Violation]:
+def _check(root: Path, quick: bool) -> Iterator[Violation]:
     try:
         manifest = read_manifest(root)
     except UnknownVersionError as exc:
@@ -75,6 +93,10 @@ def _check(root: Path) -> Iterator[Violation]:
     except ManifestError as exc:
         rule = "manifest-invalid" if (root / MANIFEST_NAME).is_file() else "manifest-missing"
         yield Violation(rule, MANIFEST_NAME, str(exc))
+        return
+    contract_violations = list(_manifest_contract_violations(manifest))
+    yield from contract_violations
+    if contract_violations:
         return
 
     if not (root / METADATA_NAME).is_file():
@@ -88,7 +110,7 @@ def _check(root: Path) -> Iterator[Violation]:
     column_violations = list(_column_violations(metadata, METADATA_COLUMNS, METADATA_NAME))
     yield from column_violations
     if not column_violations:
-        yield from _tile_violations(root, metadata, manifest)
+        yield from _tile_violations(root, metadata, manifest, quick)
 
     yield from _split_violations(root, metadata if not column_violations else None)
 
@@ -123,7 +145,29 @@ def _has_type(series: pd.Series, kind: ColumnType) -> bool:
             return all(isinstance(v, bytes) for v in values)
 
 
-def _tile_violations(root: Path, metadata: pd.DataFrame, manifest: Manifest) -> Iterator[Violation]:
+def _manifest_contract_violations(manifest: Manifest) -> Iterator[Violation]:
+    """Facts a 1.x manifest must state as this contract defines them."""
+    expected = {
+        "bands": BANDS,
+        "pixel_size": PIXEL_SIZE,
+        "crs_rule": CRS_RULE,
+        "border_eps": BORDER_EPS,
+        "keypoint_radius": KEYPOINT_RADIUS,
+    }
+    for field, value in expected.items():
+        if getattr(manifest, field) != value:
+            yield Violation(
+                "manifest-contract", MANIFEST_NAME,
+                f"{field} is {getattr(manifest, field)!r}, the contract says {value!r}",
+            )
+    for artifact in ARTIFACTS:
+        if artifact not in manifest.artifacts:
+            yield Violation(
+                "manifest-contract", MANIFEST_NAME, f"artifact {artifact.folder!r} is missing or differs"
+            )
+
+
+def _tile_violations(root: Path, metadata: pd.DataFrame, manifest: Manifest, quick: bool) -> Iterator[Violation]:
     for row in metadata.to_dict("records"):
         image_path = str(row["image_path"])
         split = str(row["split_set"])
@@ -134,16 +178,130 @@ def _tile_violations(root: Path, metadata: pd.DataFrame, manifest: Manifest) -> 
                 f"tile name {stem!r} does not match <zone>_r<row>_c<col>", tile=stem,
             )
             continue
-        for artifact in manifest.artifacts:
+        files: dict[str, str] = {}
+        structural: list[Violation] = []
+        for artifact in ARTIFACTS:
             expected = f"{split}/{artifact.folder}/{stem}{artifact.extension}"
             actual = str(row[artifact.column])
+            files[artifact.folder] = expected
             if actual != expected:
-                yield Violation(
+                structural.append(Violation(
                     "artifact-path", METADATA_NAME,
                     f"{artifact.column} is {actual!r}, expected {expected!r}", tile=stem,
-                )
+                ))
             elif not (root / expected).is_file():
-                yield Violation("artifact-missing", expected, "file does not exist", tile=stem)
+                structural.append(Violation("artifact-missing", expected, "file does not exist", tile=stem))
+        yield from structural
+        if not quick and not structural:
+            yield from _content_violations(root, files, stem, str(row["crs"]), manifest)
+
+
+def _content_violations(
+    root: Path, files: dict[str, str], stem: str, row_crs: str, manifest: Manifest
+) -> Iterator[Violation]:
+    """Open each of one tile's five files and check what they hold."""
+    by_folder = {a.folder: a for a in ARTIFACTS}
+    image = files["imagery"]
+    try:
+        with rasterio.open(root / image) as img:
+            crs, transform = img.crs, img.transform
+            yield from _imagery_violations(img, image, stem, row_crs, manifest)
+    except rasterio.RasterioIOError as exc:
+        yield Violation("file-unreadable", image, str(exc), tile=stem)
+        return
+
+    for folder in ("masks_raster", "mask_keypoints"):
+        file = files[folder]
+        try:
+            with rasterio.open(root / file) as src:
+                yield from _mask_violations(src, by_folder[folder], file, stem, crs, manifest)
+        except rasterio.RasterioIOError as exc:
+            yield Violation("file-unreadable", file, str(exc), tile=stem)
+
+    yield from _graph_violations(root, files["masks_graph"], stem, transform, manifest)
+
+    adjacency = files["mask_adj_graphs"]
+    try:
+        load_adjacency(root / adjacency)
+    except UnsafePickleError as exc:
+        yield Violation("adjacency-unsafe", adjacency, str(exc), tile=stem)
+    except ContractError as exc:
+        yield Violation("adjacency-shape", adjacency, str(exc), tile=stem)
+    except Exception as exc:  # noqa: BLE001 - a corrupt pickle can raise almost anything
+        yield Violation("file-unreadable", adjacency, str(exc), tile=stem)
+
+
+def _size_violations(src, file: str, stem: str, manifest: Manifest) -> Iterator[Violation]:
+    size = manifest.tile_size
+    if (src.width, src.height) != (size, size):
+        yield Violation(
+            "tile-size", file, f"{src.width}x{src.height} px, the manifest says {size}x{size}", tile=stem
+        )
+
+
+def _imagery_violations(img, file: str, stem: str, row_crs: str, manifest: Manifest) -> Iterator[Violation]:
+    if img.count != len(manifest.bands):
+        yield Violation(
+            "band-count", file, f"{img.count} bands, the manifest lists {len(manifest.bands)}", tile=stem
+        )
+    elif tuple(img.descriptions) != manifest.bands:
+        yield Violation("band-names", file, "band names or order differ from the manifest", tile=stem)
+    yield from _dtype_violations(img, ARTIFACTS[0], file, stem)
+    yield from _size_violations(img, file, stem, manifest)
+    if not _is_utm(img.crs) or img.crs != CRS.from_user_input(row_crs):
+        yield Violation(
+            "crs", file, f"CRS is {img.crs}; expected the zone's UTM CRS {row_crs} from the metadata", tile=stem
+        )
+    res = (abs(img.transform.a), abs(img.transform.e))
+    if not np.allclose(res, manifest.pixel_size):
+        yield Violation("pixel-size", file, f"pixels are {res} m, the manifest says {manifest.pixel_size}", tile=stem)
+
+
+def _dtype_violations(src, artifact: Artifact, file: str, stem: str) -> Iterator[Violation]:
+    if set(src.dtypes) != {artifact.dtype}:
+        yield Violation("raster-dtype", file, f"dtype {src.dtypes[0]}, expected {artifact.dtype}", tile=stem)
+
+
+def _mask_violations(src, artifact: Artifact, file: str, stem: str, crs, manifest: Manifest) -> Iterator[Violation]:
+    yield from _dtype_violations(src, artifact, file, stem)
+    yield from _size_violations(src, file, stem, manifest)
+    if src.crs != crs:
+        yield Violation("crs", file, f"CRS is {src.crs}, the imagery's is {crs}", tile=stem)
+    found = set(np.unique(src.read()).tolist())
+    allowed = set(artifact.values or ())
+    if not found <= allowed:
+        yield Violation(
+            "raster-values", file, f"holds {sorted(found - allowed)}; only {sorted(allowed)} are allowed", tile=stem
+        )
+
+
+def _graph_violations(root: Path, file: str, stem: str, transform, manifest: Manifest) -> Iterator[Violation]:
+    try:
+        graph = pd.read_parquet(root / file)
+    except Exception as exc:  # noqa: BLE001 - any read failure is a violation
+        yield Violation("file-unreadable", file, str(exc), tile=stem)
+        return
+    column_violations = [
+        Violation(v.rule, v.file, v.message, tile=stem) for v in _column_violations(graph, GRAPH_COLUMNS, file)
+    ]
+    yield from column_violations
+    if column_violations:
+        return
+    # Tile bounds from the imagery's origin and the manifest's tile size.
+    extent = manifest.tile_size * manifest.pixel_size
+    west, north = transform.c, transform.f
+    tol = 1e-6 * extent
+    for geometry in graph["geometry"]:
+        xy = wkb_coords(geometry)
+        x, y = xy[:, 0], xy[:, 1]
+        if ((x < west - tol) | (x > west + extent + tol) | (y > north + tol) | (y < north - extent - tol)).any():
+            yield Violation("graph-outside-tile", file, "a road line has coordinates outside the tile", tile=stem)
+            return
+
+
+def _is_utm(crs) -> bool:
+    epsg = crs.to_epsg() if crs else None
+    return epsg is not None and (32601 <= epsg <= 32660 or 32701 <= epsg <= 32760)
 
 
 def _split_violations(root: Path, metadata: pd.DataFrame | None) -> Iterator[Violation]:

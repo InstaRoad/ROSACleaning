@@ -1,5 +1,12 @@
 """The ROSA dataset contract: what a tiled ROSA dataset promises its consumers."""
 
+from rosa_contract.adjacency import (
+    ALLOWED_TYPES,
+    Adjacency,
+    RestrictedUnpickler,
+    load_adjacency,
+    load_pickle,
+)
 from rosa_contract.constants import (
     ARTIFACTS,
     BANDS,
@@ -7,6 +14,7 @@ from rosa_contract.constants import (
     CONTRACT_VERSION,
     CRS_RULE,
     ENHANCED_RGB_BANDS,
+    GRAPH_COLUMNS,
     KEYPOINT_RADIUS,
     METADATA_COLUMNS,
     PIXEL_SIZE,
@@ -38,12 +46,14 @@ from rosa_contract.manifest import (
 from rosa_contract.validate import Report, Violation, validate
 
 __all__ = [
+    "ALLOWED_TYPES",
     "ARTIFACTS",
     "BANDS",
     "BORDER_EPS",
     "CONTRACT_VERSION",
     "CRS_RULE",
     "ENHANCED_RGB_BANDS",
+    "GRAPH_COLUMNS",
     "KEYPOINT_RADIUS",
     "MANIFEST_NAME",
     "METADATA_COLUMNS",
@@ -55,16 +65,20 @@ __all__ = [
     "TILE_STATUSES",
     "TILE_STEM_RE",
     "TILE_SUBDIRS",
+    "Adjacency",
     "Artifact",
     "ColumnType",
     "ContractError",
     "Manifest",
     "ManifestError",
     "Report",
+    "RestrictedUnpickler",
     "UnknownVersionError",
     "UnsafePickleError",
     "Violation",
     "build_manifest",
+    "load_adjacency",
+    "load_pickle",
     "manifest_schema",
     "read_manifest",
     "tile_stem",
