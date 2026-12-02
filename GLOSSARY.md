@@ -103,8 +103,12 @@ _Avoid_: Missing road (that is the defect, once an annotator confirms it)
 The flag type `missing_overture_road`. It marks a stretch of label with no Overture road within the match tolerance, provisionally 50 m or longer. It may be a phantom road or a misaligned one.
 _Avoid_: Phantom road (that is the defect, once an annotator confirms it)
 
+**Invalid car Overture road**:
+The flag type `invalid_car_overture_road`. It marks a stretch of `Other Road` label where every Overture road within the match tolerance is one no car drives on, such as a track or a footway, provisionally 100 m or longer. The label may be a tyre track, not a road.
+_Avoid_: Track flag, not-a-road flag
+
 **Stretch**:
-A run of one source's roads with no road of the other source within the match tolerance. One `additional_overture_road` or `missing_overture_road` flag marks each stretch long enough. A stretch continues across junctions.
+A run of one source's roads with no road of the other source within the match tolerance. One `additional_overture_road`, `missing_overture_road` or `invalid_car_overture_road` flag marks each stretch long enough. For `invalid_car_overture_road`, the stretch is one where only non-car Overture roads lie within the tolerance. A stretch continues across junctions.
 _Avoid_: Segment, gap
 
 **Flag key**:

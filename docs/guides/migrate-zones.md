@@ -26,7 +26,7 @@ Run `migrate-zones` from `<repo>`:
   --imagery-dir <data-dir>/<imagery root> \
   --dataset-dir <data-dir>/<baseline dataset> \
   --allocation src/sentinel2data/configs/allocation.csv \
-  --overture <data-dir>/overture_dense.parquet \
+  --overture <data-dir>/overture_full.parquet \
   --detector-config <data-dir>/detectors.yaml
 ```
 

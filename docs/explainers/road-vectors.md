@@ -11,11 +11,11 @@ Each road source names its road classes in its own way. The `roads` command read
 1. **Pick one source.** The command takes exactly one of `--cdngi`, `--overture` or `--frst`, plus `--out`. Zero or two sources is an error.
 2. **Read and filter.** Each source class reads its own format and keeps the road classes in its table.
    - CDNGI reads the `TRAN_ROADS_EXP` layer of every `*.gpkg` under a folder, one GeoPackage per province. A SQL `where` on `FEAT_TYPE` keeps only the listed classes.
-   - Overture reads a GeoParquet from the Overture CLI. It keeps rows with `subtype == "road"` and a `class` in the table. A row whose `subclass` is `link` gets the class name `<class>_link`, for example `motorway_link`.
+   - Overture reads a GeoParquet from the Overture CLI. It keeps rows with `subtype == "road"` and a `class` in the table. A row whose `subclass` is `link` gets the class name `<class>_link`, for example `motorway_link`. With `--all-classes` it keeps the `ignored` classes too, and writes Overture's `class` and `subclass` after `surface`. A link of a class with no `_link` entry then keeps its plain class.
    - FRST reads a shapefile and keeps every line. It reads only the `Surface` column.
 3. **Fill the columns.** `road_class` is the source's class name. `scale_class` and `buffer` come from the table. FRST has no classes, so its `road_class` and `scale_class` are `unknown` and its `buffer` is 10 m.
 4. **Reproject to WGS84.** The CRS is EPSG:4326.
-5. **Check and write.** `RoadVectorExtractor.build` fills `surface` with `unknown` where it is missing. It rejects any extra column and puts the columns in a fixed order. A `.gpkg` path writes a GeoPackage layer named after the source. Any other path writes GeoParquet with a bounding-box column.
+5. **Check and write.** `RoadVectorExtractor.build` fills `surface` with `unknown` where it is missing. It rejects any column outside the fixed set, and the source's own extra columns, and puts the columns in a fixed order. A `.gpkg` path writes a GeoPackage layer named after the source. Any other path writes GeoParquet with a bounding-box column.
 
 ## The classification tables
 
@@ -35,8 +35,8 @@ The buffer is a half-width. A comment in the config notes that 5 m gives a road 
 
 ## Details that matter
 
-- **What gets dropped.** CDNGI drops Footpath, Track and Slipway, and any `FEAT_TYPE` missing from the table. Overture drops every class outside the table, and every row whose `subtype` is not `road`. Nothing counts or reports these drops. FRST drops nothing.
-- **Strict checks fail the whole run.** An Overture link whose `<class>_link` is not in the table raises an error, for example a `residential` link. An FRST `Surface` value other than paved, unpaved or empty raises an error. A null in any output column raises an error.
+- **What gets dropped.** CDNGI drops Footpath, Track and Slipway, and any `FEAT_TYPE` missing from the table. Overture drops every class outside the table, and every row whose `subtype` is not `road`. Without `--all-classes` it also drops the `ignored` classes. Nothing counts or reports these drops. FRST drops nothing.
+- **Strict checks fail the whole run.** An Overture link whose `<class>_link` is not in the table raises an error, for example a `residential` link. An FRST `Surface` value other than paved, unpaved or empty raises an error. A null in any output column raises an error, except `subclass`, which most segments lack. With `--all-classes`, an unknown link keeps its plain class instead.
 - **`surface` only means something for FRST.** FRST lowercases `Surface` and turns empty values into `unknown`. CDNGI and Overture rows always get `unknown`.
 - **Buffers are metres, but the file is in degrees.** The output stays in WGS84. `generate` reprojects each zone's roads to the zone's CRS before it buffers them, so `generate` applies the half-width in metres.
 - **How `generate` uses the file.** `load_zone_roads` in `generator/labels.py` reads only the roads inside each zone's bounding box, using the bounding-box column. `exclude_road_classes` then drops classes by `road_class`, by default Footpath, Track and Slipway. `RasterMaskLabeler.rasterize` buffers each line by its `buffer` value. `generate` copies the other columns into the tile graph parquets, and the zone packager copies them into the zone GeoPackage. See [dataset tiling](dataset-tiling.md) and [zone cleaning](zone-cleaning.md).

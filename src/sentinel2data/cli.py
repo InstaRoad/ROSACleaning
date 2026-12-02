@@ -515,13 +515,22 @@ def roads(
     frst: Annotated[
         Optional[Path], typer.Option(help="FRST roads shapefile (.shp)")
     ] = None,
+    all_classes: Annotated[
+        bool,
+        typer.Option(help="With --overture: keep every road class (service, unknown, track, path, "
+                          "footway, ...) with Overture's class and subclass columns. Writes the "
+                          "full layer the invalid_car_overture_road detector reads"),
+    ] = False,
 ):
     """Converts road vector files from CDNGI, Overture or FRST into a cleaned roads parquet."""
     if sum(p is not None for p in (cdngi, overture, frst)) != 1:
         raise typer.BadParameter("Provide exactly one of --cdngi, --overture or --frst.")
+    if all_classes and overture is None:
+        raise typer.BadParameter("--all-classes needs --overture.", param_hint="--all-classes")
 
     RoadVectorExtractor.from_paths(
         out_path=out, cdngi_path=cdngi, overture_path=overture, frst_path=frst,
+        all_overture_classes=all_classes,
     ).build()
 
 

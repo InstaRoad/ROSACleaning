@@ -34,10 +34,11 @@ def gpkg(zones, zone=TRAIN_ZONE, annotator=None):
 
 
 def base_config():
-    """The default detector config with the second-source detector off: these
+    """The default detector config with the second-source detectors off: these
     tests cover the labels-only detectors and the runner."""
     config = yaml.safe_load(DEFAULT_CONFIG.read_text())
     config["overture"]["enabled"] = False
+    config["invalid_car_overture_road"]["enabled"] = False
     return config
 
 
