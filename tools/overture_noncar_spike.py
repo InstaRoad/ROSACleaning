@@ -8,13 +8,16 @@ no car line within the car clearance. Writes two files to ``--out``:
   ``road_class``, match category (``car``, ``noncar_only``, ``unmatched``) and,
   for ``noncar_only``, the nearest non-car Overture class.
 - ``noncar_sample.gpkg``: a random sample of ``noncar_only`` stretches from
-  the ``--sample-zones``, as areas only (Overture is ODbL), each with a blank
+  the ``--sample-zones``, at most one per label row while rows last and
+  rotating through the Overture classes, as areas only (Overture is ODbL):
+  each area is the label stretch grown by the tolerance. Each has a blank
   ``is_road`` field for the maintainer to fill in QGIS.
 
 It also prints, for zones whose ``labels`` layer holds deleted rows, how the
 deleted label length splits across the categories.
 
-Reads the raw Overture segments parquet, because the packaged
+The match tolerance and sample spacing default to the ``overture`` section
+of ``configs/detectors.yaml``. Reads the raw Overture segments parquet, because the packaged
 ``overture_dense.parquet`` drops the class column the spike needs. Output is
 data: write it to the scratchpad or ``<data-dir>``, never into the repo.
 
@@ -38,7 +41,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src")]
 
 from sentinel2data.cleaning.detect import load_zone
-from sentinel2data.cleaning.detectors import Zone, _flag_area, _sample
+from sentinel2data.cleaning.detectors import DetectorConfig, Zone, _sample
+from sentinel2data.generator.config import WGS84
 
 DEFAULT_OVERTURE = (
     "~/Documents/RoadVectorData/OvertureSARoadData/south_africa_overture_roads.parquet"
@@ -46,7 +50,8 @@ DEFAULT_OVERTURE = (
 # Overture road classes a car can't use. Every other class of the road subtype,
 # ``unknown`` and ``service`` included, counts as car.
 NONCAR = ("track", "path", "footway", "bridleway", "cycleway", "steps", "pedestrian")
-WGS84 = "EPSG:4326"
+CAR, NONCAR_ONLY, UNMATCHED = "car", "noncar_only", "unmatched"
+DETECTOR_CONFIG = ROOT / "src/sentinel2data/configs/detectors.yaml"
 
 
 def read_overture(path: Path, zone: Zone, margin: float) -> gpd.GeoDataFrame:
@@ -118,10 +123,10 @@ def classify_samples(zone: Zone, overture, spacing, tolerance, car_clear) -> Sam
     )
     nearest[p] = classes[is_noncar][line]
 
-    category = np.full(len(points), "unmatched", dtype=object)
-    category[(nearest != "") & ~near(car_lines, car_clear)] = "noncar_only"
-    category[near(car_lines, tolerance)] = "car"
-    nearest[category != "noncar_only"] = ""
+    category = np.full(len(points), UNMATCHED, dtype=object)
+    category[(nearest != "") & ~near(car_lines, car_clear)] = NONCAR_ONLY
+    category[near(car_lines, tolerance)] = CAR
+    nearest[category != NONCAR_ONLY] = ""
     return Samples(
         owner=owner,
         seq=seq,
@@ -134,7 +139,7 @@ def classify_samples(zone: Zone, overture, spacing, tolerance, car_clear) -> Sam
     )
 
 
-def _longest(keys: np.ndarray, weights: np.ndarray):
+def _dominant(keys: np.ndarray, weights: np.ndarray):
     """The key with the most weight."""
     values, inverse = np.unique(keys, return_inverse=True)
     return values[np.argmax(np.bincount(inverse, weights=weights))]
@@ -144,7 +149,7 @@ def stretches(zone_name, samples: Samples, tolerance, min_length, max_length):
     """Runs of consecutive ``noncar_only`` samples along one label row, cut
     into pieces at most ``max_length`` long. Pieces shorter than ``min_length``
     are dropped. One area row per piece, small enough to judge on imagery."""
-    keep = np.flatnonzero(samples.category == "noncar_only")
+    keep = np.flatnonzero(samples.category == NONCAR_ONLY)
     if len(keep) == 0:
         return []
     owner, seq = samples.owner[keep], samples.seq[keep]
@@ -168,13 +173,15 @@ def stretches(zone_name, samples: Samples, tolerance, min_length, max_length):
                 "zone": zone_name,
                 "length_m": round(float(totals[g]), 1),
                 "road_class": samples.road_class[m[0]],
-                "overture_class": _longest(
+                "overture_class": _dominant(
                     samples.overture_class[m], samples.length_m[m]
                 ),
                 "raw_id": samples.raw_id[m[0]],
                 "is_road": "",
                 "note": "",
-                "geometry": _flag_area(samples.points[m], tolerance),
+                "geometry": shapely.buffer(
+                    shapely.multipoints(samples.points[m]), tolerance, quad_segs=4
+                ),
             }
         )
     return rows
@@ -197,20 +204,23 @@ def main() -> int:
     ap.add_argument("--zones-dir", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--overture", type=Path, default=Path(DEFAULT_OVERTURE))
-    ap.add_argument("--tolerance-m", type=float, default=15.0)
+    overture = DetectorConfig.load(DETECTOR_CONFIG).overture
+    ap.add_argument("--tolerance-m", type=float, default=overture.match_tolerance_m)
     ap.add_argument(
         "--car-clear-m",
         type=float,
-        default=15.0,
-        help="no car line within this distance (>= tolerance) for noncar_only",
+        help="no car line within this distance for noncar_only; "
+        "defaults to and must be at least --tolerance-m",
     )
-    ap.add_argument("--spacing-m", type=float, default=5.0)
+    ap.add_argument("--spacing-m", type=float, default=overture.sample_spacing_m)
     ap.add_argument("--min-stretch-m", type=float, default=50.0)
     ap.add_argument("--max-stretch-m", type=float, default=300.0)
     ap.add_argument("--sample-zones", nargs="*", default=[])
     ap.add_argument("--sample-size", type=int, default=50)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    if args.car_clear_m is None:
+        args.car_clear_m = args.tolerance_m
     if args.car_clear_m < args.tolerance_m:
         ap.error("--car-clear-m must be at least --tolerance-m")
     overture_path = args.overture.expanduser()
@@ -268,7 +278,7 @@ def main() -> int:
         print(pd.concat(deleted).round({"length_m": 0}).to_string(index=False))
 
     if sample_rows:
-        write_sample(sample_rows, args, crs_by_zone)
+        write_sample(sample_rows, crs_by_zone, args.sample_size, args.seed, args.out)
     return 0
 
 
@@ -278,11 +288,11 @@ def print_summary(lengths: pd.DataFrame) -> None:
     )
     total = per_zone.sum(axis=1)
     per_zone["total_km"] = total / 1000
-    per_zone["noncar_only_%"] = 100 * per_zone["noncar_only"] / total
-    per_zone["unmatched_%"] = 100 * per_zone["unmatched"] / total
-    per_zone = per_zone.drop(columns=["car", "noncar_only", "unmatched"])
+    for category in (NONCAR_ONLY, UNMATCHED):
+        per_zone[f"{category}_%"] = 100 * per_zone[category] / total
+    per_zone = per_zone.drop(columns=[CAR, NONCAR_ONLY, UNMATCHED])
     print(per_zone.sort_values("noncar_only_%", ascending=False).round(1).to_string())
-    nc = lengths[lengths["category"] == "noncar_only"]
+    nc = lengths[lengths["category"] == NONCAR_ONLY]
     by_class = nc.pivot_table(
         index="road_class",
         columns="overture_class",
@@ -294,19 +304,33 @@ def print_summary(lengths: pd.DataFrame) -> None:
     print((by_class / 1000).round(2).to_string())
 
 
-def write_sample(rows, args, crs_by_zone) -> None:
-    """``sample_size`` stretches picked at random, split evenly across the
-    sample zones, with a zone's shortfall taken from the others. In WGS84,
-    because the zones may sit in different UTM zones."""
-    rng = np.random.default_rng(args.seed)
+def _pick_order(frame: pd.DataFrame, rng) -> np.ndarray:
+    """Row positions of one zone's stretches in picking order: random, but
+    each label row's first stretch before any second one, and within each
+    such round the Overture classes taken in turn."""
+    shuffled = rng.permutation(len(frame))
+    rows = frame.iloc[shuffled]
+    row_round = rows.groupby("raw_id").cumcount().to_numpy()
+    class_turn = rows.groupby([row_round, rows["overture_class"].to_numpy()]).cumcount()
+    return shuffled[np.lexsort((class_turn.to_numpy(), row_round))]
+
+
+def write_sample(rows, crs_by_zone, sample_size, seed, out: Path) -> None:
+    """``sample_size`` stretches split evenly across the sample zones, with a
+    zone's shortfall taken from the others. In WGS84, because the zones may
+    sit in different UTM zones."""
+    rng = np.random.default_rng(seed)
     frame = pd.DataFrame(rows)
     zones = sorted(set(frame["zone"]))
-    quota = -(-args.sample_size // len(zones))
-    order = rng.permutation(len(frame))
-    rank = pd.Series(order).groupby(frame["zone"].to_numpy()[order]).cumcount()
-    first = order[rank.to_numpy() < quota]
-    rest = order[rank.to_numpy() >= quota]
-    take = np.concatenate([first, rest])[: args.sample_size]
+    quota = -(-sample_size // len(zones))
+    first, rest = [], []
+    for zone in zones:
+        at = np.flatnonzero(frame["zone"].to_numpy() == zone)
+        order = at[_pick_order(frame.iloc[at], rng)]
+        first.append(order[:quota])
+        rest.append(order[quota:])
+    take = np.concatenate(first + [rng.permutation(np.concatenate(rest))])
+    take = take[:sample_size]
     picked = [
         gpd.GeoDataFrame(
             frame.iloc[np.sort(take[frame["zone"].to_numpy()[take] == zone])],
@@ -316,7 +340,7 @@ def write_sample(rows, args, crs_by_zone) -> None:
         for zone in zones
     ]
     sample = gpd.GeoDataFrame(pd.concat(picked, ignore_index=True), crs=WGS84)
-    path = args.out / "noncar_sample.gpkg"
+    path = out / "noncar_sample.gpkg"
     sample.to_file(path, layer="noncar_stretches", driver="GPKG")
     print(f"\nwrote {len(sample)} stretches to {path}", file=sys.stderr)
     print(
