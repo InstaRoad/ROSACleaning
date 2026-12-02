@@ -94,6 +94,7 @@ def test_an_overture_road_with_no_label_gets_one_additional_overture_road_flag(
     )
     assert flags["type"].tolist() == ["additional_overture_road"]
     flag = flags.iloc[0]
+    assert flag["flag_key"].startswith("overture:additional_overture_road:@")
     assert flag.geometry.geom_type == "Polygon"
     assert flag.geometry.covers(LONG_ROAD)
     assert (flag["detector"], flag["source"], flag["decision"]) == (
@@ -153,6 +154,7 @@ def test_a_label_with_no_overture_road_nearby_gets_a_missing_overture_road_flag(
 
     assert flags["type"].tolist() == ["missing_overture_road"]
     flag = flags.iloc[0]
+    assert flag["flag_key"].startswith("overture:missing_overture_road:")
     assert all(flag.geometry.covers(g) for g in case.geometries)
     ids = sorted(raw_id_of(zones, g) for g in case.geometries)
     assert flag["raw_ids"] == ",".join(map(str, ids))
@@ -180,7 +182,7 @@ def test_a_class_not_listed_gets_no_additional_overture_road_flag(
     assert detect_overture(zones, tmp_path, roads).empty
 
 
-def test_a_track_with_no_label_gets_a_additional_overture_road_flag_by_default(
+def test_a_track_with_no_label_gets_an_additional_overture_road_flag_by_default(
     zones, tmp_path, shared_synthetic_zone
 ):
     roads = [*label_copies(shared_synthetic_zone), ("track", LONG_ROAD)]

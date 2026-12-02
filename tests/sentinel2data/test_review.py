@@ -168,7 +168,7 @@ def add_additional_overture_road_flag(zone, area):
     return int(read(zone, "flags").index.to_numpy().max())
 
 
-def test_real_on_a_additional_overture_road_flag_needs_a_road_drawn_inside_it(zone):
+def test_real_on_an_additional_overture_road_flag_needs_a_road_drawn_inside_it(zone):
     labels = read(zone, "labels")
     road = labels.index[0]
     fid = add_additional_overture_road_flag(
@@ -186,7 +186,7 @@ def test_real_on_a_additional_overture_road_flag_needs_a_road_drawn_inside_it(zo
     assert read(zone, "flags").loc[fid, "decision"] == "real"
 
 
-def test_not_defect_on_a_additional_overture_road_flag_needs_no_road(zone):
+def test_not_defect_on_an_additional_overture_road_flag_needs_no_road(zone):
     labels = read(zone, "labels")
     fid = add_additional_overture_road_flag(
         zone, labels.geometry.iloc[0].buffer(15.0).envelope

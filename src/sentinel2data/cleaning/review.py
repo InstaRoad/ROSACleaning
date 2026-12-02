@@ -59,8 +59,9 @@ class NoRoadDrawn(Exception):
         self.fid = fid
         super().__init__(
             f"Flag {fid} is an additional_overture_road flag with no road drawn "
-            "inside it, so real would close it with nothing fixed. Draw the road from the aerial "
-            "imagery (L in the panel), then press R. Press N if there is no road."
+            "inside it, so real would close it with nothing fixed. Draw the road "
+            "from the aerial imagery (L in the panel), then press R. Press N if "
+            "there is no road."
         )
 
 
