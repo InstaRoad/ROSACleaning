@@ -359,3 +359,202 @@ def test_an_existing_zone_in_out_is_refused(
 
     assert result.exit_code == 1 and "already exists" in result.output
     assert tree_digest(out) == before
+
+
+# Validation of the carried labels and tiles. These tests edit B's v2 copy of
+# the train zone in an annotator-layout --old, as QGIS would. In a fresh
+# package, labels fid n is the single kept row of raw_id n.
+
+
+def train_gpkg(layout_old) -> Path:
+    return gpkg_in(layout_old / TRAIN_DIR)
+
+
+def edit_label(**values):
+    def edit(gpkg, fid=1):
+        with connect(gpkg) as con, con:
+            set_label(con, fid, **values)
+
+    return edit
+
+
+def multi_line(gpkg):
+    with connect(gpkg) as con, con:
+        line = LineString(shapely.get_coordinates(label_geometry(con, 1)))
+        multi =shapely.MultiLineString([line, shapely.affinity.translate(line, xoff=50.0)])
+        set_label(con, 1, status="modified", reason="misalignment", annotator="ann", geometry=multi)
+
+
+def repeated_point(gpkg):
+    with connect(gpkg) as con, con:
+        start = shapely.get_coordinates(label_geometry(con, 1))[0]
+        set_label(con, 1, status="modified", reason="misalignment", annotator="ann", geometry=LineString([start, start]))
+
+
+def no_geometry(gpkg):
+    with connect(gpkg) as con, con:
+        set_label(con, 1, status="modified", reason="misalignment", annotator="ann")
+        con.execute("UPDATE labels SET geom = NULL WHERE fid = 1")
+
+
+def unknown_raw_id(gpkg):
+    with connect(gpkg) as con, con:
+        insert_label(con, raw_id=999, status="kept", road_class="Street", buffer=4.0, geometry=DRAWN_ROAD)
+
+
+def removed_row(gpkg):
+    with connect(gpkg) as con, con:
+        con.execute("DELETE FROM labels WHERE fid = 1")
+
+
+def split(gpkg, *pieces, fid=3, offset=0.0) -> list[int]:
+    """Split row ``fid`` over the fractions ``pieces`` of its line, as QGIS
+    does: the first piece keeps the fid and becomes ``deleted``, the others
+    are new ``kept`` rows that copy its fields. ``offset`` moves the last
+    piece sideways, in metres. Returns the new fids."""
+    with connect(gpkg) as con, con:
+        line = LineString(shapely.get_coordinates(label_geometry(con, fid)))
+        lines = [shapely.ops.substring(line, a * line.length, b * line.length) for a, b in pieces]
+        lines[-1] = shapely.affinity.translate(lines[-1], yoff=offset)
+        fields = ["raw_id", "data_source", "road_class", "scale_class", "buffer", "surface"]
+        values = con.execute(f'SELECT {", ".join(fields)} FROM labels WHERE fid = ?', (fid,)).fetchone()
+        row = dict(zip(fields, values))
+        set_label(con, fid, status="deleted", reason="stub", annotator="ann", geometry=lines[0])
+        return [insert_label(con, **row, status="kept", annotator="ann", geometry=piece) for piece in lines[1:]]
+
+
+def edit_tiles(sql):
+    def edit(gpkg):
+        with connect(gpkg) as con, con:
+            con.execute(sql)
+
+    return edit
+
+
+VALIDATION_ERRORS = {
+    "illegal status": (edit_label(status="gone", annotator="ann"), "label fid 1: illegal status: 'gone'"),
+    "illegal reason": (
+        edit_label(status="deleted", reason="phantom", annotator="ann"),
+        "label fid 1: illegal reason: 'phantom'",
+    ),
+    "illegal pair": (
+        edit_label(status="deleted", reason="gap", annotator="ann"),
+        "label fid 1: illegal status/reason pair: deleted with reason 'gap'",
+    ),
+    "kept with a reason": (
+        edit_label(reason="stub", annotator="ann"),
+        "label fid 1: illegal status/reason pair: kept with reason 'stub'",
+    ),
+    "unknown raw_id": (unknown_raw_id, "illegal raw_id: kept row with raw_id 999, which raw_labels lacks"),
+    "non-added row with no raw_id": (
+        edit_label(raw_id=None, status="deleted", reason="stub", annotator="ann"),
+        "label fid 1: illegal raw_id: deleted row with no raw_id",
+    ),
+    "removed row": (removed_row, "raw_id 1: removed raw road: no row left in labels"),
+    "no geometry": (no_geometry, "label fid 1: bad geometry: no geometry"),
+    "invalid geometry": (repeated_point, "label fid 1: bad geometry: invalid"),
+    "not a LineString": (multi_line, "label fid 1: bad geometry: MultiLineString, not a LineString"),
+    "split piece off the raw line": (
+        lambda gpkg: split(gpkg, (0, 0.5), (0.5, 1), offset=1.0),
+        "split piece off the raw line: up to",
+    ),
+    "split pieces overlap": (lambda gpkg: split(gpkg, (0, 0.6), (0.4, 1)), "raw_id 3: split pieces overlap: fids 3 and"),
+    "split pieces leave a gap": (lambda gpkg: split(gpkg, (0, 0.4), (0.6, 1)), "raw_id 3: split pieces leave a gap"),
+    "split pieces stop short": (lambda gpkg: split(gpkg, (0, 0.4), (0.4, 0.9)), "raw_id 3: split pieces leave a gap"),
+    "missing tile": (edit_tiles("DELETE FROM tiles WHERE fid = 2"), "tile set differs from the rebuild: missing"),
+    "tile status": (
+        edit_tiles("UPDATE tiles SET status = 'renamed' WHERE fid = 1"),
+        "tile status differs from the rebuild: 'renamed'",
+    ),
+    "non-boolean reviewed": (
+        edit_tiles("UPDATE tiles SET reviewed = 'yes' WHERE fid = 1"),
+        "tile fid 1: non-boolean reviewed: 'yes'",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", VALIDATION_ERRORS)
+def test_carried_work_that_breaks_a_rule_is_refused_and_nothing_is_written(
+    case, shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    edit, message = VALIDATION_ERRORS[case]
+    edit(train_gpkg(layout_old))
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes", expect_ok=False)
+
+    assert result.exit_code == 1
+    refusals = [line for line in result.output.splitlines() if line.startswith(f"Refused {TRAIN_DIR.as_posix()}: ")]
+    assert any(message in line for line in refusals), result.output
+    assert not out.exists()
+
+
+def test_a_valid_split_into_deleted_and_kept_pieces_is_carried(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    # As raw 64 in the real zones: a long deleted piece keeps the fid, a
+    # shorter kept piece gets a new one, both with the raw_id.
+    gpkg = train_gpkg(layout_old)
+    (kept,) = split(gpkg, (0, 0.64), (0.64, 1))
+    before = read_labels(gpkg)
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+
+    after = read_labels(gpkg_in(out / TRAIN_DIR))
+    assert after.at[3, "status"] == "deleted" and after.at[kept, "status"] == "kept"
+    assert after.at[kept, "raw_id"] == 3
+    for fid in (3, kept):
+        assert after.geometry[fid].equals_exact(before.geometry[fid], 0)
+    assert "split raw_id 3: deleted, kept" in result.output
+    assert "reverted 0" in result.output
+
+
+def test_a_single_kept_row_that_moved_is_reverted_to_its_raw_road_with_a_warning(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    # As fid 19 in SucculentKaroo: a kept row whose line shrank.
+    gpkg = train_gpkg(layout_old)
+    with connect(gpkg) as con, con:
+        line = LineString(shapely.get_coordinates(label_geometry(con, 4)))
+        set_label(con, 4, geometry=shapely.ops.substring(line, 0, 0.75 * line.length))
+    raw = pyogrio.read_dataframe(gpkg, layer="raw_labels")
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+
+    after = read_labels(gpkg_in(out / TRAIN_DIR))
+    assert after.geometry[4].equals_exact(raw.geometry[raw["raw_id"] == 4].iloc[0], 0)
+    assert "warning: label fid 4: kept row differs from raw_id 4" in result.output
+    assert "reverted to the raw geometry" in result.output
+    assert "reverted 1" in result.output
+
+
+def test_a_kept_row_with_a_connector_vertex_on_its_line_is_not_reverted(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    # Accepting a gap proposal adds a vertex to the road the connector ends
+    # on. The road keeps its shape, so it is still the raw road.
+    gpkg = train_gpkg(layout_old)
+    with connect(gpkg) as con, con:
+        line = LineString(shapely.get_coordinates(label_geometry(con, 4)))
+        (start, end), middle = line.coords, line.interpolate(0.3, normalized=True)
+        set_label(con, 4, geometry=LineString([start, (middle.x, middle.y), end]))
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+
+    assert len(read_labels(gpkg_in(out / TRAIN_DIR)).geometry[4].coords) == 3
+    assert "reverted 0" in result.output and "warning:" not in result.output
+
+
+def test_a_changed_row_with_no_annotator_is_carried_with_a_warning(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    edit_label(status="modified", reason="misalignment")(train_gpkg(layout_old), fid=2)
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+
+    assert read_labels(gpkg_in(out / TRAIN_DIR)).at[2, "status"] == "modified"
+    assert "warning: label fid 2: changed row has no annotator" in result.output
