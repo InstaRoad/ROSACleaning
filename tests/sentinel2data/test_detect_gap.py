@@ -72,7 +72,8 @@ def test_the_gap_case_gets_one_gap_flag_linked_to_one_proposed_connector(
     linked = rows.loc[[int(flag["proposal_fid"])]]
     assert len(linked) == 1
     row = linked.iloc[0]
-    assert (row["defect"], row["road_class"]) == ("gap", "Other Road")
+    assert row["road_class"] == "Other Road"
+    assert row["reason"] is None or row["reason"] != row["reason"]  # a proposal takes its reason when accepted
     assert row["raw_id"] is None or row["raw_id"] != row["raw_id"]
     assert row["annotator"] is None or row["annotator"] != row["annotator"]
     assert rows.geometry.distance(ends[0]).min() < 1e-6

@@ -3,7 +3,7 @@
 ``<output_dir>/<zone>/`` holds:
 
 * ``<zone>.gpkg``: the zone GeoPackage (raw labels, labels, tiles, flags,
-  detector runs).
+  detector runs, the allowed label reasons and the package version).
 * ``<zone>.qgs``: the QGIS project an annotator opens (see ``qgis_project``).
 * ``<zone>_s2_rgbnir.tif``: the zone's Sentinel-2 red, green, blue and NIR,
   each enhanced the way the generator's enhanced-RGB bands are (gamma +
@@ -30,8 +30,12 @@ from sentinel2data.cleaning.contract import (
     DETECTOR_RUNS_LAYER,
     FLAG_FIELDS,
     FLAGS_LAYER,
+    LABEL_REASONS,
+    LABEL_REASONS_LAYER,
     LABELS_LAYER,
     OVERTURE_LAYER,
+    PACKAGE_METADATA_LAYER,
+    PACKAGE_VERSION,
     PENDING,
     is_pending_detector_output,
     RAW_LABELS_LAYER,
@@ -107,6 +111,25 @@ class ZoneProjectIncomplete(Exception):
         )
 
 
+class ZoneVersionMismatch(Exception):
+    """The zone GeoPackage is of a package version this code does not write."""
+
+    def __init__(self, gpkg, version):
+        self.gpkg, self.version = Path(gpkg), version
+        super().__init__(
+            f"{self.gpkg} is package version {version}; this code writes version {PACKAGE_VERSION}."
+        )
+
+
+def package_version(gpkg) -> int:
+    """The zone GeoPackage's package version. One with no package_metadata
+    table is version 1."""
+    if PACKAGE_METADATA_LAYER not in {name for name, _ in pyogrio.list_layers(gpkg)}:
+        return 1
+    metadata = pyogrio.read_dataframe(gpkg, layer=PACKAGE_METADATA_LAYER)
+    return int(metadata["package_version"].iloc[0])
+
+
 def rewrite_zone_project(folder: ZoneFolder) -> Path:
     """Write ``folder``'s QGIS project again with the current styling, changing
     nothing else. Returns the project path.
@@ -117,6 +140,9 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
     all. Repackaging would fix that, but it rebuilds the labels from the roads
     parquet and refuses a zone holding cleaning work, so this rewrites the one
     file instead. The GeoPackage is read for its field names, never written.
+
+    Refuses a package of another version (``ZoneVersionMismatch``), because
+    the project would not fit its columns.
 
     The CRS and extent come from the zone's Sentinel-2 raster, which the
     packager wrote from the zone COG on the same grid, so they match what
@@ -130,6 +156,10 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
     # write its own copy back over this one when it saves.
     if is_open_elsewhere(folder.gpkg):
         raise ZoneIsOpen(folder.gpkg)
+    # The project's reason list reads columns and tables of this version only.
+    version = package_version(folder.gpkg)
+    if version != PACKAGE_VERSION:
+        raise ZoneVersionMismatch(folder.gpkg, version)
     fields = pyogrio.read_info(folder.gpkg, layer=RAW_LABELS_LAYER)["fields"]
     with rasterio.open(folder.s2_imagery) as src:
         crs, extent = src.crs.to_string(), tuple(src.bounds)
@@ -198,7 +228,7 @@ def _is_scalar(col) -> bool:
 def editable_labels(raw: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     labels = raw.copy()
     labels.insert(1, "status", "kept")
-    labels.insert(2, "defect", pd.array([None] * len(raw), dtype="string"))
+    labels.insert(2, "reason", pd.array([None] * len(raw), dtype="string"))
     labels.insert(3, "annotator", pd.array([None] * len(raw), dtype="string"))
     return labels
 
@@ -241,6 +271,14 @@ def write_zone_gpkg(path, raw, tiles):
     empty_flags(raw.crs).to_file(path, layer=FLAGS_LAYER, driver="GPKG", geometry_type="Unknown")
     # A plain DataFrame, so pyogrio writes a table with no geometry column.
     pyogrio.write_dataframe(_empty_table(DETECTOR_RUN_FIELDS), path, layer=DETECTOR_RUNS_LAYER, driver="GPKG")
+    # The QGIS labels form offers a row the reasons listed here for its status.
+    pairs = [(status, reason) for status, reasons in LABEL_REASONS.items() for reason in reasons]
+    pyogrio.write_dataframe(
+        pd.DataFrame(pairs, columns=["status", "reason"]), path, layer=LABEL_REASONS_LAYER, driver="GPKG"
+    )
+    pyogrio.write_dataframe(
+        pd.DataFrame({"package_version": [PACKAGE_VERSION]}), path, layer=PACKAGE_METADATA_LAYER, driver="GPKG"
+    )
 
 
 # Zone COG bands written to the imagery file, in order, with their names.
@@ -320,7 +358,7 @@ def zone_cleaning_work(gpkg) -> list:
         work.append(f"labels has {len(labels)} rows for {len(raw)} raw rows")
     if (labels["status"] != "kept").any():
         work.append(f"{int((labels['status'] != 'kept').sum())} label(s) with a status other than kept")
-    for col in ("defect", "annotator"):
+    for col in ("reason", "annotator"):
         if labels[col].notna().any():
             work.append(f"labels with a {col}")
     if not work:

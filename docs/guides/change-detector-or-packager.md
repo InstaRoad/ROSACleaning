@@ -44,7 +44,7 @@ A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-
 
 The packager refuses to replace a zone in two cases:
 
-- **The zone holds cleaning work.** Cleaning work is any human change in the GeoPackage. Examples are a changed label `status`, `defect`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag.
+- **The zone holds cleaning work.** Cleaning work is any human change in the GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag.
 - **QGIS has the zone open.** A `<zone>.gpkg-wal` file next to the GeoPackage means some program has it open. The packager refuses such a zone even with `--overwrite`. Close the zone in QGIS and run the command again.
 
 Pending detector output is not cleaning work. That is every `pending` flag, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Repackaging drops it. Run `detect` again to bring it back.
@@ -67,6 +67,8 @@ python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 ```
 
 `--zone <zone>` limits it to one zone; repeat the option for several. It replaces only `<zone>.qgs` and reads the GeoPackage only for its field names, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
+
+It refuses a zone open in QGIS, and a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`, so its project can't be rewritten. KEL-94's `migrate-zones` will bring such zones to version 2. Until then, leave their projects as they are.
 
 Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone whose GeoPackage has a `-wal` file, prints `Refused <zone>: <reason>`, rewrites the other zones and exits with code 1.
 

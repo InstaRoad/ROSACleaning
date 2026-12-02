@@ -20,6 +20,8 @@ FLAG_AREAS = "rosa_zone_flags_areas"
 TILES = "rosa_zone_tiles"
 S2_RGB = "rosa_zone_s2_rgb"
 AERIAL = "rosa_zone_ngi_aerial"
+# The allowed (status, reason) pairs of the labels layer.
+REASONS = "rosa_zone_label_reasons"
 
 # The two views of the flags table, one per geometry type.
 FLAG_LAYERS = (FLAG_POINTS, FLAG_AREAS)
@@ -64,6 +66,14 @@ class Zone:
     @property
     def name(self) -> str:
         return self.project.baseName()
+
+    def reasons(self, status: str) -> list[str]:
+        """The reasons a labels row of ``status`` may have, in the package's
+        order. Empty when the project has no reasons table."""
+        layer = self.project.mapLayer(REASONS)
+        if not isinstance(layer, QgsVectorLayer):
+            return []
+        return [str(f["reason"]) for f in layer.getFeatures() if f["status"] == status]
 
     def vector_layers(self) -> list[QgsVectorLayer]:
         """Every layer of the project on the zone GeoPackage."""

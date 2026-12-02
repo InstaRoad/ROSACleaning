@@ -21,7 +21,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import roads
 from .client import ReviewClient, ServiceError
-from .zone import LABELS, RAW_LABELS, HandEditsNotSaved, Zone
+from .zone import LABELS, HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
 # What it does is a decision for a flag, "tile", or one of MOVES.
@@ -64,15 +64,6 @@ ROAD_GRID = {
     "L": (2, 0, 2),
 }
 
-# The contract's defects (``contract.DEFECTS``), for the road tools.
-DEFECTS = ("gap", "stub", "misalignment", "phantom", "missing", "temporal")
-# Flag type -> the defect the road tools offer first on that flag.
-FLAG_DEFECTS = {
-    "gap": "gap",
-    "stub": "stub",
-    "additional_overture_road": "missing",
-    "missing_overture_road": "phantom",
-}
 
 FILTER_LABELS = {
     "kind": "Any kind",
@@ -167,13 +158,17 @@ class ReviewPanel(QDockWidget):
             road_buttons.addWidget(button, row, column, 1, span)
             self.road_buttons[key] = button
         layout.addLayout(road_buttons)
-        self.defect = QComboBox()
-        for defect in DEFECTS:
-            self.defect.addItem(defect, defect)
-        self.defect.setCurrentText("phantom")
-        defect_row = QFormLayout()
-        defect_row.addRow("Defect", self.defect)
-        layout.addLayout(defect_row)
+        # Delete piece takes a deleted reason, and Keep piece on a road with no
+        # raw road and Draw road take an added one. Both lists come from the
+        # zone's label_reasons table. On a flag whose type is one of the
+        # reasons, that reason is chosen first.
+        self.delete_reason = QComboBox()
+        self.add_reason = QComboBox()
+        self.add_reason.currentIndexChanged.connect(lambda _: self._draw_default())
+        reason_rows = QFormLayout()
+        reason_rows.addRow("Delete reason", self.delete_reason)
+        reason_rows.addRow("Add reason", self.add_reason)
+        layout.addLayout(reason_rows)
         self.tools = {}
         if canvas is not None:
             self.tools = {
@@ -249,6 +244,12 @@ class ReviewPanel(QDockWidget):
         """Work on ``zone``, or show that no zone project is open."""
         self.zone = zone
         self._watch_labels(zone)
+        for box, status in ((self.delete_reason, "deleted"), (self.add_reason, "added")):
+            box.blockSignals(True)
+            box.clear()
+            for reason in zone.reasons(status) if zone else []:
+                box.addItem(reason, reason)
+            box.blockSignals(False)
         self.state = None
         self.zone_label.setText(
             f"<b>{zone.name}</b>" if zone else "Open a zone project (<zone>.qgs)."
@@ -282,19 +283,15 @@ class ReviewPanel(QDockWidget):
             return
         labels = self.zone.project.mapLayer(LABELS)
         picked = labels.selectedFeatureIds()
-        defect = self.defect.currentData()
         try:
             if key == "D":
-                others = roads.mark_deleted(labels, picked, defect, self.annotator)
-                text = f"Deleted road row(s) {_ids(picked)} as {defect}."
-                if others:
-                    text += (
-                        f" The rest of its raw road, row(s) {_ids(others)}, is "
-                        f"now modified, as {defect}."
-                    )
+                reason = self.delete_reason.currentData()
+                roads.mark_deleted(labels, picked, reason, self.annotator)
+                text = f"Deleted road row(s) {_ids(picked)} as {reason}."
             else:
-                raw = self.zone.project.mapLayer(RAW_LABELS)
-                changed = roads.mark_kept(labels, raw, picked, defect, self.annotator)
+                changed = roads.mark_kept(
+                    labels, picked, self.add_reason.currentData(), self.annotator
+                )
                 text = (
                     "Kept: "
                     + ", ".join(f"row {f} is {s}" for f, s in changed.items())
@@ -323,10 +320,18 @@ class ReviewPanel(QDockWidget):
         if tool is not self._draw_tool or tool is None:
             self._drawing = False
         self.road_buttons["L"].setChecked(self._drawing)
+        self._draw_default()
+
+    def _draw_default(self):
+        """While drawing, a new road's form starts on the panel's add reason."""
+        if self._labels is not None:
+            roads.set_default_reason(
+                self._labels, self.add_reason.currentData() if self._drawing else None
+            )
 
     def _draw(self):
         """Start QGIS's Add Line Feature on the labels layer. The road the
-        annotator finishes gets the panel's defect if its form left it empty."""
+        annotator finishes gets the panel's add reason if its form left it empty."""
         labels = self.zone.project.mapLayer(LABELS)
         if self.iface is None or labels is None:
             return
@@ -340,9 +345,10 @@ class ReviewPanel(QDockWidget):
         self._draw_tool = self.canvas.mapTool()
         self._drawing = True
         self.road_buttons["L"].setChecked(True)
+        self._draw_default()
         self._say(
             "Draw the road from the aerial imagery: click each vertex, right-click "
-            f"to finish, then OK. It is saved as added, {self.defect.currentData()}. "
+            f"to finish, then OK. It is saved as added, {self.add_reason.currentData()}. "
             "Never trace Overture."
         )
 
@@ -351,6 +357,7 @@ class ReviewPanel(QDockWidget):
         if self._labels is not None:
             try:
                 self._labels.featureAdded.disconnect(self._feature_added)
+                roads.set_default_reason(self._labels, None)
             except (TypeError, RuntimeError):  # gone with the old project
                 pass
         self._labels = zone.project.mapLayer(LABELS) if zone else None
@@ -367,11 +374,11 @@ class ReviewPanel(QDockWidget):
         labels = self._labels
         if labels is None:
             return
-        defect = self.defect.currentData()
-        if roads.fill_drawn(labels, fid, defect, self.annotator):
+        reason = self.add_reason.currentData()
+        if roads.fill_drawn(labels, fid, reason, self.annotator):
             labels.triggerRepaint()
             self._say(
-                f"Drew road row {fid} as added, {defect}. Press R to close the "
+                f"Drew road row {fid} as added, {reason}. Press R to close the "
                 "flag, or draw another road."
             )
 
@@ -424,7 +431,7 @@ class ReviewPanel(QDockWidget):
         )
         self._say(
             f"Picked road row {road.id()} ({raw}, {road['status']}). "
-            f"K keeps it, D deletes it as {self.defect.currentData()}."
+            f"K keeps it, D deletes it as {self.delete_reason.currentData()}."
         )
         # So K and D work straight away, without clicking the panel.
         self.body.setFocus()
@@ -533,8 +540,10 @@ class ReviewPanel(QDockWidget):
                     or (key == "L" and self.iface is not None)
                 )
             )
-        if item is not None and item.get("type") in FLAG_DEFECTS:
-            self.defect.setCurrentText(FLAG_DEFECTS[item["type"]])
+        if item is not None:
+            for box in (self.delete_reason, self.add_reason):
+                if (index := box.findData(item.get("type"))) >= 0:
+                    box.setCurrentIndex(index)
         if state is None:
             for label in (self.item_label, self.position_label, self.progress_label):
                 label.setText("")

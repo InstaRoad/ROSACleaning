@@ -41,10 +41,23 @@ from tests.sentinel2data.test_generate import run_generate
 LABEL_ROAD_FIELDS = ["data_source", "road_class", "scale_class", "buffer", "surface"]
 CONTRACT = {
     "raw_labels": ["raw_id", *LABEL_ROAD_FIELDS],
-    "labels": ["raw_id", "status", "defect", "annotator", *LABEL_ROAD_FIELDS],
+    "labels": ["raw_id", "status", "reason", "annotator", *LABEL_ROAD_FIELDS],
     "tiles": ["tile_id", "row", "col", "status", "reviewed", "note", "annotator"],
     "flags": ["flag_key", "type", "detector", "source", "raw_ids", "proposal_fid", "decision", "annotator"],
     "detector_runs": ["run_at", "config"],
+    "label_reasons": ["status", "reason"],
+    "package_metadata": ["package_version"],
+}
+
+# The methodology's label layer standard: status -> the reasons allowed with it.
+# kept and proposed rows have no reason.
+LABEL_REASONS = {
+    "added": ["gap", "additional_overture_road", "identified_satellite_road", "temporally_added", "parallel_lines"],
+    "deleted": [
+        "stub", "missing_overture_road", "invalid_car_overture_road", "identified_satellite_no_road",
+        "duplicate", "temporally_removed", "parallel_lines",
+    ],
+    "modified": ["misalignment", "crossing", "parallel_lines"],
 }
 
 
@@ -102,6 +115,18 @@ def test_zone_geopackage_has_exactly_the_contract_layers_and_fields(packaged):
         assert list(pyogrio.read_info(path, layer=layer)["fields"]) == fields, layer
 
 
+def test_a_fresh_package_records_package_version_2(packaged):
+    metadata = pyogrio.read_dataframe(gpkg_path(packaged), layer="package_metadata")
+    assert metadata["package_version"].tolist() == [2]
+
+
+def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):
+    pairs = pyogrio.read_dataframe(gpkg_path(packaged), layer="label_reasons")
+    assert {
+        status: pairs.loc[pairs["status"] == status, "reason"].tolist() for status in pairs["status"].unique()
+    } == LABEL_REASONS
+
+
 def read_layer(out, layer, zone=TRAIN_ZONE):
     return gpd.read_file(gpkg_path(out, zone), layer=layer)
 
@@ -124,7 +149,7 @@ def test_labels_mirror_raw_labels_row_for_row(packaged):
     labels = read_layer(packaged, "labels").set_index("raw_id")
     assert sorted(labels.index) == sorted(raw.index)
     assert set(labels["status"]) == {"kept"}
-    assert labels["defect"].isna().all() and labels["annotator"].isna().all()
+    assert labels["reason"].isna().all() and labels["annotator"].isna().all()
     for raw_id, row in raw.iterrows():
         assert labels.geometry[raw_id].equals_exact(row.geometry, 0)
         assert labels.loc[raw_id, ["road_class", "buffer"]].tolist() == [row["road_class"], row["buffer"]]
@@ -229,7 +254,7 @@ def add_rows(out, layer, rows):
 def add_proposed_label(out, annotator=None) -> int:
     """A ``proposed`` connector across a gap, as a detector writes it. Returns its fid."""
     add_rows(out, "labels", [{
-        "status": "proposed", "defect": "gap", "annotator": annotator, "road_class": "Street", "buffer": 4.0,
+        "status": "proposed", "annotator": annotator, "road_class": "Street", "buffer": 4.0,
         "geometry": LineString([(370_300, 6_249_300), (370_330, 6_249_300)]),
     }])
     labels = pyogrio.read_dataframe(gpkg_path(out), layer="labels", fid_as_index=True)
@@ -250,6 +275,7 @@ def add_flag(decision, proposal=False, flag_annotator=None, label_annotator=None
 
 CLEANING_WORK = {
     "label status": edit_layer("labels", set_value("status", "deleted", lambda g: g["raw_id"] == 1)),
+    "label reason": edit_layer("labels", set_value("reason", "misalignment")),
     "label annotator": edit_layer("labels", set_value("annotator", "ann")),
     "label geometry": edit_layer("labels", move_first),
     "added label": edit_layer("labels", append({
@@ -406,7 +432,6 @@ def test_packaging_without_overture_removes_the_overture_layer(packaged, shared_
 
 NGI_AERIAL_URL = "https://aerial.openstreetmap.org.za/layer/ngi-aerial/{z}/{x}/{y}.png"
 LABEL_STATUSES = ["kept", "modified", "added", "deleted", "proposed"]
-DEFECTS = ["gap", "stub", "misalignment", "phantom", "missing", "temporal"]
 ADDED_ROAD_BUFFERS = {"Other Road": 5.0, "Main Road": 8.0, "Street": 4.0}
 # Layer tree, top to bottom.
 PROJECT_LAYERS = [
@@ -422,7 +447,8 @@ def project_path(out, zone=TRAIN_ZONE):
 def test_project_layers_use_paths_relative_to_the_zone_folder(packaged):
     root = ET.parse(project_path(packaged)).getroot()
     sources = {ml.findtext("layername"): ml.findtext("datasource") for ml in root.iter("maplayer")}
-    assert sorted(sources) == sorted(PROJECT_LAYERS)
+    # The reasons table backs the reason list and is not in the layer tree.
+    assert sorted(sources) == sorted([*PROJECT_LAYERS, "Label reasons"])
     for name, source in sources.items():
         if name == "NGI aerial":
             assert f"url={NGI_AERIAL_URL}" in source.replace("&amp;", "&")
@@ -498,16 +524,31 @@ def test_raw_labels_are_read_only_and_labels_are_editable(qgis_report):
     assert not qgis_report["layers"]["Tiles"]["read_only"]
 
 
-def test_labels_value_lists_restrict_status_defect_and_road_class(qgis_report):
+def test_labels_value_lists_restrict_status_and_road_class(qgis_report):
     fields = qgis_report["layers"]["Labels"]["fields"]
     assert fields["status"]["widget"] == "ValueMap"
     assert fields["status"]["values"] == LABEL_STATUSES
-    assert fields["defect"]["widget"] == "ValueMap"
-    assert [v for v in fields["defect"]["values"] if v is not None] == DEFECTS
-    assert None in fields["defect"]["values"]  # a label revision may have no defect
     assert fields["road_class"]["widget"] == "ValueMap"
     assert fields["road_class"]["values"] == list(ADDED_ROAD_BUFFERS)
     assert not fields["raw_id"]["editable"]
+
+
+def test_the_reason_list_offers_only_the_reasons_the_rows_status_allows(qgis_report):
+    labels = qgis_report["layers"]["Labels"]
+    assert labels["fields"]["reason"]["widget"] == "ValueRelation"
+    assert labels["fields"]["reason"]["relation"]["AllowNull"] is True
+    assert labels["reasons_offered"] == {**LABEL_REASONS, "kept": [], "proposed": []}
+    reasons = qgis_report["layers"]["Label reasons"]
+    assert reasons["valid"] and reasons["read_only"] and reasons["feature_count"] == 15
+
+
+def test_the_labels_constraint_refuses_a_reason_the_status_does_not_allow(qgis_report):
+    assert qgis_report["layers"]["Labels"]["reason_allowed"] == {
+        "added/gap": True, "added/stub": False, "added/None": False,
+        "deleted/stub": True, "deleted/missing_overture_road": True, "deleted/gap": False,
+        "modified/misalignment": True, "modified/gap": False,
+        "kept/None": True, "kept/misalignment": False, "proposed/None": True, "proposed/gap": False,
+    }
 
 
 def test_choosing_an_added_roads_class_sets_its_buffer(qgis_report):
@@ -751,3 +792,19 @@ def test_a_zone_folder_missing_its_imagery_is_refused(zone_folders):
     result = run_rewrite(zone_folders, "--zone", TRAIN_ZONE, expect_ok=False)
 
     assert result.exit_code == 1 and "_s2_rgbnir.tif" in result.output
+
+
+def test_a_package_of_another_version_is_refused_and_its_project_kept(zone_folders):
+    """A v2 project over a v1 package would offer reasons the package has no
+    column or table for, so a v1 package keeps the project it has."""
+    gpkg = zone_folders / TRAIN_ZONE / f"{TRAIN_ZONE}.gpkg"
+    with sqlite3.connect(gpkg) as con:  # a v1 package has no metadata table
+        con.execute("DROP TABLE package_metadata")
+        con.execute("DELETE FROM gpkg_contents WHERE table_name = 'package_metadata'")
+    project = project_of(zone_folders)
+    project.write_bytes(b"not overwritten")
+
+    result = run_rewrite(zone_folders, "--zone", TRAIN_ZONE, expect_ok=False)
+
+    assert result.exit_code == 1 and "package version 1" in result.output
+    assert project.read_bytes() == b"not overwritten"

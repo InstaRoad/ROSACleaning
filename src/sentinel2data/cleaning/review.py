@@ -23,6 +23,7 @@ from sentinel2data.cleaning.contract import (
     FLAG_SOURCES,
     FLAG_TYPES,
     FLAGS_LAYER,
+    LABEL_REASONS,
     LABELS_LAYER,
     PENDING,
     REVIEW_POSITION_LAYER,
@@ -31,8 +32,10 @@ from sentinel2data.cleaning.contract import (
     parse_raw_ids,
 )
 
-# Flag type -> the defect a ``real`` decision deletes its label rows for.
-DELETING_FLAG_TYPES = {"stub": "stub", "missing_overture_road": "phantom"}
+# Flag types whose ``real`` decision deletes label rows, with the flag type as
+# the rows' reason.
+DELETING_FLAG_TYPES = ("stub", "missing_overture_road")
+assert set(DELETING_FLAG_TYPES) <= set(LABEL_REASONS["deleted"])
 
 # Label statuses that count as the road an ``additional_overture_road`` flag
 # asks for: one drawn by hand, or an existing road reshaped to cover it.
@@ -448,7 +451,7 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     labels fids the decision deleted.
 
     ``real`` on a flag type in ``DELETING_FLAG_TYPES`` also sets label rows
-    to ``status = deleted``, with that type's defect and the annotator. Rows
+    to ``status = deleted``, with the flag type as the reason and the annotator. Rows
     are never removed.
 
     On a proposal, ``real`` accepts it and ``not_defect`` rejects it (see
@@ -463,7 +466,7 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
       is written and ``NothingToDelete`` is raised.
 
     A decided flag can be decided again. The old decision's deletions are
-    undone first: each row goes back to the status, defect and annotator it
+    undone first: each row goes back to the status, reason and annotator it
     had, unless it changed since. The same decision again changes nothing.
     Refuses a flag whose decision changed since it was read
     (``FlagChangedSinceRead``), and ``real`` on an
@@ -484,8 +487,9 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
         return ()
     if decision == "real" and flag["type"] == "additional_overture_road":
         _check_road_drawn(gpkg, flag)
-    defect = DELETING_FLAG_TYPES.get(flag["type"]) if decision == "real" else None
-    deleted = _rows_to_delete(gpkg, flag) if defect else []
+    deletes = flag["type"] in DELETING_FLAG_TYPES
+    reason = flag["type"] if deletes and decision == "real" else None
+    deleted = _rows_to_delete(gpkg, flag) if reason else []
     with _writing(gpkg) as con:
         # Unchanged here, so a decision written since the read is kept.
         written = con.execute(
@@ -496,11 +500,10 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
         if not written:
             raise FlagChangedSinceRead(fid)
         _clear_position(con)
-        _undo_deletions(
-            con, fid, DELETING_FLAG_TYPES.get(flag["type"]), flag["annotator"]
-        )
+        if deletes:
+            _undo_deletions(con, fid, flag["type"], flag["annotator"])
         deleted = [
-            row for row in deleted if _delete_row(con, fid, row, defect, annotator)
+            row for row in deleted if _delete_row(con, fid, row, reason, annotator)
         ]
         if pd.notna(flag["proposal_fid"]):
             proposals.undo(con, fid, _or_none(flag["annotator"]))
@@ -511,12 +514,12 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     return tuple(deleted)
 
 
-def _delete_row(con, flag_fid, row, defect, annotator) -> bool:
+def _delete_row(con, flag_fid, row, reason, annotator) -> bool:
     """Delete label ``row`` for ``flag_fid`` and log what it was, if it is
     still a road here; a row changed in QGIS since the read is kept."""
     still_roads = ", ".join("?" * len(ROAD_STATUSES))
     was = con.execute(
-        f'SELECT status, defect, annotator FROM "{LABELS_LAYER}" '
+        f'SELECT status, reason, annotator FROM "{LABELS_LAYER}" '
         f"WHERE fid = ? AND status IN ({still_roads})",
         (row, *ROAD_STATUSES),
     ).fetchone()
@@ -524,55 +527,55 @@ def _delete_row(con, flag_fid, row, defect, annotator) -> bool:
         return False
     con.execute(
         f'INSERT INTO "{FLAG_DELETIONS_LAYER}" '
-        "(flag_fid, label_fid, status, defect, annotator) VALUES (?, ?, ?, ?, ?)",
+        "(flag_fid, label_fid, status, reason, annotator) VALUES (?, ?, ?, ?, ?)",
         (flag_fid, row, *was),
     )
     con.execute(
-        f'UPDATE "{LABELS_LAYER}" SET status = ?, defect = ?, annotator = ? '
+        f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
         "WHERE fid = ?",
-        ("deleted", defect, annotator, row),
+        ("deleted", reason, annotator, row),
     )
     return True
 
 
-def _undo_deletions(con, flag_fid, defect, deleted_by):
+def _undo_deletions(con, flag_fid, reason, deleted_by):
     """Put back each row ``flag_fid``'s decision deleted, as the log has it,
     if the row is still deleted as that decision left it.
 
     A row that another ``real`` deleting flag also names stays deleted, now
-    for that flag: its log entry, defect and annotator move to it, so
+    for that flag: its log entry, reason and annotator move to it, so
     changing that flag later puts the row back."""
     logged = con.execute(
-        f"SELECT l.fid, l.label_fid, l.status, l.defect, l.annotator, r.raw_id "
+        f"SELECT l.fid, l.label_fid, l.status, l.reason, l.annotator, r.raw_id "
         f'FROM "{FLAG_DELETIONS_LAYER}" AS l JOIN "{LABELS_LAYER}" AS r '
         "ON r.fid = l.label_fid WHERE l.flag_fid = ? AND r.status = 'deleted' "
-        "AND r.defect IS ? AND r.annotator IS ?",
-        (flag_fid, defect, _or_none(deleted_by)),
+        "AND r.reason IS ? AND r.annotator IS ?",
+        (flag_fid, reason, _or_none(deleted_by)),
     ).fetchall()
     others = _other_real_flags(con, flag_fid)
-    for log_fid, row, status, was_defect, was_annotator, raw_id in logged:
+    for log_fid, row, status, was_reason, was_annotator, raw_id in logged:
         holder = next((o for o in others if raw_id in o[1]), None)
         if holder is None:
             con.execute(
-                f'UPDATE "{LABELS_LAYER}" SET status = ?, defect = ?, annotator = ? '
+                f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
                 "WHERE fid = ?",
-                (status, was_defect, was_annotator, row),
+                (status, was_reason, was_annotator, row),
             )
             continue
-        holder_fid, _, holder_defect, holder_annotator = holder
+        holder_fid, _, holder_reason, holder_annotator = holder
         con.execute(
             f'UPDATE "{FLAG_DELETIONS_LAYER}" SET flag_fid = ? WHERE fid = ?',
             (holder_fid, log_fid),
         )
         con.execute(
-            f'UPDATE "{LABELS_LAYER}" SET defect = ?, annotator = ? WHERE fid = ?',
-            (holder_defect, holder_annotator, row),
+            f'UPDATE "{LABELS_LAYER}" SET reason = ?, annotator = ? WHERE fid = ?',
+            (holder_reason, holder_annotator, row),
         )
     con.execute(f'DELETE FROM "{FLAG_DELETIONS_LAYER}" WHERE flag_fid = ?', (flag_fid,))
 
 
 def _other_real_flags(con, flag_fid):
-    """(fid, raw_ids, defect, annotator) of every other flag decided ``real``
+    """(fid, raw_ids, reason, annotator) of every other flag decided ``real``
     whose type deletes rows."""
     types = list(DELETING_FLAG_TYPES)
     rows = con.execute(
@@ -582,7 +585,7 @@ def _other_real_flags(con, flag_fid):
         (flag_fid, *types),
     ).fetchall()
     return [
-        (fid, set(parse_raw_ids(raw_ids)), DELETING_FLAG_TYPES[kind], annotator)
+        (fid, set(parse_raw_ids(raw_ids)), kind, annotator)
         for fid, kind, raw_ids, annotator in rows
     ]
 
@@ -598,7 +601,7 @@ def _ensure_review_tables(con):
     tables = {
         # One row per label row a ``real`` decision deleted, with what it was.
         FLAG_DELETIONS_LAYER: "flag_fid INTEGER NOT NULL, label_fid INTEGER NOT NULL, "
-        "status TEXT, defect TEXT, annotator TEXT",
+        "status TEXT, reason TEXT, annotator TEXT",
         # At most one row: the layer and fid of the item the annotator moved to.
         REVIEW_POSITION_LAYER: "layer TEXT NOT NULL, item_fid INTEGER NOT NULL",
     }

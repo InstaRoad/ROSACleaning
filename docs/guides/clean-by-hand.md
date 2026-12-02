@@ -2,7 +2,7 @@
 
 Keep, modify, add and delete roads in the labels layer
 
-You edit one layer, **Labels**. Every row in it is a road. Each row has a `status` that says what you did to it, and a `defect` that says why. The packager filled the layer with a copy of the raw labels, all with `status = kept`. The job is to change only the rows that disagree with the reference imagery, and to set `status` and `defect` on each one you change. Hopefully, the [review queue plugin](review-with-plugin.md) does most of the simple cases with one key. This page covers everything you draw yourself.
+You edit one layer, **Labels**. Every row in it is a road. Each row has a `status` that says what you did to it, and a `reason` that says why. The packager filled the layer with a copy of the raw labels, all with `status = kept`. The job is to change only the rows that disagree with the reference imagery, and to set `status` and `reason` on each one you change. Hopefully, the [review queue plugin](review-with-plugin.md) does most of the simple cases with one key. This page covers everything you draw yourself.
 
 Terms are defined in the [glossary](../glossary.md).
 
@@ -47,9 +47,10 @@ If a toolbar is missing, select **View > Toolbars** and tick it. This page uses 
 
 ### Open the attribute form
 
-The attribute form shows the fields of one road, and you set `status`, `defect` and `road_class` in it. The fields behave as follows:
+The attribute form shows the fields of one road, and you set `status`, `reason` and `road_class` in it. The fields behave as follows:
 
-- `status`, `defect` and `road_class` are drop-down lists of the allowed values. You cannot type other values.
+- `status`, `reason` and `road_class` are drop-down lists of the allowed values. You cannot type other values.
+- `reason` lists only the reasons the row's `status` allows. Set `status` first, then `reason`.
 - `raw_id`, `buffer` and `scale_class` are read-only.
 - `annotator` fills itself with your full name each time you save a change to the row.
 
@@ -59,7 +60,7 @@ There are three ways to open the form:
 - **With Identify.** Click the **Identify Features** button on the **Attributes** toolbar, then click a road. The **Identify Results** panel opens. Click the **View Feature Form** button at the top of that panel. While editing is on, you can change the fields in the form.
 - **With the attribute table.** Right-click **Labels** in the **Layers** panel and select **Open Attribute Table** (++f6++). Each row is a road. Click a cell to change it while editing is on.
 
-!!! note "Screenshot: the attribute form of a Labels row, with the status, defect and road_class drop-downs open"
+!!! note "Screenshot: the attribute form of a Labels row, with the status, reason and road_class drop-downs open"
 
 ### Reshape a road with the Vertex tool
 
@@ -114,7 +115,7 @@ The ++s++ and ++t++ keys belong to QGIS while the map has focus. While the revie
 
 A road that matches the reference imagery needs nothing.
 
-1. Leave the row as it is. Its `status` stays `kept` and its `defect` stays empty.
+1. Leave the row as it is. Its `status` stays `kept` and its `reason` stays empty.
 
 Leave the fields of a kept road alone, even to set a value back. A save stamps your name in `annotator`, and that counts as cleaning work even when nothing else changed.
 
@@ -126,7 +127,7 @@ Modify a road when it exists in the reference imagery but its line is wrong. Exa
 2. Reshape the road with the [Vertex tool](#reshape-a-road-with-the-vertex-tool). Follow the centre of the road in the **NGI aerial** layer.
 3. Open the [attribute form](#open-the-attribute-form) for the road.
 4. Set `status` to `modified`.
-5. Set `defect` to the reason, usually `misalignment` or `gap`. See [Defect values](#defect-values).
+5. Set `reason`, usually `misalignment`. See [Reason values](#reason-values).
 6. Click **OK**, then save layer edits.
 
 !!! warning "Moving a raw road does not set `modified` for you"
@@ -134,7 +135,7 @@ Modify a road when it exists in the reference imagery but its line is wrong. Exa
 
 To change only part of a road, split it first with [Split Features](#cut-a-road-with-split-features). Then reshape the piece that is wrong and set that piece to `modified`.
 
-!!! note "Screenshot: a misaligned road before and after the fix, with the form showing status = modified and defect = misalignment"
+!!! note "Screenshot: a misaligned road before and after the fix, with the form showing status = modified and reason = misalignment"
 
 ## Add a road
 
@@ -147,7 +148,7 @@ Add a road when the reference imagery shows a road that the labels do not have.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
 3. Click **Add Line Feature** and draw the road along its centre in the **NGI aerial** layer. Start and end on a vertex of the road it joins.
 4. Right-click to finish. The form opens with `status = added` and `road_class = Other Road` already set.
-5. Set `defect` to `missing`, or to `temporal` for a road that only the 2020 Sentinel-2 image shows.
+5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_overture_road` for one an Overture flag pointed you to, `gap` for a short connector, or `temporally_added` for a road that only the 2020 Sentinel-2 image shows.
 6. If the road is clearly a main road or a street, change `road_class` to **Main Road** or **Street**. `buffer` follows `road_class` by itself.
 7. Click **OK**, then save layer edits.
 
@@ -157,13 +158,13 @@ Add a road when the reference imagery shows a road that the labels do not have.
 | Main Road | 8 m |
 | Street | 4 m |
 
-If the new road meets another road in the middle of a segment, the other road has no vertex there. Add one with the [Vertex tool](#reshape-a-road-with-the-vertex-tool) at the junction, on top of your road's end. That road has now changed. Set its `status` to `modified` and give it the same `defect` as the road you added. The plugin does the same when it accepts a gap connector.
+If the new road meets another road in the middle of a segment, the other road has no vertex there. Add one with the [Vertex tool](#reshape-a-road-with-the-vertex-tool) at the junction, on top of your road's end. Leave that road's `status` as it is. The vertex lies on its line, so a `kept` road is still `kept`. The plugin does the same when it accepts a gap connector.
 
 !!! note "Screenshot: a new road drawn with snapping on, and the form that opens with status = added and road_class = Other Road"
 
 ## Delete a road
 
-Delete a road when the reference imagery shows no road there. Examples are a phantom road or a short dead-end stub.
+Delete a road when the reference imagery shows no road there. Examples are a road the imagery does not show at all, or a short dead-end stub.
 
 !!! warning "Never delete a row. Set `status = deleted`."
     Do not use **Delete Selected** or press ++delete++ on a selected road. Every raw road must keep its row, so that the cleaned labels trace back to the raw labels. QGIS cannot block the delete tool, so this is up to you. If you delete a row by mistake, press ++ctrl+z++ before you save, or select **Layer > Toggle Editing** and choose to discard the edits.
@@ -171,25 +172,38 @@ Delete a road when the reference imagery shows no road there. Examples are a pha
 1. Turn editing on for **Labels**.
 2. Open the [attribute form](#open-the-attribute-form) for the road.
 3. Set `status` to `deleted`.
-4. Set `defect` to the reason, usually `phantom`, `stub` or `temporal`.
+4. Set `reason`, usually `identified_satellite_no_road`, `missing_overture_road`, `stub` or `temporally_removed`.
 5. Click **OK**, then save layer edits. The road turns into a grey dashed line.
 
-To delete only part of a road, split it first with [Split Features](#cut-a-road-with-split-features). Set the unwanted piece to `deleted`. The other piece is shorter than its raw road now, so set it to `modified` with the same defect.
+To delete only part of a road, split it first with [Split Features](#cut-a-road-with-split-features). Set the unwanted piece to `deleted`. Leave the other piece `kept`. It still lies on its raw road, so it is not modified.
 
-!!! note "Screenshot: a phantom road set to status = deleted, drawn as a grey dashed line"
+!!! note "Screenshot: a road the imagery does not show, set to status = deleted, drawn as a grey dashed line"
 
-## Defect values
+## Reason values
 
-Every row you change gets one `defect`. A `kept` row has no defect.
+Every row you change gets one `reason`. Each status allows its own reasons, and the `reason` drop-down offers only those. A `kept` row has no reason, and neither does a magenta `proposed` row.
 
-| `defect` | Use it when | Usual fix |
+| `status` | `reason` | Use it when |
 | --- | --- | --- |
-| `gap` | A road stops short of a road it clearly joins, or a road has a break that is not in the imagery. | Modify the road to close the gap, or add a short connecting road. |
-| `stub` | A short dead-end branch sticks out of a road where the imagery shows no road. The detector looks at branches shorter than 30 m. | Delete the stub. |
-| `misalignment` | The road exists but the line lies off its centre in the reference imagery. | Modify the road. |
-| `phantom` | The labels have a road that the reference imagery does not show at all. | Delete the road. |
-| `missing` | The reference imagery shows a road that the labels do not have. | Add the road. |
-| `temporal` | One source clearly shows the road and the other clearly does not, because they were captured at different times. | Follow the 2020 Sentinel-2 image. Add, keep or delete the road to match it. |
+| `added` | `gap` | A road stops short of a road it clearly joins. Add the short connecting road. |
+| `added` | `additional_overture_road` | Overture has a road that the labels do not, and the reference imagery shows it. Draw it from the imagery. |
+| `added` | `identified_satellite_road` | You found a road in the reference imagery that the labels do not have, with no flag pointing at it. |
+| `added` | `temporally_added` | The 2020 Sentinel-2 image clearly shows a road that the aerial does not. See [Check a temporal mismatch](#check-a-temporal-mismatch). |
+| `added` | `parallel_lines` | You add the one line a multi-lane road needs. See the note below the table. |
+| `deleted` | `stub` | A short dead-end branch sticks out where the imagery shows no road. The detector looks at branches shorter than 30 m. |
+| `deleted` | `missing_overture_road` | Overture has no road where the label has one, and the reference imagery shows none either. |
+| `deleted` | `invalid_car_overture_road` | The label is a track or path that a car can't drive, which Overture marks as a non-car class. |
+| `deleted` | `identified_satellite_no_road` | You found a label where the reference imagery shows no road, with no flag pointing at it. |
+| `deleted` | `duplicate` | Two labels lie on the same road. Delete the extra one. |
+| `deleted` | `temporally_removed` | The 2020 Sentinel-2 image clearly shows no road where the aerial shows one. |
+| `deleted` | `parallel_lines` | You delete the extra lines of a multi-lane road. |
+| `modified` | `misalignment` | The road exists but the line lies off its centre in the reference imagery. |
+| `modified` | `crossing` | Two roads cross without a shared vertex, and you add the junction vertex. |
+| `modified` | `parallel_lines` | You move a line of a multi-lane road to the middle. |
+
+A multi-lane road, such as a highway, gets one line down its middle. That is how CDNGI labels it in Cape Town and Johannesburg. The methodology still has this standard as open, so check with kelviy before you clean many of them.
+
+QGIS refuses to save a row whose status and reason do not go together. If **OK** stays greyed out in the form, check the `reason`.
 
 The reference imagery decides where a road lies and whether it exists. The one exception is a clear temporal mismatch, where the 2020 Sentinel-2 image decides whether the road exists. When either source is unclear, the reference imagery decides and the raw label stands. [ADR 0001](../adr/0001-aerial-authority-with-temporal-override.md) records this rule.
 
@@ -201,8 +215,8 @@ The aerial imagery is not from 2020, but the labels must describe the 2020 Senti
 2. Look along the road. Vegetation is red. A road, bare ground and buildings are not red, so a road through vegetation shows as a thin line that is not red.
 3. Tick and untick the layer to compare it with the aerial. **Sentinel-2 RGB** gives a true-colour view of the same image.
 4. Decide as follows:
-    - If Sentinel-2 clearly shows no road where the aerial shows one, delete the label with `defect = temporal`.
-    - If Sentinel-2 clearly shows a road that the aerial does not, add it with `defect = temporal`. Trace it from Sentinel-2, and do not correct it for misalignment.
+    - If Sentinel-2 clearly shows no road where the aerial shows one, delete the label with `reason = temporally_removed`.
+    - If Sentinel-2 clearly shows a road that the aerial does not, add it with `reason = temporally_added`. Trace it from Sentinel-2, and do not correct it for misalignment.
     - If you are not sure, leave the road as the aerial shows it.
 5. Untick the Sentinel-2 layer to see the aerial again.
 
@@ -227,8 +241,8 @@ Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. A road th
 - **Zoom to a road.** Open the attribute table, right-click a row, and select **Zoom to Feature**.
 - **Filter the attribute table.** Click **Show All Features** at the bottom left of the attribute table and select **Advanced Filter (Expression)**. Type an expression such as `"raw_id" = 124` or `"status" = 'deleted'`.
 - **Hide layers that get in the way.** Untick **Raw labels** to see the imagery under a road. Untick **Flags (areas)** when a box hides what you need to see.
-- **Check for a missing defect.** Every road that is not `kept` needs a `defect`. Filter the attribute table on `"status" != 'kept' AND "defect" IS NULL` to find the rows you missed.
-- **Leave proposals to the plugin.** A magenta dashed line is a proposal. Press `A` or `X` on it in the review queue panel. If you marked it `needs_qgis`, reshape the line with the Vertex tool and set `status = added`.
+- **Check for a missing reason.** Every `added`, `deleted` or `modified` road needs a `reason`. The form refuses to save one without it, but an edit made outside the form can still leave it empty. Filter the attribute table on `"status" IN ('added', 'deleted', 'modified') AND "reason" IS NULL` to find the rows you missed.
+- **Leave proposals to the plugin.** A magenta dashed line is a proposal. Press `A` or `X` on it in the review queue panel. If you marked it `needs_qgis`, reshape the line with the Vertex tool and set `status = added` and `reason = gap`.
 
 ### Work through `needs_qgis` items
 

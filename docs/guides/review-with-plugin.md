@@ -75,7 +75,7 @@ A proposal is a `gap` flag. It is a pink diamond at a road end that dangles with
 
 Look at the aerial imagery under the connector. Decide whether a road joins the two there.
 
-- **The road joins.** Press `A`. The connector becomes a road with `status = added` and `defect = gap`. Where the connector ends in the middle of the other road, that road gets a new vertex, so the road graph joins there.
+- **The road joins.** Press `A`. The connector becomes a road with `status = added` and `reason = gap`. Where the connector ends in the middle of the other road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
 - **No road joins.** Press `X`. The connector is removed from the labels layer.
 - **A road joins, but not along the connector.** Press `Q` to mark it `needs_qgis`. The connector stays as a proposal, and you draw the right road later in QGIS.
 
@@ -91,7 +91,7 @@ For `R` on a flag that does not delete anything, fix the labels by hand first, t
 
 A red circle at the dead end of a branch shorter than 30 m.
 
-- **A stub is a defect.** Press `R`. Every row of the branch gets `status = deleted` and `defect = stub`. The panel lists the label rows it deleted.
+- **A stub is a defect.** Press `R`. Every row of the branch gets `status = deleted` and `reason = stub`. The panel lists the label rows it deleted.
 - **The road really ends there.** Press `N`.
 
 !!! warning "A stub can delete the far piece of a split road"
@@ -103,21 +103,21 @@ A red circle at the dead end of a branch shorter than 30 m.
 
 A purple square at the middle of a road row that lies within 10 m of one other row over most of its length.
 
-- **The two rows are one road.** Delete the extra row by hand, then press `R`. On a `duplicate` flag, `R` deletes nothing by itself.
+- **The two rows are one road.** Delete the extra row by hand with `reason = duplicate`, then press `R`. On a `duplicate` flag, `R` deletes nothing by itself.
 - **The rows are two carriageways of one dual road.** Press `N`.
 
 ### `crossing`
 
 A brown triangle where two roads cross at a point that is not a vertex of both.
 
-- **The roads meet at a junction.** Add a shared vertex at the crossing by hand, then press `R`.
+- **The roads meet at a junction.** Add a shared vertex at the crossing by hand. Set each road you added the vertex to `modified` with `reason = crossing`, then press `R`. The fix is the junction itself, which is why `crossing` is a `modified` reason.
 - **One road is a bridge or an underpass.** Press `N`.
 
 ### `additional_overture_road`
 
 A red area where Overture has a road and the labels have none within 15 m.
 
-- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The road is saved as `added` with `defect = missing`. Then press `R`. Never copy or trace the Overture geometry.
+- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_overture_road`, from the **Add reason** list. Then press `R`. Never copy or trace the Overture geometry.
 
 `R` alone adds no road. The panel never copies Overture, because its licence forbids it. So `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `N`.
@@ -126,11 +126,11 @@ A red area where Overture has a road and the labels have none within 15 m.
 
 A purple area over a stretch of label with no Overture road within 15 m.
 
-- **No road is there.** Press `R`. The named rows that lie wholly inside the area get `status = deleted` and `defect = phantom`. A row that runs outside the area stays. Check what is left.
+- **No road is there.** Press `R`. The named rows that lie wholly inside the area get `status = deleted` and `reason = missing_overture_road`. A row that runs outside the area stays. Check what is left.
 - **The road is there, but the label is off to one side.** That is a misalignment. Press `Q`, then move the road in QGIS. Do not press `R`, because it deletes the road.
 - **The label matches the road.** Press `N`.
 
-If none of the named rows lies wholly inside the area, `R` writes nothing. The panel shows the refusal in red and tells you to mark the flag `needs_qgis`. Press `Q`, then split the road in QGIS and delete the phantom piece.
+If none of the named rows lies wholly inside the area, `R` writes nothing. The panel shows the refusal in red and tells you to mark the flag `needs_qgis`. Press `Q`, then split the road in QGIS and delete the piece with no road under it.
 
 !!! note "Screenshot: the panel on a missing_overture_road flag, with the purple area outlined in yellow"
 
@@ -184,20 +184,20 @@ The **Edit roads** buttons cut a road and delete or keep a piece of it, without 
 | --- | --- | --- |
 | `C` | Cut road | Click a road on the map to cut it in two at that point |
 | `P` | Pick road | Click a road piece on the map to select it |
-| `D` | Delete piece | Set the picked piece to `deleted`, with the defect in the **Defect** list |
+| `D` | Delete piece | Set the picked piece to `deleted`, with the reason in the **Delete reason** list |
 | `K` | Keep piece | Make a deleted piece a road again |
-| `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The road you finish is `added`, with the defect in the **Defect** list unless you pick one in its form |
+| `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The form starts on the reason in the **Add reason** list, and you can pick another `added` reason in it |
 
 To delete part of a road:
 
 1. Press `C`, then click the road where the part you want to delete starts. The road is cut in two there, and the panel switches to **Pick road**.
 2. Click the piece you want to delete. It is selected.
-3. Check the **Defect** list. On a `stub`, `gap`, `additional_overture_road` or `missing_overture_road` flag, it starts on that defect.
-4. Press `D`. The piece becomes `deleted`. The rest of the same raw road is shorter than its raw road now, so a `kept` piece of it becomes `modified` with the same defect.
+3. Check the **Delete reason** list. On a `stub` or `missing_overture_road` flag, it starts on that reason.
+4. Press `D`. The piece becomes `deleted` with that reason. The rest of the same raw road still lies on its raw road, so it stays `kept`.
 
 To cut out a middle part, cut the road twice, once at each end of the part.
 
-`K` undoes a delete. A piece with no raw road becomes `added`. A piece whose line is still its whole raw road becomes `kept` with no defect. Any other piece, such as a cut piece, becomes `modified`. `K` does not change the other pieces back.
+`K` undoes a delete. A piece with no raw road becomes `added`, with the reason in the **Add reason** list. Any other piece becomes `kept` with no reason. If you had reshaped the piece before you deleted it, set it back to `modified` with its reason in the form.
 
 After you click on the map, focus goes back to the panel, so `K` and `D` work straight away. The edits go into QGIS's edit buffer. ++ctrl+z++ undoes each cut, delete or keep, and the panel saves them before your next decision. To stop cutting or picking, choose another map tool, such as **Pan Map**.
 

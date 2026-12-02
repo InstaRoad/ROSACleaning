@@ -216,6 +216,7 @@ def rewrite_qgis_project(
         ZoneFolder,
         ZoneIsOpen,
         ZoneProjectIncomplete,
+        ZoneVersionMismatch,
         rewrite_zone_project,
     )
 
@@ -225,7 +226,7 @@ def rewrite_qgis_project(
     for name, gpkg in zones.items():
         try:
             project = rewrite_zone_project(ZoneFolder(gpkg.parent, name))
-        except (ZoneIsOpen, ZoneProjectIncomplete) as exc:
+        except (ZoneIsOpen, ZoneProjectIncomplete, ZoneVersionMismatch) as exc:
             refused.append(name)
             typer.echo(f"Refused {name}: {exc}", err=True)
             continue
@@ -233,7 +234,8 @@ def rewrite_qgis_project(
 
     if refused:
         typer.echo(
-            f"{len(refused)} project(s) not rewritten (open elsewhere, or missing a file): "
+            f"{len(refused)} project(s) not rewritten (open elsewhere, another package version, "
+            "or missing a file): "
             f"{', '.join(refused)}",
             err=True,
         )

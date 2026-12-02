@@ -42,7 +42,7 @@ The road label after the raw label has been reviewed and corrected under the cle
 _Avoid_: Fixed label, ground truth
 
 **Label revision**:
-One attributable change from a raw label towards a cleaned label. It records who made it, when, and which defect it corrects.
+One attributable change from a raw label towards a cleaned label. It records who made it, its status (added, deleted or modified) and its reason.
 _Avoid_: Edit, fix, correction
 
 **Baseline**:
@@ -60,8 +60,16 @@ _Avoid_: Road width, thickness
 ## Cleaning
 
 **Defect**:
-A disagreement between a label and the reference imagery that the cleaning spec says to correct. Classes: gap, dangling stub, misalignment, phantom road, missing road.
+A disagreement between a label and the reference imagery that the cleaning spec says to correct. Classes: gap, dangling stub, misalignment, phantom road, missing road. A label revision records the reason for its change, not the defect.
 _Avoid_: Error, issue, problem
+
+**Reason**:
+Why a label row was added, deleted or modified, from the methodology's list for that status. For example `gap` for an added road and `stub` or `missing_overture_road` for a deleted one. A kept or proposed row has no reason. Before package version 2 the field was `defect`.
+_Avoid_: Defect (the field's old name), cause
+
+**Package version**:
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1.
+_Avoid_: Schema version, dataset version
 
 **Reference imagery**:
 The high-resolution aerial basemap used to decide whether a road exists and where it lies. It is used for review only and is not part of the dataset.

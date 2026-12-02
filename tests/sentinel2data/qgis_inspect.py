@@ -13,7 +13,10 @@ import sys
 from qgis.core import (
     QgsApplication,
     QgsExpression,
+    QgsExpressionContext,
+    QgsExpressionContextUtils,
     QgsFeature,
+    QgsFeatureRequest,
     QgsFieldConstraints,
     QgsGeometry,
     QgsPointXY,
@@ -64,6 +67,8 @@ def field_info(layer):
     for i, field in enumerate(layer.fields()):
         setup = layer.editorWidgetSetup(i)
         entry = {"widget": setup.type(), "editable": not cfg.readOnly(i)}
+        if setup.type() == "ValueRelation":
+            entry["relation"] = {k: setup.config().get(k) for k in ("Layer", "Key", "Value", "AllowNull")}
         if setup.type() == "ValueMap":
             values = []
             for item in setup.config().get("map", []):
@@ -172,6 +177,36 @@ def road_class_allowed(layer):
     }
 
 
+def reasons_offered(layer, statuses):
+    """For a row of each status, the reasons the form's ``reason`` list offers:
+    the widget's layer filtered by its expression, with the row in a form scope
+    as the attribute form evaluates it."""
+    config = layer.editorWidgetSetup(layer.fields().indexOf("reason")).config()
+    reasons = QgsProject.instance().mapLayer(config["Layer"])
+    offered = {}
+    for status in statuses:
+        feat = QgsFeature(layer.fields())
+        feat.setAttribute("status", status)
+        context = QgsExpressionContext()
+        context.appendScope(QgsExpressionContextUtils.formScope(feat))
+        request = QgsFeatureRequest(QgsExpression(config["FilterExpression"]), context)
+        offered[status] = [str(f[config["Key"]]) for f in reasons.getFeatures(request)]
+    return offered
+
+
+def reason_allowed(layer, pairs):
+    """Whether QGIS's enforced constraints accept each (status, reason) pair."""
+    idx = layer.fields().indexOf("reason")
+    hard = QgsFieldConstraints.ConstraintStrength.ConstraintStrengthHard
+    allowed = {}
+    for status, reason in pairs:
+        feat = QgsVectorLayerUtils.createFeature(layer, context=layer.createExpressionContext())
+        feat.setAttribute("status", status)
+        feat.setAttribute("reason", reason)
+        allowed[f"{status}/{reason}"] = QgsVectorLayerUtils.validateAttribute(layer, feat, idx, hard)[0]
+    return allowed
+
+
 def main(project_path):
     app = QgsApplication([], False)
     app.initQgis()
@@ -196,7 +231,7 @@ def main(project_path):
                 read_only=layer.readOnly(),
                 feature_count=layer.featureCount(),
                 geometry_type=layer.geometryType().name if hasattr(layer.geometryType(), "name") else int(layer.geometryType()),
-                renderer=renderer_info(layer.renderer()),
+                renderer=renderer_info(layer.renderer()) if layer.renderer() else None,
                 fields=field_info(layer),
             )
             if layer.name() == "Labels":
@@ -206,6 +241,14 @@ def main(project_path):
                 entry["new_road"]["default"] = new_road(layer)
                 entry["split"] = split_road(layer, raw_id=1)
                 entry["road_class_allowed"] = road_class_allowed(layer)
+                statuses = ["kept", "modified", "added", "deleted", "proposed"]
+                entry["reasons_offered"] = reasons_offered(layer, statuses)
+                entry["reason_allowed"] = reason_allowed(layer, [
+                    ("added", "gap"), ("added", "stub"), ("added", None),
+                    ("deleted", "stub"), ("deleted", "missing_overture_road"), ("deleted", "gap"),
+                    ("modified", "misalignment"), ("modified", "gap"),
+                    ("kept", None), ("kept", "misalignment"), ("proposed", None), ("proposed", "gap"),
+                ])
             if layer.name().startswith("Flags"):
                 types = layer.editorWidgetSetup(layer.fields().indexOf("type")).config()["map"]
                 decisions = layer.editorWidgetSetup(layer.fields().indexOf("decision")).config()["map"]
