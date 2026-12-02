@@ -518,8 +518,13 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             lambda points, others=others: ~_near(points, others, tolerance),
         )
         found.append(
-            _area_flags(
-                "overture", flag_type, stretches, line_raw_ids, tolerance, zone.roads.crs
+            _overture_area_flags(
+                "overture",
+                flag_type,
+                stretches,
+                line_raw_ids,
+                tolerance,
+                zone.roads.crs,
             )
         )
     return gpd.GeoDataFrame(pd.concat(found, ignore_index=True), crs=zone.roads.crs)
@@ -548,10 +553,12 @@ def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
         zone.roads.geometry.to_numpy()[checked],
         settings.sample_spacing_m,
         cfg.min_length_m,
-        lambda points: _near(points, lines[non_car], tolerance)
-        & ~_near(points, lines[~non_car], tolerance),
+        lambda points: (
+            _near(points, lines[non_car], tolerance)
+            & ~_near(points, lines[~non_car], tolerance)
+        ),
     )
-    return _area_flags(
+    return _overture_area_flags(
         "invalid_car_overture_road",
         "invalid_car_overture_road",
         stretches,
@@ -566,7 +573,7 @@ def _on(toggles: dict[str, bool]) -> list[str]:
     return [name for name, on in toggles.items() if on]
 
 
-def _area_flags(detector, flag_type, stretches, line_raw_ids, margin, crs):
+def _overture_area_flags(detector, flag_type, stretches, line_raw_ids, margin, crs):
     """One area flag per stretch, naming the raw_ids of the lines it lies on."""
     return _flag_rows(
         detector,
@@ -603,10 +610,10 @@ def _near(points, lines, tolerance) -> np.ndarray:
     return found
 
 
-def _stretches(zone, lines, spacing, min_length, flagged) -> list:
+def _stretches(zone, lines, spacing, min_length, picks) -> list:
     """Per stretch of ``lines`` at least ``min_length`` long whose samples
-    ``flagged`` picks, its sample points and the positions in ``lines`` they
-    lie on. ``flagged`` maps sample points to a mask.
+    ``picks`` selects, its sample points and the positions in ``lines`` they
+    lie on. ``picks`` maps sample points to a mask.
 
     Only samples inside the kept tiles count. A sample stands for the line
     around it, half the way to each neighbour, so a stretch's length is its
@@ -614,7 +621,7 @@ def _stretches(zone, lines, spacing, min_length, flagged) -> list:
     are one stretch, across line ends and junctions.
     """
     owner, points, share = _sample(lines, spacing)
-    picked = flagged(points) & zone.in_kept_tiles(points)
+    picked = picks(points) & zone.in_kept_tiles(points)
     points, owner, share = points[picked], owner[picked], share[picked]
 
     a, b = shapely.STRtree(points).query(
