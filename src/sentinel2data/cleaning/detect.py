@@ -12,6 +12,7 @@ import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -90,10 +91,18 @@ def load_zone(gpkg) -> Zone:
     return Zone(roads=roads, kept_area=kept_area, boundary=boundary)
 
 
-def detect_zone(gpkg, config: DetectorConfig) -> Counter:
-    """Run the enabled detectors on one zone GeoPackage. Returns the number of
-    flags each flag type found. Refuses a zone open in QGIS (``ZoneIsOpen``) or
-    packaged before the current flag contract (``ZoneSchemaOutdated``)."""
+@dataclass(frozen=True)
+class DetectorRun:
+    """What one ``detect_zone`` run found."""
+
+    counts: Counter  # flag type -> number of flags found
+    flag_keys: frozenset[str]  # the key of every flag found
+
+
+def detect_zone(gpkg, config: DetectorConfig) -> DetectorRun:
+    """Run the enabled detectors on one zone GeoPackage and return what they
+    found. Refuses a zone open in QGIS (``ZoneIsOpen``) or packaged before the
+    current flag contract (``ZoneSchemaOutdated``)."""
     gpkg = Path(gpkg)
     if is_open_elsewhere(gpkg):
         raise ZoneIsOpen(gpkg)
@@ -114,7 +123,10 @@ def detect_zone(gpkg, config: DetectorConfig) -> Counter:
         ]
         _merge_flags(gpkg, flags, proposals, names)
     _record_run(gpkg, config)
-    return Counter(t for flags in found for t in flags["type"])
+    return DetectorRun(
+        counts=Counter(t for flags in found for t in flags["type"]),
+        flag_keys=frozenset(k for flags in found for k in flags["flag_key"]),
+    )
 
 
 def _as_flag_rows(found: pd.DataFrame, crs) -> gpd.GeoDataFrame:
