@@ -6,6 +6,7 @@ inspects the ``flags`` and ``detector_runs`` layers.
 """
 
 import json
+import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -20,7 +21,7 @@ from typer.testing import CliRunner
 
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import TEST_ZONE, TRAIN_ZONE, VAL_ZONE
-from tests.sentinel2data.test_package_zones import run_package
+from tests.sentinel2data.test_build_zones import run_build, zone_dir
 
 DEFAULT_CONFIG = (
     Path(__file__).parents[2] / "src" / "sentinel2data" / "configs" / "detectors.yaml"
@@ -28,8 +29,8 @@ DEFAULT_CONFIG = (
 ALL_ZONES = (TRAIN_ZONE, VAL_ZONE, TEST_ZONE)
 
 
-def gpkg(zones, zone=TRAIN_ZONE):
-    return zones / zone / f"{zone}.gpkg"
+def gpkg(zones, zone=TRAIN_ZONE, annotator=None):
+    return zone_dir(zones, zone, annotator) / f"{zone}.gpkg"
 
 
 def base_config():
@@ -168,8 +169,8 @@ def test_a_road_only_in_tiles_that_are_not_kept_gets_no_flag(
     assert flags_near(long_stub_flags, road).empty
 
 
-def read_runs(zones, zone=TRAIN_ZONE):
-    return pyogrio.read_dataframe(gpkg(zones, zone), layer="detector_runs")
+def read_runs(zones, zone=TRAIN_ZONE, annotator=None):
+    return pyogrio.read_dataframe(gpkg(zones, zone, annotator), layer="detector_runs")
 
 
 def test_each_run_is_recorded_with_the_config_it_used(zones, tmp_path):
@@ -379,7 +380,7 @@ def test_a_zone_with_only_detector_output_repackages_without_overwrite(
     zones, shared_synthetic_zone, baseline
 ):
     run_detect(zones, "--zone", TRAIN_ZONE)
-    run_package(shared_synthetic_zone, baseline, zones, "--zone", TRAIN_ZONE)
+    run_build(shared_synthetic_zone, baseline, zones, "--zone", TRAIN_ZONE)
     assert len(read_flags(zones)) == 0
 
 
@@ -389,7 +390,7 @@ def test_a_zone_packaged_before_the_flag_key_existed_is_refused(zones):
 
     result = run_detect(zones, expect_ok=False)
     assert result.exit_code == 1
-    assert TRAIN_ZONE in result.output and "package-zones" in result.output
+    assert TRAIN_ZONE in result.output and "build-zones" in result.output
     assert len(read_runs(zones)) == 0
     assert len(read_runs(zones, VAL_ZONE)) == 1
 
@@ -401,3 +402,38 @@ def test_a_long_dead_end_road_stored_as_several_rows_is_not_a_stub(
     run_detect(zones)
     for road in shared_synthetic_zone.cases["split_dead_end"].geometries:
         assert flags_near(read_flags(zones), road).empty
+
+
+SHARED_COPIES = [f"{code}/Shared/{TEST_ZONE}" for code in "ABC"]
+
+
+def zone_lines(result) -> list[str]:
+    return sorted(line.split(":")[0] for line in result.output.splitlines() if not line.startswith("All zones"))
+
+
+def test_detect_finds_every_copy_of_a_shared_zone_by_its_path(tree):
+    result = run_detect(tree)
+
+    assert zone_lines(result) == sorted([*SHARED_COPIES, f"B/Train/{TRAIN_ZONE}", f"C/Val/{VAL_ZONE}"])
+    for code in "ABC":
+        assert len(read_runs(tree, TEST_ZONE, code)) == 1
+
+
+def test_a_zone_name_selects_every_copy_and_a_path_selects_one(tree):
+    assert zone_lines(run_detect(tree, "--zone", TEST_ZONE)) == SHARED_COPIES
+    assert zone_lines(run_detect(tree, "--zone", f"B/Shared/{TEST_ZONE}")) == [f"B/Shared/{TEST_ZONE}"]
+
+
+def test_detect_on_one_annotators_folder_keys_zones_under_it(tree):
+    result = run_detect(tree / "B")
+
+    assert zone_lines(result) == [f"Shared/{TEST_ZONE}", f"Train/{TRAIN_ZONE}"]
+    assert len(read_runs(tree, TEST_ZONE, "A")) == 0
+
+
+def test_detect_on_a_flat_folder_of_zones_still_works(packaged, tmp_path):
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    shutil.copytree(zone_dir(packaged), flat / TRAIN_ZONE)
+
+    assert zone_lines(run_detect(flat)) == [TRAIN_ZONE]

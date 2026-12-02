@@ -36,7 +36,7 @@ Every zone gets one owner, whose cleaned label is the one published. Within each
 - **Agreement is not built.** Story 58 needs the assembler first.
 - **The PeriUrban pick may lack reference imagery.** Aerial tiles over AlexanderBay are partly zero-padded near the border, so some roads there cannot be judged. This was measured on the high-res product on 2026-09-21, not on the QGIS basemap. The command does not check imagery coverage.
 - **Greedy, not optimal.** Longest first with a fewest-then-lightest rule is a heuristic. The spread on baseline v2 is 83 km, but nothing bounds it on other data.
-- **Copies are not created.** The command only lists who cleans what. Making each annotator's separate copy of a shared zone is a manual `package-zones` run into another folder, described in the cleaning spec.
+- **Copies are not created here.** The command only lists who cleans what, with names. The committed allocation file, `src/sentinel2data/configs/allocation.csv`, holds the agreed result with codes, and `build-zones` makes each annotator's copy from it. See [zone cleaning](zone-cleaning.md). Nothing checks that a new `assign-zones` run still agrees with the file.
 
 ## Code map
 

@@ -44,7 +44,7 @@ class ZoneSchemaOutdated(Exception):
         self.gpkg = Path(gpkg)
         super().__init__(
             f"{self.gpkg} has no detector_runs layer or an old flags schema. "
-            "Repackage it with `package-zones` first."
+            "Rebuild it with `build-zones` first."
         )
 
 
@@ -58,12 +58,19 @@ def check_schema(gpkg):
 
 
 def find_packaged_zones(zones_dir) -> dict:
-    """zone filename -> zone GeoPackage, for every zone folder under ``zones_dir``."""
-    return {
-        d.name: d / f"{d.name}.gpkg"
-        for d in sorted(Path(zones_dir).iterdir())
-        if (d / f"{d.name}.gpkg").is_file()
-    }
+    """zone key -> zone GeoPackage, for every zone folder at any depth under
+    ``zones_dir``. A zone folder ``<zone>/`` holds ``<zone>.gpkg``, and its key
+    is its path relative to ``zones_dir``, so the three copies of a shared zone
+    (``A/Shared/<zone>``, ``B/Shared/<zone>``, ...) never collide. A
+    ``zones_dir`` that is itself a zone folder is keyed by its name."""
+    root = Path(zones_dir)
+    found = {}
+    for gpkg in sorted(root.rglob("*.gpkg")):
+        if gpkg.stem != gpkg.parent.name:
+            continue  # the Overture layer, backups and temporary files
+        key = gpkg.parent.relative_to(root).as_posix()
+        found[root.name if key == "." else key] = gpkg
+    return found
 
 
 def load_zone(gpkg) -> Zone:

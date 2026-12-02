@@ -1,6 +1,8 @@
 """Zone packager: one zone -> the folder an annotator opens to clean it.
 
-``<output_dir>/<zone>/`` holds:
+``<output_dir>/<zone>/`` holds the files below. ``build-zones`` calls it once
+per copy, with ``output_dir`` the copy's ``<out>/<code>/<folder>`` (see
+``allocation``).
 
 * ``<zone>.gpkg``: the zone GeoPackage (raw labels, labels, tiles, flags,
   detector runs, the allowed label reasons and the package version).
@@ -67,7 +69,8 @@ class ZoneHasCleaningWork(Exception):
         self.gpkg, self.work = Path(gpkg), list(work)
         super().__init__(
             f"{self.gpkg} already holds cleaning work ({'; '.join(self.work)}). "
-            "Re-run with --overwrite to repackage it (the old file is kept as a .bak)."
+            "Use `migrate-zones` to rebuild it and carry the work over, or re-run with "
+            "--overwrite to rebuild it without the work (the old file is kept as a .bak)."
         )
 
 

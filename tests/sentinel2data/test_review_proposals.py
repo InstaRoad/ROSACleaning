@@ -16,7 +16,7 @@ from tests.sentinel2data.test_detect_gap import (
     stored_roads,
 )
 from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
-from tests.sentinel2data.test_package_zones import run_package
+from tests.sentinel2data.test_build_zones import run_build
 from tests.sentinel2data.test_review import assert_same_rows, read
 
 
@@ -167,7 +167,7 @@ def test_a_zone_with_an_accepted_proposal_is_not_repackaged_without_overwrite(
     item, row = gap_proposal(zone, shared_synthetic_zone)
     review.decide_flag(zone, item.fid, "real", annotator="Thandi")
 
-    result = run_package(
+    result = run_build(
         shared_synthetic_zone, baseline, zones, "--zone", TRAIN_ZONE, expect_ok=False
     )
 
