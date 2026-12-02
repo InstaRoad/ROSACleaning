@@ -58,8 +58,11 @@ def generate(
         typer.Option(help="Exclude no road classes (ignores --exclude-road-class)"),
     ] = False,
 ):
-    """Generate the ROSA dataset from a pre-split imagery root"""
-    make_rosa_pipeline(
+    """Generate the ROSA dataset from a pre-split imagery root, then check it
+    against the dataset contract. Fails if the dataset breaks the contract."""
+    import rosa_contract
+
+    metadata_path = make_rosa_pipeline(
         imagery_dir=imagery_dir,
         output_dir=output_dir,
         roads_parquet_path=roads,
@@ -67,6 +70,12 @@ def generate(
         patch_size=patch_size,
         excluded_road_classes=() if keep_all_road_classes else tuple(exclude_road_class),
     ).run()
+    if metadata_path is None:
+        return
+    report = rosa_contract.validate(metadata_path.parent)
+    typer.echo(str(report))
+    if not report.ok:
+        raise typer.Exit(1)
 
 
 @app.command()

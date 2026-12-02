@@ -22,12 +22,12 @@ zone imagery (60 COGs, pre-split) --------------+                 |             
 2. **Zone imagery.** Each zone is one 10 m image in UTM with 20 bands, already sorted into `train/`, `val/` and `test/` folders. Where these images were made is not recorded, see KEL-28.
 3. **Tiling.** `generate` burns the roads into a mask, cuts a fixed 512 px grid, keeps tiles with roads and no missing pixels, and writes five artifacts per tile plus the metadata and split CSVs. The first run, frozen, is the baseline. See [dataset tiling](dataset-tiling.md). `norm-stats`, `summary` and `change-report` describe the result, see [dataset stats](dataset-stats.md).
 4. **Cleaning.** `package-zones` turns the baseline into one zone package per zone for annotators to correct in QGIS against aerial imagery. `detect` adds flags, and the review queue and QGIS plugin step annotators through them. Merging cleaned zones back into a road layer and running `generate` again is planned, not built. See [zone cleaning](zone-cleaning.md).
-5. **Hand-over.** A consumer reads the tiles, the metadata table and the split CSVs. The constants they rely on, such as the band order, tile size and `BORDER_EPS`, live in the `rosa_contract` package.
+5. **Hand-over.** A consumer reads the tiles, the metadata table and the split CSVs, as the [dataset contract](../contract/spec.md) defines them. `generate` writes a manifest and runs the contract validator before it finishes. The constants, the validator and a tile reader live in the `rosa_contract` package.
 
 ## Details that matter
 
 - **Bands are named.** `generate` writes each band's name into the tile, in the order `rosa_contract.BANDS` gives: 18 source bands, then 3 enhanced RGB bands.
-- **The contract package installs on its own.** `rosa_contract` is a uv workspace member under `packages/rosa-contract/` with no dependencies yet, so a consumer can install it without the cleaning pipeline.
+- **The contract package installs on its own.** `rosa_contract` is a uv workspace member under `packages/rosa-contract/` that depends only on numpy, pandas, pyarrow and rasterio, so a consumer can install it without the cleaning pipeline. It ships the golden fixture for consumers' tests.
 - **Raw labels until cleaning lands.** Every dataset built today holds the uncleaned CDNGI overlay.
 
 ## Why it's like this
@@ -39,11 +39,11 @@ zone imagery (60 COGs, pre-split) --------------+                 |             
 
 ## Weak spots and ideas
 
-- **The contract is not enforced yet.** `rosa_contract` holds the constants only. Datasets carry no manifest, and nothing validates a dataset before it leaves the repo. KEL-71 adds both.
+- **The adjacency graph is still a pickle.** Other languages struggle to read it, and only the restricted unpickler makes it safe to load. Moving it to parquet is contract 2.0.0, see KEL-75.
 - **`roads` has no tests.** The rest of `sentinel2data` runs against a synthetic-zone test harness.
 
 ## Code map
 
 - `src/sentinel2data/`: the dataset builder and the cleaning tools. `cli.py` has the `roads`, `generate`, `norm-stats`, `summary`, `change-report`, `package-zones`, `detect`, `assign-zones` and review commands. `generator/` tiles, `cleaning/` packages, detects and reviews, `supplementary/` holds roads and stats.
-- `packages/rosa-contract/`: the `rosa_contract` package, the constants every ROSA dataset promises.
+- `packages/rosa-contract/`: the `rosa_contract` package: the constants every ROSA dataset promises, the manifest, the validator, the tile reader and the golden fixture.
 - `docs/adr/`, `docs/guides/`, `GLOSSARY.md`: decisions, the usage guides and the shared vocabulary.

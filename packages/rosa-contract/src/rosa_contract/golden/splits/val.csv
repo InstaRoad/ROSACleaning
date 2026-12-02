@@ -1,0 +1,2 @@
+image_id,zone_name,split_set,image_path,mask_path,mask_graph_path,mask_adj_graph_path,mask_keypoint_path,road_density,biome,urbanisation_classification
+2,SyntheticVal,val,val/imagery/SyntheticVal_Fynbos_-33p95_25p65_Urban_r0_c0.tif,val/masks_raster/SyntheticVal_Fynbos_-33p95_25p65_Urban_r0_c0.tif,val/masks_graph/SyntheticVal_Fynbos_-33p95_25p65_Urban_r0_c0.parquet,val/mask_adj_graphs/SyntheticVal_Fynbos_-33p95_25p65_Urban_r0_c0.pkl,val/mask_keypoints/SyntheticVal_Fynbos_-33p95_25p65_Urban_r0_c0.tif,0.02001953125,Fynbos,Urban
