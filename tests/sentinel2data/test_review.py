@@ -132,17 +132,24 @@ def test_real_on_a_stub_flag_deletes_its_label_row(zone, zones, shared_synthetic
     assert_same_rows(after[untouched], before[untouched])
 
 
-def add_missing_overture_road_flag(zone, area, raw_ids):
-    """Append a pending ``missing_overture_road`` flag over ``area`` naming
-    ``raw_ids``, the way the second-source detector writes one. Returns its
-    fid."""
+# Area flag types whose ``real`` deletes the named rows lying inside the area,
+# with the detector that places each.
+AREA_DELETING = {
+    "missing_overture_road": "overture",
+    "invalid_car_overture_road": "invalid_car_overture_road",
+}
+
+
+def add_area_flag(zone, area, raw_ids, flag_type="missing_overture_road"):
+    """Append a pending ``missing_overture_road`` flag, or another type of
+    ``AREA_DELETING``, over ``area`` naming ``raw_ids``, the way its detector
+    writes one. Returns its fid."""
+    detector = AREA_DELETING[flag_type]
     flag = {name: None for name in FLAG_FIELDS}
     flag |= {
-        "flag_key": (
-            f"overture:missing_overture_road:{','.join(map(str, raw_ids))}@test"
-        ),
-        "type": "missing_overture_road",
-        "detector": "overture",
+        "flag_key": (f"{detector}:{flag_type}:{','.join(map(str, raw_ids))}@test"),
+        "type": flag_type,
+        "detector": detector,
         "source": "overture",
         "raw_ids": ",".join(map(str, sorted(raw_ids))),
         "decision": "pending",
@@ -211,12 +218,13 @@ def missing_road_area(*lines):
     return shapely.box(*shapely.union_all(lines).buffer(15.0).bounds)
 
 
-def test_real_on_a_missing_overture_road_flag_deletes_the_rows_it_names(
-    zone, zones, shared_synthetic_zone
+@pytest.mark.parametrize("flag_type", AREA_DELETING)
+def test_real_on_an_area_flag_deletes_the_rows_it_names_with_its_type_as_reason(
+    zone, zones, shared_synthetic_zone, flag_type
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
     area = missing_road_area(long, last)
-    fid = add_missing_overture_road_flag(zone, area, [long_id, last_id])
+    fid = add_area_flag(zone, area, [long_id, last_id], flag_type)
 
     deleted = review.decide_flag(zone, fid, "real", annotator="Thandi")
 
@@ -225,17 +233,16 @@ def test_real_on_a_missing_overture_road_flag_deletes_the_rows_it_names(
     assert sorted(deleted) == sorted(rows.index)
     assert (
         list(zip(rows["status"], rows["reason"], rows["annotator"]))
-        == [("deleted", "missing_overture_road", "Thandi")] * 2
+        == [("deleted", flag_type, "Thandi")] * 2
     )
 
 
-def test_real_on_a_missing_overture_road_flag_keeps_named_rows_that_run_outside_it(
-    zone, zones, shared_synthetic_zone
+@pytest.mark.parametrize("flag_type", AREA_DELETING)
+def test_real_on_an_area_flag_keeps_named_rows_that_run_outside_it(
+    zone, zones, shared_synthetic_zone, flag_type
 ):
     (_, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    fid = add_missing_overture_road_flag(
-        zone, last.buffer(15.0).envelope, [long_id, last_id]
-    )
+    fid = add_area_flag(zone, last.buffer(15.0).envelope, [long_id, last_id], flag_type)
 
     review.decide_flag(zone, fid, "real", annotator="Thandi")
 
@@ -243,12 +250,13 @@ def test_real_on_a_missing_overture_road_flag_keeps_named_rows_that_run_outside_
     assert (status[last_id], status[long_id]) == ("deleted", "kept")
 
 
-def test_real_on_a_missing_overture_road_flag_with_no_named_row_inside_it_is_refused(
-    zone, zones, shared_synthetic_zone
+@pytest.mark.parametrize("flag_type", AREA_DELETING)
+def test_real_on_an_area_flag_with_no_named_row_inside_it_is_refused(
+    zone, zones, shared_synthetic_zone, flag_type
 ):
     (long, long_id), _ = split_dead_end(zones, shared_synthetic_zone)
     middle = shapely.line_interpolate_point(long, 0.5, normalized=True)
-    fid = add_missing_overture_road_flag(zone, middle.buffer(50.0).envelope, [long_id])
+    fid = add_area_flag(zone, middle.buffer(50.0).envelope, [long_id], flag_type)
     before = read(zone, "labels")
 
     with pytest.raises(review.NothingToDelete, match="needs_qgis"):
@@ -268,7 +276,7 @@ def test_not_defect_and_needs_qgis_change_no_label(
     else:
         (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
         area = missing_road_area(long, last)
-        fid = add_missing_overture_road_flag(zone, area, [long_id, last_id])
+        fid = add_area_flag(zone, area, [long_id, last_id])
     before = read(zone, "labels")
 
     assert review.decide_flag(zone, fid, decision, annotator="Thandi") == ()
@@ -406,9 +414,7 @@ def test_reviewing_a_tile_again_without_a_note_keeps_its_note(zone):
 
 def test_real_leaves_a_row_already_deleted_as_it_is(zone, zones, shared_synthetic_zone):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    fid = add_missing_overture_road_flag(
-        zone, missing_road_area(long, last), [long_id, last_id]
-    )
+    fid = add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
     labels = read(zone, "labels")
     (last_fid,) = labels.index[labels["raw_id"] == last_id]
     # Deleted in QGIS, as a duplicate.
@@ -442,9 +448,7 @@ def test_changing_a_real_missing_overture_road_restores_its_rows_with_no_reason(
     zone, zones, shared_synthetic_zone
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    fid = add_missing_overture_road_flag(
-        zone, missing_road_area(long, last), [long_id, last_id]
-    )
+    fid = add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
     before = read(zone, "labels")
     review.decide_flag(zone, fid, "real", annotator="Thandi")
 
@@ -521,7 +525,7 @@ def test_a_filter_keeps_exactly_its_flags_in_the_default_order(
     zone, zones, shared_synthetic_zone, queue_filter, wanted
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    add_missing_overture_road_flag(zone, missing_road_area(long, last), [long_id, last_id])
+    add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
     flags = read(zone, "flags")
     expected = set(flags.index[wanted(flags)])
     assert expected and expected != set(flags.index)
@@ -689,10 +693,8 @@ def test_undo_keeps_a_row_another_real_flag_also_deletes(
     zone, zones, shared_synthetic_zone
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    first = add_missing_overture_road_flag(
-        zone, missing_road_area(long, last), [long_id, last_id]
-    )
-    second = add_missing_overture_road_flag(zone, last.buffer(15.0).envelope, [last_id])
+    first = add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
+    second = add_area_flag(zone, last.buffer(15.0).envelope, [last_id])
     review.decide_flag(zone, first, "real", annotator="Thandi")
     review.decide_flag(zone, second, "real", annotator="Thandi")
 
@@ -708,10 +710,14 @@ def test_progress_reports_every_copy_of_a_shared_zone_under_any_folder(tree):
     def zones_in(output):
         return sorted(line.split(":")[0] for line in output.splitlines())
 
-    result = CliRunner().invoke(app, ["progress", "--zones-dir", str(tree), "--zone", TEST_ZONE])
+    result = CliRunner().invoke(
+        app, ["progress", "--zones-dir", str(tree), "--zone", TEST_ZONE]
+    )
     assert result.exit_code == 0, result.output
     assert zones_in(result.output) == [f"{code}/Shared/{TEST_ZONE}" for code in "ABC"]
 
-    result = CliRunner().invoke(app, ["progress", "--zones-dir", str(tree / "C" / "Shared")])
+    result = CliRunner().invoke(
+        app, ["progress", "--zones-dir", str(tree / "C" / "Shared")]
+    )
     assert result.exit_code == 0, result.output
     assert zones_in(result.output) == [TEST_ZONE]

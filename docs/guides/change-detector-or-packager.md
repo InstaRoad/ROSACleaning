@@ -14,7 +14,7 @@ You need the full data, not only a zone package. The [Data Description](../guide
 - The pre-split imagery root that `generate` was run with. It holds `train/`, `val/` and `test/`, one zone COG per zone.
 - The baseline dataset directory that `generate` wrote. The packager reads its `tile_status/` tables and its `generation_report.yaml`.
 - The allocation, `src/sentinel2data/configs/allocation.csv` in the repo. It gives each zone's split, its owner (`A`, `B` or `C`) and whether it is shared.
-- The Overture roads parquet, for example `<data-dir>/overture_dense.parquet`. The packager needs it only with `--overture`. The `overture` detector always needs it unless you disable that detector.
+- The full Overture roads parquet, `<data-dir>/overture_full.parquet`. The packager needs it only with `--overture`. The `overture` and `invalid_car_overture_road` detectors need it unless you disable both. To build it from the raw Overture download, run `.venv/bin/python -m sentinel2data.cli roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet`.
 
 Use the same roads parquet and imagery root that `generate` used. The packager does not check this, and a different parquet gives raw labels that no longer match the tiles.
 
@@ -31,7 +31,7 @@ Run `build-zones` from `<repo>`:
   --dataset-dir <data-dir>/<baseline dataset> \
   --output-dir <data-dir>/<zones folder> \
   --allocation src/sentinel2data/configs/allocation.csv \
-  --overture <data-dir>/overture_dense.parquet \
+  --overture <data-dir>/overture_full.parquet \
   --zone <zone filename stem>
 ```
 
@@ -52,7 +52,7 @@ Each annotator gets the zones they own under their split, and their own copy of 
 
 - `--allocation` is required. The command checks it against the imagery before it writes anything. It stops if the file has other columns, an owner other than `A`, `B` or `C`, a `shared` value other than `true` or `false`, a zone listed twice, a zone left out, a zone with no imagery, or a split that differs from the imagery's `train/`, `val/` or `test/` folder. To change who cleans what, edit the CSV and the methodology doc together. Write codes only, never names, because the repo is public.
 - `--zone` takes a zone filename stem and builds every copy of that zone. Repeat it to build several zones. Leave it out to build every zone.
-- `--overture` adds a read-only Overture roads layer to each zone, written as `<zone>_overture.gpkg`. Give it the same file as `overture.path` in the detector config, so the layer shows the roads that `additional_overture_road` and `missing_overture_road` flags were measured against. Without `--overture`, the zone has no Overture layer, and the packager deletes an old `<zone>_overture.gpkg`.
+- `--overture` adds a read-only Overture roads layer to each zone, written as `<zone>_overture.gpkg`. Give it the same file as `overture.path` in the detector config, so the layer shows the roads that the second-source flags were measured against. Without `--overture`, the zone has no Overture layer, and the packager deletes an old `<zone>_overture.gpkg`.
 
 The command prints `Built <code>/<folder>/<zone> -> <path>` for each copy. Each zone folder holds `<zone>.gpkg`, `<zone>.qgs`, `<zone>_s2_rgbnir.tif` and, with `--overture`, `<zone>_overture.gpkg`. A `--zone` name with no zone COG stops the command before it builds anything.
 
@@ -92,10 +92,10 @@ It also refuses a zone of another package version. A zone packaged before 2026-1
 
 ## Tune a detector
 
-Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.yaml`. The file has one section per detector, `gap`, `stub`, `duplicate`, `crossing` and `overture`, plus two shared tolerances. Each section has `enabled` and `hidden`. `enabled` runs the detector. `hidden` still writes its flags, but leaves them out of the review queue.
+Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.yaml`. The file has one section per detector, `gap`, `stub`, `duplicate`, `crossing`, `overture` and `invalid_car_overture_road`, plus two shared tolerances. `invalid_car_overture_road` reads the Overture file, tolerance and sample spacing from the `overture` section. Each section has `enabled` and `hidden`. `enabled` runs the detector. `hidden` still writes its flags, but leaves them out of the review queue.
 
 1. Copy the default config, for example to `<data-dir>/detectors.yaml`.
-2. Set `overture.path` to your copy of the Overture parquet. `~` is expanded.
+2. Set `overture.path` to your copy of `overture_full.parquet`. `~` is expanded.
 3. Change the thresholds you want to tune.
 4. Close every zone you want to run on in QGIS.
 5. Run `detect`:
@@ -111,7 +111,7 @@ Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.y
 
 6. Read the counts. `detect` prints the flags found per type for each zone, labelled by its path under `--zones-dir`, then a line of totals, for example `All zones: crossing 1, duplicate 1, stub 1`.
 
-The config must hold exactly the expected keys with the expected types. A missing, unknown or mistyped key stops `detect` before it runs on any zone. A missing Overture file stops it too, unless `overture.enabled` is `false`.
+The config must hold exactly the expected keys with the expected types. A missing, unknown or mistyped key stops `detect` before it runs on any zone. A missing Overture file stops it too, unless `overture.enabled` and `invalid_car_overture_road.enabled` are both `false`.
 
 `detect` refuses a zone that QGIS has open, and a zone packaged before the current flag contract. It runs the other zones and exits with code 1. Rebuild an outdated zone first.
 
@@ -145,7 +145,7 @@ A detector is a function that reads one zone and the config and returns its flag
 
 5. **Register it** in `DETECTORS` at the end of `detectors.py`. The registry key must match the `DetectorConfig` field. The same name is the detector's config section and the `detector` field of its flags.
 
-6. **Add a new flag type, if it has one.** Add the type to `FLAG_TYPES` in `contract.py`. Add its style to `FLAG_TYPE_STYLES` in `qgis_project.py`, with `Point` or `Polygon` to pick the flag layer. The module fails to import if a type has no style. If `real` on the flag should delete roads, add the type to `DELETING_FLAG_TYPES` in `review.py`.
+6. **Add a new flag type, if it has one.** Add the type to `FLAG_TYPES` in `contract.py`. Add its style to `FLAG_TYPE_STYLES` in `qgis_project.py`, with `Point` or `Polygon` to pick the flag layer. The module fails to import if a type has no style. If `real` on the flag should delete roads, add the type to `DELETING_FLAG_TYPES` in `review.py`, and to `LABEL_REASONS["deleted"]` in `contract.py` if it is not there yet. If it is an area that should delete only the rows inside it, add it to `AREA_DELETING_FLAG_TYPES` too.
 
 7. **Write the tests.** Test the detector end to end on the built synthetic zone, as `tests/sentinel2data/test_geometry_detectors.py` does. Check that two runs with the same config leave the flags unchanged.
 

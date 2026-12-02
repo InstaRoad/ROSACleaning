@@ -59,6 +59,7 @@ FLAG_TYPES = (
     "crossing",
     "additional_overture_road",
     "missing_overture_road",
+    "invalid_car_overture_road",
 )
 # Where a flag's evidence comes from: the labels alone, or the second source.
 FLAG_SOURCES = ("labels", "overture")

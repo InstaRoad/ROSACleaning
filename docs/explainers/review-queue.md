@@ -22,12 +22,12 @@ The review queue is every proposal in the zone, then every other flag, then ever
 
 ## Which rows `real` deletes
 
-`DELETING_FLAG_TYPES` holds `stub` and `missing_overture_road`. Each is also a deleted reason in the contract, and the deleted rows take the flag type as their reason. Only road rows count, meaning rows with status `kept`, `modified` or `added`, and only rows whose `raw_id` is in the flag's `raw_ids`.
+`DELETING_FLAG_TYPES` holds `stub`, `missing_overture_road` and `invalid_car_overture_road`. Each is also a deleted reason in the contract, and the deleted rows take the flag type as their reason. Only road rows count, meaning rows with status `kept`, `modified` or `added`, and only rows whose `raw_id` is in the flag's `raw_ids`.
 
 - **`stub` deletes every named row.** A stub flag names the rows of one short branch, so all of it goes.
-- **`missing_overture_road` deletes only the named rows that lie wholly inside the flag area.** The second-source detector names every row that holds an unmatched stretch. A long road whose unmatched stretch is a short part of it is named too, and deleting it whole would delete road that Overture does match. So a row that runs outside the area stays `kept`.
+- **`missing_overture_road` and `invalid_car_overture_road` delete only the named rows that lie wholly inside the flag area.** `AREA_DELETING_FLAG_TYPES` lists them. The second-source detector names every row that holds an unmatched stretch. A long road whose unmatched stretch is a short part of it is named too, and deleting it whole would delete road that Overture does match. So a row that runs outside the area stays `kept`.
 - **`real` on `additional_overture_road` needs a drawn road.** The core never adds a road, because the second source's geometry must not be copied. So `decide_flag` refuses `real` on an `additional_overture_road` flag with `NoRoadDrawn` unless an `added` or `modified` label row meets the flag's area. Without the check, `R` closed the flag with nothing fixed. A reshaped existing road counts, so a `modified` row that only grazes the area passes too.
-- **Nothing deletable is refused.** If a `missing_overture_road` flag names road rows but none lies inside its area, `decide_flag` writes nothing and raises `NothingToDelete`, whose message says to mark it `needs_qgis`. The annotator then splits the road in QGIS.
+- **Nothing deletable is refused.** If a `missing_overture_road` or `invalid_car_overture_road` flag names road rows but none lies inside its area, `decide_flag` writes nothing and raises `NothingToDelete`, whose message says to mark it `needs_qgis`. The annotator then splits the road in QGIS.
 - **Rows already deleted are skipped.** A named row that is no longer a road keeps its own `reason` and `annotator`. If every named row is already deleted, `real` records the decision and deletes nothing.
 
 ## Accepting and rejecting proposals
@@ -95,7 +95,7 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 - **Accept and reject in one key, and `labels` holds only decisions.** KEL-11 user stories 20 and 21, and KEL-56.
 - **Accept adds the vertex to the other road.** KEL-11 user story 2 asks that accepting a connector reconnect the graph. KEL-53 found that 2,113 of 2,734 connectors on the 60 zones end mid-segment, where the vertex-only road graph would not join them, and [detectors.md](detectors.md) records that the accept has to add the vertex.
 - **The road it joins stays `kept`.** Before KEL-93 the road became `modified` with defect `gap`. The methodology's reason table allows no `gap` for `modified`, and the line has not moved, so on KEL-93 the maintainer chose to leave the road `kept`.
-- **The deletion reason is the flag type.** The methodology names the deleted reasons after the evidence. The flag types took the same names in KEL-91, so `stub` deletes for `stub` and `missing_overture_road` for `missing_overture_road`.
+- **The deletion reason is the flag type.** The methodology names the deleted reasons after the evidence. The flag types took the same names in KEL-91, so `stub` deletes for `stub`, `missing_overture_road` for `missing_overture_road`, and `invalid_car_overture_road` for `invalid_car_overture_road`.
 - **One key per decision, and `real` applies the deletion.** KEL-11 user stories 22 and 23.
 - **No separate app state.** KEL-11 user story 31: a crash must lose nothing. That is why every call reopens the file and nothing is cached between calls.
 - **The annotator on every write.** KEL-11 user story 30, for the agreement study.

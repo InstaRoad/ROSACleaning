@@ -716,13 +716,14 @@ def test_flags_load_as_point_and_area_views_with_a_decision_list(qgis_report):
             "crossing",
             "additional_overture_road",
             "missing_overture_road",
+            "invalid_car_overture_road",
         ]
         assert not any(fields[f]["editable"] for f in ("flag_key", "type", "detector", "raw_ids", "proposal_fid"))
 
 
 FLAG_LAYER_TYPES = {
     "Flags (points)": ["gap", "stub", "duplicate", "crossing"],
-    "Flags (areas)": ["additional_overture_road", "missing_overture_road"],
+    "Flags (areas)": ["additional_overture_road", "missing_overture_road", "invalid_car_overture_road"],
 }
 
 

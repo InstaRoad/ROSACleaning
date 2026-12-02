@@ -20,6 +20,8 @@ class RoadSource(ABC):
 
     data_source: str
     gpkg_layer_name: str
+    # Columns the source writes after ``ROAD_VECTOR_COLUMNS``' attributes.
+    extra_columns: tuple[str, ...] = ()
 
     @abstractmethod
     def load(self) -> "gpd.GeoDataFrame | None":
@@ -100,11 +102,26 @@ class OvertureSource(RoadSource):
     data_source = "overture"
     gpkg_layer_name = "OVERTURE_roads"
 
-    def __init__(self, path):
+    def __init__(self, path, all_classes=False):
+        """
+        Args:
+            path: The raw Overture segments GeoParquet.
+            all_classes: Keep every configured road class, ``ignored`` included
+                (``service``, ``unknown``, ``footway``, ...), with Overture's own
+                ``class`` and ``subclass`` columns. Detectors use them to tell
+                car roads from tracks and paths.
+        """
         self.path = Path(path)
+        self.all_classes = all_classes
+        self.extra_columns = ("class", "subclass") if all_classes else ()
+        kept = () if all_classes else ("ignored",)
 
-        self.road_class_filter = flatten_classification(OVERTURE_ROAD_CLASSIFICATION, exclude_class=["ignored", "links"])[2]
-        self.scale_map, self.buffer_map, self.road_class = flatten_classification(OVERTURE_ROAD_CLASSIFICATION)
+        self.road_class_filter = flatten_classification(
+            OVERTURE_ROAD_CLASSIFICATION, exclude_class=(*kept, "links")
+        )[2]
+        self.scale_map, self.buffer_map, self.road_class = flatten_classification(
+            OVERTURE_ROAD_CLASSIFICATION, exclude_class=kept
+        )
 
     def load(self):
         print(f"Reading Overture {self.path.name}")
@@ -130,8 +147,12 @@ class OvertureSource(RoadSource):
         is_link = (
             (gdf["subclass"].fillna("") == "link")
         ).to_numpy()
-        unknown_links = link_key[is_link & ~link_key.isin(self.road_class)]
-        if not unknown_links.empty:
+        unknown_link = is_link & ~link_key.isin(self.road_class)
+        unknown_links = link_key[unknown_link]
+        if self.all_classes:
+            # A link of a class with no link class configured keeps its class.
+            is_link = is_link & ~unknown_link
+        elif not unknown_links.empty:
             raise ValueError(
                 f"Unknown link roads found in Overture file {self.path}: {unknown_links.unique()}." + 
                 "\n Maybe check links in Overture Config?"
@@ -145,14 +166,17 @@ class OvertureSource(RoadSource):
                 "road_class": road_class.to_numpy(),
                 "scale_class": road_class.map(self.scale_map.get).to_numpy(),
                 "buffer": road_class.map(self.buffer_map.get).to_numpy(),
+                **{c: gdf[c].to_numpy() for c in self.extra_columns},
                 "geometry": gdf.geometry.to_numpy(),
             },
             crs=WGS84,
         )
         print(f"Overture: {len(out)} road segments ({int(is_link.sum())} links).")
 
-        if out.isna().any().any():
-            na_cols = out.columns[out.isna().any()].tolist()
+        # Most segments have no subclass.
+        required = out.drop(columns=["subclass"], errors="ignore")
+        if required.isna().any().any():
+            na_cols = required.columns[required.isna().any()].tolist()
             raise ValueError(f"NA values found in Overture output columns: {na_cols} for file {self.path}.")
         
         return out
@@ -228,6 +252,7 @@ class RoadVectorExtractor:
         cdngi_path=None,
         overture_path=None,
         frst_path=None,
+        all_overture_classes=False,
     ):
         provided = [p for p in (cdngi_path, overture_path, frst_path) if p is not None]
         if len(provided) != 1:
@@ -235,7 +260,7 @@ class RoadVectorExtractor:
         if cdngi_path is not None:
             source = CdngiSource(cdngi_path)
         elif overture_path is not None:
-            source = OvertureSource(overture_path)
+            source = OvertureSource(overture_path, all_classes=all_overture_classes)
         elif frst_path is not None:
             source = FrstSource(frst_path)
         else:
@@ -254,11 +279,12 @@ class RoadVectorExtractor:
         else:
             roads["surface"] = roads["surface"].fillna(UNKNOWN_SURFACE)
 
-        if roads.columns.difference(self.ROAD_VECTOR_COLUMNS).any():
+        columns = [*self.ROAD_VECTOR_COLUMNS[:-1], *self.source.extra_columns, "geometry"]
+        if roads.columns.difference(columns).any():
             raise ValueError(
-                f"Unexpected columns in extracted roads: {roads.columns.difference(self.ROAD_VECTOR_COLUMNS).tolist()}"
+                f"Unexpected columns in extracted roads: {roads.columns.difference(columns).tolist()}"
             )
-        roads = roads[list(self.ROAD_VECTOR_COLUMNS)]
+        roads = roads[columns]
 
         by_scale = roads.groupby("scale_class").size().to_dict()
         print(f"Extracted {len(roads)} segments by scale: {by_scale}")

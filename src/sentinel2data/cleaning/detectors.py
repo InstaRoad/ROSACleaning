@@ -63,6 +63,18 @@ class OvertureConfig:
 
 
 @dataclass(frozen=True)
+class InvalidCarConfig:
+    enabled: bool
+    hidden: bool
+    min_length_m: float
+    # CDNGI road_class -> whether its labels are checked.
+    label_classes: dict[str, bool]
+    # Overture road_class -> whether it is a road no car drives on. Every
+    # other class counts as a car road.
+    non_car_classes: dict[str, bool]
+
+
+@dataclass(frozen=True)
 class DuplicateConfig:
     enabled: bool
     hidden: bool
@@ -88,12 +100,15 @@ class DetectorConfig:
     duplicate: DuplicateConfig
     crossing: CrossingConfig
     overture: OvertureConfig
+    # Reads the Overture layer, tolerance and spacing of ``overture``.
+    invalid_car_overture_road: InvalidCarConfig
 
     @classmethod
     def load(cls, path) -> "DetectorConfig":
         config = _parse(cls, yaml.safe_load(Path(path).read_text()), str(path))
         overture = config.overture
-        if overture.enabled and not overture.roads_path.is_file():
+        reads_overture = overture.enabled or config.invalid_car_overture_road.enabled
+        if reads_overture and not overture.roads_path.is_file():
             raise ValueError(f"{path}: overture.path: no file at {overture.roads_path}")
         return config
 
@@ -471,9 +486,8 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     overture = _read_overture(settings.roads_path, zone, tolerance)
     labels = zone.roads.geometry.to_numpy()
     overture_lines = overture.geometry.to_numpy()
-    switched_on = [c for c, on in settings.missing_classes.items() if on]
     missing_lines = overture_lines[
-        np.isin(np.asarray(overture["road_class"]), switched_on)
+        np.isin(np.asarray(overture["road_class"]), _on(settings.missing_classes))
     ]
     # Per line, the raw_id a flag on it names. Overture lines name none.
     label_raw_ids = zone.roads["raw_id"].to_numpy()
@@ -496,22 +510,79 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             settings.phantom_min_length_m,
         ),
     ):
-        stretches = list(
-            _unmatched_stretches(
-                zone, lines, others, settings.sample_spacing_m, tolerance, min_length
-            )
+        stretches = _stretches(
+            zone,
+            lines,
+            settings.sample_spacing_m,
+            min_length,
+            lambda points, others=others: ~_near(points, others, tolerance),
         )
         found.append(
-            _flag_rows(
+            _overture_area_flags(
                 "overture",
                 flag_type,
-                "overture",
-                [_flag_area(samples, tolerance) for samples, _ in stretches],
-                [line_raw_ids[rows] for _, rows in stretches],
+                stretches,
+                line_raw_ids,
+                tolerance,
                 zone.roads.crs,
             )
         )
     return gpd.GeoDataFrame(pd.concat(found, ignore_index=True), crs=zone.roads.crs)
+
+
+def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
+    """An ``invalid_car_overture_road`` flag on each stretch of label where
+    every Overture road nearby is one no car drives on.
+
+    Only labels of a class switched on in ``label_classes`` are checked. A
+    sample of such a label is flagged when an Overture road of a class switched
+    on in ``non_car_classes`` lies within ``overture.match_tolerance_m`` and no
+    road of any other class does. Sampling, stretches and flag areas follow
+    ``overture_flags``, with the Overture layer, tolerance and spacing of the
+    ``overture`` section, and ``min_length_m`` as the stretch minimum. A label
+    with no Overture road nearby at all is ``overture_flags``' case.
+    """
+    cfg, settings = config.invalid_car_overture_road, config.overture
+    tolerance = settings.match_tolerance_m
+    overture = _read_overture(settings.roads_path, zone, tolerance)
+    lines = overture.geometry.to_numpy()
+    non_car = np.isin(np.asarray(overture["road_class"]), _on(cfg.non_car_classes))
+    checked = np.isin(np.asarray(zone.roads["road_class"]), _on(cfg.label_classes))
+    stretches = _stretches(
+        zone,
+        zone.roads.geometry.to_numpy()[checked],
+        settings.sample_spacing_m,
+        cfg.min_length_m,
+        lambda points: (
+            _near(points, lines[non_car], tolerance)
+            & ~_near(points, lines[~non_car], tolerance)
+        ),
+    )
+    return _overture_area_flags(
+        "invalid_car_overture_road",
+        "invalid_car_overture_road",
+        stretches,
+        zone.roads["raw_id"].to_numpy()[checked],
+        tolerance,
+        zone.roads.crs,
+    )
+
+
+def _on(toggles: dict[str, bool]) -> list[str]:
+    """The classes switched on in ``toggles``."""
+    return [name for name, on in toggles.items() if on]
+
+
+def _overture_area_flags(detector, flag_type, stretches, line_raw_ids, margin, crs):
+    """One area flag per stretch, naming the raw_ids of the lines it lies on."""
+    return _flag_rows(
+        detector,
+        flag_type,
+        "overture",
+        [_flag_area(samples, margin) for samples, _ in stretches],
+        [line_raw_ids[rows] for _, rows in stretches],
+        crs,
+    )
 
 
 def _read_overture(path, zone: Zone, margin):
@@ -529,22 +600,29 @@ def _read_overture(path, zone: Zone, margin):
     return roads.set_geometry(lines, crs=crs)[~shapely.is_empty(lines)]
 
 
-def _unmatched_stretches(zone, lines, others, spacing, tolerance, min_length):
-    """Per stretch of ``lines`` with no line of ``others`` within the tolerance,
-    its sample points and the positions in ``lines`` they lie on.
-
-    A sample stands for the line around it, half the way to each neighbour, so
-    a stretch's length is its samples' share summed. Unmatched samples within
-    1.5 spacings of each other are one stretch, across line ends and junctions.
-    """
-    owner, points, share = _sample(lines, spacing)
-    near, _ = shapely.STRtree(others).query(
+def _near(points, lines, tolerance) -> np.ndarray:
+    """Per point, whether a line of ``lines`` lies within ``tolerance``."""
+    near, _ = shapely.STRtree(lines).query(
         points, predicate="dwithin", distance=tolerance
     )
-    unmatched = np.ones(len(points), dtype=bool)
-    unmatched[near] = False
-    unmatched &= zone.in_kept_tiles(points)
-    points, owner, share = points[unmatched], owner[unmatched], share[unmatched]
+    found = np.zeros(len(points), dtype=bool)
+    found[near] = True
+    return found
+
+
+def _stretches(zone, lines, spacing, min_length, picks) -> list:
+    """Per stretch of ``lines`` at least ``min_length`` long whose samples
+    ``picks`` selects, its sample points and the positions in ``lines`` they
+    lie on. ``picks`` maps sample points to a mask.
+
+    Only samples inside the kept tiles count. A sample stands for the line
+    around it, half the way to each neighbour, so a stretch's length is its
+    samples' share summed. Picked samples within 1.5 spacings of each other
+    are one stretch, across line ends and junctions.
+    """
+    owner, points, share = _sample(lines, spacing)
+    picked = picks(points) & zone.in_kept_tiles(points)
+    points, owner, share = points[picked], owner[picked], share[picked]
 
     a, b = shapely.STRtree(points).query(
         points, predicate="dwithin", distance=1.5 * spacing
@@ -553,9 +631,10 @@ def _unmatched_stretches(zone, lines, others, spacing, tolerance, min_length):
     graph = coo_array((np.ones(len(a)), (a, b)), shape=(n, n))
     _, stretch = connected_components(graph, directed=False)
     length = np.bincount(stretch, weights=share, minlength=n)
-    for s in np.flatnonzero(length >= min_length):
-        members = stretch == s
-        yield points[members], owner[members]
+    return [
+        (points[stretch == s], owner[stretch == s])
+        for s in np.flatnonzero(length >= min_length)
+    ]
 
 
 def _sample(lines, spacing):
@@ -598,4 +677,5 @@ DETECTORS: dict[str, Detector] = {
     "duplicate": duplicate_flags,
     "crossing": crossing_flags,
     "overture": overture_flags,
+    "invalid_car_overture_road": invalid_car_flags,
 }

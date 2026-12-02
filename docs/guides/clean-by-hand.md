@@ -15,7 +15,7 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 | Layer | What it is | How it is drawn |
 | --- | --- | --- |
 | **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid, its type, then its decision once it has one, for example `#12 stub · real`. The fid is the number the review panel names the flag by. |
-| **Flags (areas)** | Area flags from the second source: `additional_overture_road` and `missing_overture_road`. | `additional_overture_road` is a red box and `missing_overture_road` a purple box, each with a light fill. |
+| **Flags (areas)** | Area flags from the second source: `additional_overture_road`, `missing_overture_road` and `invalid_car_overture_road`. | `additional_overture_road` is a red box, `missing_overture_road` a purple box and `invalid_car_overture_road` a brown box, each with a light fill. |
 | **Labels** | The layer you edit. One row per road. | Coloured by `status`. `kept` is blue, `modified` orange and `added` green. `deleted` is a grey dashed line. `proposed` is a magenta dashed line. |
 | **Raw labels** | The frozen baseline. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
 | **Overture roads** | Roads from the second source, clipped to the zone. Read-only. Only present when the zone was packaged with Overture. | A line of white circles with a black outline. |
