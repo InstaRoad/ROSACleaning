@@ -2,12 +2,11 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 
 import geopandas as gpd
+from rosa_contract import S1_DESCENDING_BANDS, TILE_STATUSES
 
 from sentinel2data.generator.config import (
-    DROPPED_BANDS,
     EXCLUDED_ROAD_CLASSES,
     SPLIT_NAMES,
-    TILE_STATUSES,
     WGS84,
     DatasetPaths,
     TileSpec,
@@ -143,7 +142,7 @@ class RosaPipeline:
                 },
             },
             "imagery_changes": {
-                "dropped_bands": list(self.processor.dropped_bands),
+                "dropped_bands": list(S1_DESCENDING_BANDS),
                 "band_count": len(band_names),
                 "band_names": list(band_names),
             },
@@ -157,14 +156,13 @@ class RosaPipeline:
 
 
 def _make_processor(roads_parquet_path, tile_size, patch_size, enhance_cfg,
-                    excluded_road_classes, dropped_bands):
+                    excluded_road_classes):
     return ROSAProcessor(
         roads_parquet_path,
         tile_spec=TileSpec(tile_size=tile_size, patch_size=patch_size),
         mask_labeler=RasterMaskLabeler(),
         enhance_cfg=enhance_cfg,
         excluded_road_classes=excluded_road_classes,
-        dropped_bands=dropped_bands,
     )
 
 
@@ -176,14 +174,13 @@ def make_rosa_pipeline(
     patch_size=256,
     enhance_cfg=None,
     excluded_road_classes=EXCLUDED_ROAD_CLASSES,
-    dropped_bands=DROPPED_BANDS,
 ):
     """Build a dataset from a pre-split ``<imagery_dir>/{train,val,test}`` root."""
     return RosaPipeline(
         source=PreSplitImagerySource(imagery_dir),
         processor=_make_processor(
             roads_parquet_path, tile_size, patch_size, enhance_cfg,
-            excluded_road_classes, dropped_bands,
+            excluded_road_classes,
         ),
         paths=DatasetPaths(output_dir),
     )

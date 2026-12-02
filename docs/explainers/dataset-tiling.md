@@ -25,7 +25,7 @@ Each zone is one large image. Lay the road vectors directly on top of it and bur
 - **`all_touched=True` when rasterizing.** Any pixel the buffered polygon touches becomes a road pixel. Roads end up one or two pixels wider than their buffer suggests, most of all on diagonals.
 - **The grid starts at pixel 0, 0 and does not overlap.** A zone 5,300 px wide gives 10 full columns and a 180 px strip that is never used. Every position gets a row in the zone's `tile_status` table, the partial ones included, so the discarded area shows up in QGIS.
 - **The road check runs before the imagery is read.** Rejecting a road-free tile costs almost nothing.
-- **Bands.** The generator removes the S1 descending bands from every tile. It appends three enhanced RGB bands: each band is rescaled to 0 to 1, gamma-corrected with gamma 0.4, then put through CLAHE. The rescale uses each tile's own min and max.
+- **Bands.** The generator removes the S1 descending bands from every tile, leaving 18 source bands. It appends three enhanced RGB bands: each band is rescaled to 0 to 1, gamma-corrected with gamma 0.4, then put through CLAHE. The rescale uses each tile's own min and max. The 21 band names and their order are `BANDS` in `rosa_contract`.
 - **The five artifacts of a kept tile.** All are named `<zone_filename>_r<row>_c<col>`.
   - `imagery/*.tif` holds the bands as a COG with 256 px internal blocks.
   - `masks_raster/*.tif` holds the tile's slice of the zone mask.
@@ -61,5 +61,6 @@ Each zone is one large image. Lay the road vectors directly on top of it and bur
 - `generator/artifacts.py`, `native_adjacency` and `keypoint_mask_from_adjacency`: build the pixel graph and the keypoint mask.
 - `generator/helper.py`, `enhance_rgb`: make the enhanced RGB bands.
 - `generator/tagging.py`, `RoadDensityClassifier`: assign the density classes.
-- `generator/config.py`: buffers, excluded classes, dropped bands, tile size and the metadata schema.
+- `generator/config.py`: buffers, excluded classes and the metadata schema.
+- `packages/rosa-contract/src/rosa_contract/constants.py`: the band order, dropped bands, tile size, folder names, tile naming pattern, `BORDER_EPS`, `KEYPOINT_RADIUS` and tile statuses. The generator imports them from here.
 - `generator/naming.py`, `parse_zone_filename`: read zone metadata from the file name.

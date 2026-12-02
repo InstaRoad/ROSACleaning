@@ -9,24 +9,30 @@ annotators can be measured.
 Road length is the zone's road km inside kept tiles, summed from the baseline's
 per-tile road graphs, so the assignment follows from the frozen baseline alone.
 """
-import re
 from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
+from rosa_contract import TILE_STEM_RE
 
 from sentinel2data.generator.config import DatasetPaths
 
 STRATA = ("Urban", "PeriUrban", "Rural")
 SHARED_SPLIT = "test"
 COLUMNS = ["zone", "split", "urbanisation", "road_km", "annotator", "published", "shared"]
-TILE_SUFFIX = re.compile(r"_r\d+_c\d+$")  # generate names tiles <zone>_r<row>_c<col>
+
+
+def _tile_zone(stem: str) -> str:
+    match = TILE_STEM_RE.match(stem)
+    if match is None:
+        raise ValueError(f"tile {stem!r} does not match the ROSA tile naming pattern")
+    return match["zone"]
 
 
 def zone_table(dataset_dir: Path) -> pd.DataFrame:
     """One row per zone: ``zone``, ``split``, ``urbanisation``, ``road_km``."""
     meta = pd.read_parquet(DatasetPaths(dataset_dir).metadata_path)
-    meta["zone"] = meta["image_path"].map(lambda p: TILE_SUFFIX.sub("", Path(p).stem))
+    meta["zone"] = meta["image_path"].map(lambda p: _tile_zone(Path(p).stem))
     meta["road_km"] = [
         gpd.read_parquet(dataset_dir / p).length.sum() / 1000 for p in meta["mask_graph_path"]
     ]

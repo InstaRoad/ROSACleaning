@@ -22,7 +22,7 @@ from geosamroad.dataset.graph_dataset import (
     graph_collate_fn,
 )
 from geosamroad.dataset.helper import read_window
-from sentinel2data.generator.artifacts import BORDER_EPS
+from rosa_contract import BORDER_EPS
 
 
 class SamRoadDatasetConfig(RasterDatasetConfig):

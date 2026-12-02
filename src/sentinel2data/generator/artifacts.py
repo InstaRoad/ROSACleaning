@@ -1,9 +1,6 @@
 """Calculate pixel-coordinate adjacency dict and keypoint masks"""
 import numpy as np
-
-# Identify nodes within image edge buffer
-BORDER_EPS = 1.0
-KEYPOINT_RADIUS = 1
+from rosa_contract import BORDER_EPS, KEYPOINT_RADIUS
 
 
 def native_adjacency(roads, transform) -> dict:

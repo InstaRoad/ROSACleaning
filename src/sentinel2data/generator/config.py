@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from geosamroad.dataset.bands import S1_DESCENDING_BANDS
+from rosa_contract import TILE_SIZE, TILE_SUBDIRS
 
 ## GENERAL CONSTANTS ##
 
@@ -102,12 +102,6 @@ def flatten_classification(road_classification_config: dict, exclude_class: tupl
 CLASS_LABELS = ["Low", "Medium", "High"]
 EMPTY_LABEL = "Empty"
 
-# Source bands the generator drops from written tiles (by name). Once
-# dropped, their no-data exemption below no longer applies.
-DROPPED_BANDS = S1_DESCENDING_BANDS
-# Source bands allowed to hold NaN in a kept tile, only when they are written.
-NAN_EXEMPT_BANDS = S1_DESCENDING_BANDS
-
 ROSA_METADATA_COLUMNS = [
     # indexing
     "image_id",
@@ -131,7 +125,7 @@ ROSA_METADATA_COLUMNS = [
     "crs",
     "tile_bounding_geometry",   # for visualisation of dataset tiles
     "tile_size",                # tile edge in px. Constant (512px x 512px)
-    "band_count",               # kept source bands + 3 appended enhanced-RGB bands (21; legacy 23)
+    "band_count",               # kept source bands + 3 appended enhanced-RGB bands (21)
     "spatial_resolution",       # spatial resolution. Constant (10)
 ]
 
@@ -150,13 +144,13 @@ ROSA_SPLIT_CSV_COLUMNS = [
 ]
 
 # Tile-status table: one row per tile position of each zone, in the zone CRS.
-TILE_STATUSES = ("kept", "dropped_no_road", "dropped_nan", "untiled")
+# Statuses are rosa_contract.TILE_STATUSES.
 TILE_STATUS_COLUMNS = ["tile_id", "zone_filename", "zone_name", "split_set", "row", "col", "status"]
 
 ## Dataset Processing Configs ##
 @dataclass(frozen=True)
 class TileSpec:
-    tile_size: int = 512        # tiling grid size from large zone imagery
+    tile_size: int = TILE_SIZE  # tiling grid size from large zone imagery
     patch_size: int = 256       # internal COG patch size
 
 @dataclass(frozen=True)
@@ -184,15 +178,8 @@ ROSA_SCHEMA = CatalogueSchema(
 )
 
 
-# Splits and per-split output subdirectories
+# Splits. Each split folder holds the rosa_contract.TILE_SUBDIRS.
 SPLIT_NAMES = ("train", "val", "test")
-TILE_SUBDIRS = (
-    "imagery",
-    "masks_raster",
-    "masks_graph",
-    "mask_adj_graphs",
-    "mask_keypoints",
-)
 
 @dataclass(frozen=True)
 class DatasetPaths:

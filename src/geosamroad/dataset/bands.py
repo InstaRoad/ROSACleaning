@@ -1,25 +1,10 @@
 from collections import OrderedDict
 
-## Dataset Band information
-# Zone imagery as fetched from GEE (20 source bands, 1-based order).
-GEE_GLOBALURBANMAPPER_BANDS = (
-    "B4_R", "B3_G", "B2_B", "B8_NIR", "B5", "B6", "B7", "B8A", "B11", "B12",
-    "VV_ascending", "VH_ascending", "VV_descending", "VH_descending",
-    "elevation", "slope", "aspect",
-    "esa_urban_10m", "gisa_urban_10m", "wsf_urban_10m",
-)
-ENHANCED_RGB_BANDS = ("B4_R_enhanced", "B3_G_enhanced", "B2_B_enhanced")
+from rosa_contract import BANDS as ROSA_BANDS
+from rosa_contract import ENHANCED_RGB_BANDS, S1_DESCENDING_BANDS
+from rosa_contract import SOURCE_BANDS as GEE_GLOBALURBANMAPPER_BANDS
 
-# The generator drops these from the written tiles (band layout version 3).
-S1_DESCENDING_BANDS = ("VV_descending", "VH_descending")
-
-# Written ROSA tile layout (version 3): source bands minus S1 descending, then
-# the appended enhanced RGB. 21 bands.
 ROSA_SOURCE_BANDS = tuple(b for b in GEE_GLOBALURBANMAPPER_BANDS if b not in S1_DESCENDING_BANDS)
-ROSA_BANDS = ROSA_SOURCE_BANDS + ENHANCED_RGB_BANDS
-
-# Legacy written layout (version 2): all 20 source bands + enhanced RGB. 23 bands.
-ROSA_BANDS_V2 = GEE_GLOBALURBANMAPPER_BANDS + ENHANCED_RGB_BANDS
 
 
 def band_indices(names, layout=ROSA_BANDS) -> tuple:
@@ -41,15 +26,6 @@ S2_20M = band_indices(("B5", "B6", "B7", "B8A", "B11", "B12"))
 S2_SAR = band_indices(S1_ASCENDING_BANDS)     # VV/VH ascending (descending dropped)
 ENHANCED_RGB = band_indices(ENHANCED_RGB_BANDS)  # appended CLAHE+gamma enhanced RGB
 
-
-def written_band_names(*, version=3):
-    if version == 3:
-        return list(ROSA_BANDS)
-    elif version == 2:
-        return list(ROSA_BANDS_V2)
-    elif version == 1:
-        return list(GEE_GLOBALURBANMAPPER_BANDS)
-    raise ValueError(f"Unknown version {version}, expected 1, 2 or 3")
 
 ## Model band information
 

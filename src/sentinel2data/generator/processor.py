@@ -10,7 +10,7 @@ from rasterio.windows import Window
 from rasterio.windows import transform as window_transform
 from shapely.geometry import box
 
-from geosamroad.dataset.bands import ENHANCED_RGB_BANDS, GEE_GLOBALURBANMAPPER_BANDS
+from rosa_contract import ENHANCED_RGB_BANDS, S1_DESCENDING_BANDS, SOURCE_BANDS, tile_stem
 from sentinel2data.generator.artifacts import (
     keypoint_mask_from_adjacency,
     native_adjacency,
@@ -18,7 +18,6 @@ from sentinel2data.generator.artifacts import (
 from sentinel2data.generator.config import (
     EMPTY_LABEL,
     HARD_CODE_DATE_RANGE,
-    NAN_EXEMPT_BANDS,
     ROSA_SCHEMA,
     WGS84,
     TILE_STATUS_COLUMNS,
@@ -62,7 +61,7 @@ def zone_band_names(img) -> list:
     names are positional. Where the file does name a band, the S1 bands must
     agree, so a reordered source can't silently drop the wrong bands.
     """
-    names = list(GEE_GLOBALURBANMAPPER_BANDS)
+    names = list(SOURCE_BANDS)
     if img.count != len(names):
         raise ValueError(
             f"{img.name}: {img.count} bands, expected the {len(names)}-band GEE layout"
@@ -97,9 +96,8 @@ class ROSAProcessor:
     schema = ROSA_SCHEMA
 
     def __init__(self, roads_parquet_path, tile_spec=None, mask_labeler=None,
-                 enhance_cfg=None, excluded_road_classes=(), dropped_bands=()):
+                 enhance_cfg=None, excluded_road_classes=()):
         self.roads_parquet_path = Path(roads_parquet_path)
-        self.dropped_bands = tuple(dropped_bands)
         self.excluded_road_classes = tuple(excluded_road_classes)
         self.tile_spec = tile_spec or TileSpec()
         self.mask_labeler = mask_labeler or RasterMaskLabeler()
@@ -136,10 +134,9 @@ class ROSAProcessor:
 
         # Bands to read and write, by name
         src_names = zone_band_names(img)
-        kept = [n for n in src_names if n not in self.dropped_bands]
+        kept = [n for n in src_names if n not in S1_DESCENDING_BANDS]
         read_idx = [src_names.index(n) + 1 for n in kept]
         rgb_idx = [kept.index(src_names[b - 1]) for b in self.enhance_cfg.rgb_bands]
-        nan_exempt = [i for i, n in enumerate(kept) if n in NAN_EXEMPT_BANDS]
         band_names = kept + list(ENHANCED_RGB_BANDS)
         n_rows = img.height // ts  # full tiles only -> edge remainder untiled
         n_cols = img.width // ts
@@ -149,7 +146,7 @@ class ROSAProcessor:
         rows, statuses = [], []
         for r in range(n_row_positions):
             for c in range(n_col_positions):
-                stem = f"{zone_meta.zone_filename}_r{r}_c{c}"
+                stem = tile_stem(zone_meta.zone_filename, r, c)
                 win = Window(c * ts, r * ts, min(ts, img.width - c * ts), min(ts, img.height - r * ts))
                 status = {
                     "tile_id": stem, "zone_filename": zone_meta.zone_filename,
@@ -164,7 +161,6 @@ class ROSAProcessor:
                 mask_arr = full_mask[r * ts : (r + 1) * ts, c * ts : (c + 1) * ts]
                 keep, road_px, img_arr = self._tile_verdict(
                     mask_arr, lambda w=win: img.read(read_idx, window=w).astype("float32"),
-                    nan_exempt=nan_exempt,
                 )
                 if keep != True: # skip tile
                     status["status"] = "dropped_no_road" if road_px == 0 else "dropped_nan"
@@ -237,10 +233,8 @@ class ROSAProcessor:
         }
 
     
-    def _tile_verdict(self, mask_arr, read_window, nan_exempt=()):
+    def _tile_verdict(self, mask_arr, read_window):
         """Check tile drop criteria (no roads, na).
-
-        ``nan_exempt`` holds 0-based positions in the read array that may be NaN.
 
         Returns:
             - Drop / Not drop (bool)
@@ -252,11 +246,6 @@ class ROSAProcessor:
             return False, road_px, None # skip no roads
 
         img_arr = read_window()
-        checked = img_arr
-        if nan_exempt:
-            keep = np.ones(img_arr.shape[0], dtype=bool)
-            keep[list(nan_exempt)] = False
-            checked = img_arr[keep]
-        if np.isnan(checked).any():
+        if np.isnan(img_arr).any():
             return False, road_px, img_arr # skip na
         return True, road_px, img_arr

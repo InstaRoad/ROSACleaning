@@ -5,6 +5,7 @@ description = "Repository for GeoSAMRoad data and deployment code"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "rosa-contract",
     "numpy>=1.24.0",
     "pyyaml",
     "pandas>=2.0.0",
@@ -94,7 +95,11 @@ docs = [
 ]
 
 
+[tool.uv.workspace]
+members = ["packages/rosa-contract"]
+
 [tool.uv.sources]
+rosa-contract = { workspace = true }
 instageo = { git = "https://github.com/kelviy/InstaGeo-E2E-Geospatial-ML.git" }
 terratorch = { git = "https://github.com/terrastackai/terratorch.git", rev = "d622902f3e37329085397c7ed5b8c529ba9397c3" }
 segment-anything = { git = "https://github.com/facebookresearch/segment-anything.git" }

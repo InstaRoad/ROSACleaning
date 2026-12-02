@@ -16,9 +16,9 @@ import rasterio.windows
 from shapely.geometry import box
 from typer.testing import CliRunner
 
+import rosa_contract
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import (
-    BAND_COUNT,
     EMPTY_TILE,
     EXCLUDED_ONLY_TILE,
     TEST_ZONE,
@@ -28,7 +28,6 @@ from tests.sentinel2data.synthetic_zone import (
     SyntheticZone,
 )
 
-ENHANCED_RGB_BAND_COUNT = 3  # appended by the generator
 S1_DESCENDING = ("VV_descending", "VH_descending")
 
 # Written band order of the baseline: the source bands minus S1 descending,
@@ -58,8 +57,6 @@ EXPECTED_TILES = {
     "val": {f"{VAL_ZONE}_r0_c0"},
     "test": {f"{TEST_ZONE}_r0_c0"},
 }
-# Without road-class exclusion, the Track/Slipway-only tile is kept too.
-LEGACY_EXPECTED_TILES = {**EXPECTED_TILES, "train": EXPECTED_TILES["train"] | {f"{TRAIN_ZONE}_r1_c0"}}
 
 EXCLUDED_CLASSES = {"Track", "Slipway"}
 
@@ -68,15 +65,6 @@ EXCLUDED_CLASSES = {"Track", "Slipway"}
 def dataset(shared_synthetic_zone, tmp_path_factory):
     """Run ``generate`` once on the shared zone; returns the output dataset root."""
     return run_generate(shared_synthetic_zone, tmp_path_factory.mktemp("dataset"))
-
-
-@pytest.fixture(scope="module")
-def legacy_dataset(shared_synthetic_zone, tmp_path_factory):
-    """``generate`` with road-class exclusion and the band drop turned off."""
-    return run_generate(
-        shared_synthetic_zone, tmp_path_factory.mktemp("legacy"),
-        "--keep-all-road-classes", "--keep-s1-descending",
-    )
 
 
 def run_generate(zone: SyntheticZone, output_dir, *extra_args):
@@ -151,6 +139,14 @@ def test_tile_with_only_excluded_roads_is_dropped(dataset, shared_synthetic_zone
     assert shared_synthetic_zone.tile_stem(EXCLUDED_ONLY_TILE) not in written_stems(dataset, "train", "imagery")
 
 
+def test_written_band_order_is_the_contract_band_order(dataset):
+    assert rosa_contract.BANDS == BASELINE_BANDS
+    for split, expected in EXPECTED_TILES.items():
+        for stem in expected:
+            with rasterio.open(dataset / split / "imagery" / f"{stem}.tif") as img:
+                assert img.descriptions == rosa_contract.BANDS, stem
+
+
 def test_baseline_imagery_drops_s1_descending_bands(dataset):
     for split, expected in EXPECTED_TILES.items():
         for stem in expected:
@@ -170,18 +166,6 @@ def test_baseline_imagery_keeps_the_source_pixels_of_kept_bands(dataset, shared_
     with rasterio.open(dataset / "train" / "imagery" / f"{stem}.tif") as img:
         assert (img.read(BASELINE_BANDS.index("VV_ascending") + 1) == vv_asc).all()
         assert (img.read(BASELINE_BANDS.index("elevation") + 1) == elevation).all()
-
-
-def test_legacy_options_keep_the_previous_tiles_and_bands(legacy_dataset):
-    for split, expected in LEGACY_EXPECTED_TILES.items():
-        for subdir in SUBDIR_SUFFIXES:
-            assert written_stems(legacy_dataset, split, subdir) == expected, (split, subdir)
-        for stem in expected:
-            with rasterio.open(legacy_dataset / split / "imagery" / f"{stem}.tif") as img:
-                assert img.count == BAND_COUNT + ENHANCED_RGB_BAND_COUNT
-                assert img.descriptions[12:14] == S1_DESCENDING
-    roads = gpd.read_parquet(legacy_dataset / "train" / "masks_graph" / f"{TRAIN_ZONE}_r1_c0.parquet")
-    assert set(roads["road_class"]) == {"Track", "Slipway"}
 
 
 # Every tile position of the 3x3 train grid: 2x2 full tiles plus the east and
@@ -265,9 +249,3 @@ def test_report_counts_tile_statuses_per_zone(dataset):
     assert tiles[TRAIN_ZONE] == {"kept": 2, "dropped_no_road": 2, "dropped_nan": 0, "untiled": 5}
     assert tiles[VAL_ZONE] == {"kept": 1, "dropped_no_road": 0, "dropped_nan": 0, "untiled": 0}
 
-
-def test_legacy_report_records_no_exclusion_or_band_drop(legacy_dataset):
-    report = read_report(legacy_dataset)
-    assert report["label_changes"]["excluded_road_classes"] == []
-    assert report["imagery_changes"]["dropped_bands"] == []
-    assert report["imagery_changes"]["band_count"] == BAND_COUNT + ENHANCED_RGB_BAND_COUNT

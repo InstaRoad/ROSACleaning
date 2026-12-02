@@ -23,6 +23,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from pyproj import CRS
+from rosa_contract import TILE_STATUSES
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES,
@@ -40,7 +41,6 @@ from sentinel2data.cleaning.contract import (
     ROAD_SCALE,
     TILES_LAYER,
 )
-from sentinel2data.generator.config import TILE_STATUSES
 
 # CDNGI aerial imagery, as served for OpenStreetMap South Africa.
 NGI_AERIAL_URL = "https://aerial.openstreetmap.org.za/layer/ngi-aerial/{z}/{x}/{y}.png"

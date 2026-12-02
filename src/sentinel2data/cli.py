@@ -4,7 +4,7 @@ import typer
 import yaml
 
 from sentinel2data.supplementary.roads import RoadVectorExtractor
-from sentinel2data.generator.config import DROPPED_BANDS, EXCLUDED_ROAD_CLASSES
+from sentinel2data.generator.config import EXCLUDED_ROAD_CLASSES
 from sentinel2data.generator.pipeline import make_rosa_pipeline
 
 app = typer.Typer(help="ROSA Dataset CLI")
@@ -57,10 +57,6 @@ def generate(
         bool,
         typer.Option(help="Exclude no road classes (ignores --exclude-road-class)"),
     ] = False,
-    keep_s1_descending: Annotated[
-        bool,
-        typer.Option(help="Keep the Sentinel-1 descending VV/VH bands (legacy 23-band layout)"),
-    ] = False,
 ):
     """Generate the ROSA dataset from a pre-split imagery root"""
     make_rosa_pipeline(
@@ -70,7 +66,6 @@ def generate(
         tile_size=tile_size,
         patch_size=patch_size,
         excluded_road_classes=() if keep_all_road_classes else tuple(exclude_road_class),
-        dropped_bands=() if keep_s1_descending else DROPPED_BANDS,
     ).run()
 
 
