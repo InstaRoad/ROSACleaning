@@ -216,3 +216,10 @@ def test_a_selected_area_flag_is_outlined_not_filled(qgis_check):
         "default_hides_inside": True,
         "outlined_shows_inside": True,
     }
+
+
+def test_the_panel_shows_and_highlights_the_fix_of_the_current_flag(qgis_check):
+    fix = qgis_check["fix"]
+    assert fix["labels"], "the current item is the accepted proposal"
+    assert fix["highlighted"] == sorted(fix["labels"])
+    assert fix["text_shown"]

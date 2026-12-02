@@ -12,6 +12,7 @@ import json
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -35,6 +36,15 @@ from sentinel2data.cleaning.contract import (
 )
 from sentinel2data.cleaning.detectors import DETECTORS, DetectorConfig, Zone
 from sentinel2data.cleaning.packager import ZoneIsOpen, is_open_elsewhere
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A road a flag proposes: its geometry, and the ``data_source`` its
+    ``proposed`` label row records, None for a road the labels imply."""
+
+    geometry: shapely.Geometry
+    data_source: str | None
 
 
 class ZoneSchemaOutdated(Exception):
@@ -105,16 +115,21 @@ def detect_zone(gpkg, config: DetectorConfig) -> Counter:
         everything = pd.concat(found, ignore_index=True)
         flags = _as_flag_rows(everything, zone.roads.crs)
         proposals = [
-            p if isinstance(p, shapely.Geometry) else None
-            for p in (
-                everything["proposal"]
-                if "proposal" in everything
-                else [None] * len(everything)
+            Proposal(p, s if isinstance(s, str) else None)
+            if isinstance(p, shapely.Geometry)
+            else None
+            for p, s in zip(
+                _column(everything, "proposal"),
+                _column(everything, "proposal_data_source"),
             )
         ]
         _merge_flags(gpkg, flags, proposals, names)
     _record_run(gpkg, config)
     return Counter(t for flags in found for t in flags["type"])
+
+
+def _column(found: pd.DataFrame, name) -> list:
+    return list(found[name]) if name in found else [None] * len(found)
 
 
 def _as_flag_rows(found: pd.DataFrame, crs) -> gpd.GeoDataFrame:
@@ -133,11 +148,11 @@ def _as_flag_rows(found: pd.DataFrame, crs) -> gpd.GeoDataFrame:
 
 
 def _merge_flags(
-    gpkg, found: gpd.GeoDataFrame, proposals: list[shapely.Geometry | None], detectors
+    gpkg, found: gpd.GeoDataFrame, proposals: list[Proposal | None], detectors
 ):
     """Merge this run's ``found`` flags into the flags layer, matching by ``flag_key``.
 
-    ``proposals`` holds each found flag's proposed label geometry, or None.
+    ``proposals`` holds each found flag's proposed road, or None.
 
     Only pending detector output from ``detectors`` is replaceable: a pending
     flag no one saved, whose ``proposed`` row, if it has one, no one saved
@@ -230,10 +245,10 @@ def _read_proposals(gpkg, proposal_fids) -> gpd.GeoSeries:
     return gpd.GeoSeries(shapely.force_2d(rows.geometry.values), index=rows.index)
 
 
-def _same_proposal(stored, found) -> bool:
+def _same_proposal(stored, found: Proposal | None) -> bool:
     if stored is None or found is None:
         return stored is None and found is None
-    return bool(shapely.equals_exact(stored, found, tolerance=0))
+    return bool(shapely.equals_exact(stored, found.geometry, tolerance=0))
 
 
 def _last_label_fid(gpkg) -> int:
@@ -244,27 +259,29 @@ def _last_label_fid(gpkg) -> int:
     return int(last)
 
 
-def _write_proposals(gpkg, geometries, crs, after) -> list[int]:
-    """Append ``geometries`` to labels as ``proposed`` gap connectors and return
-    their fids, in order. ``after`` is the largest labels fid before the write.
+def _write_proposals(gpkg, proposals: list[Proposal], crs, after) -> list[int]:
+    """Append ``proposals`` to labels as ``proposed`` rows and return their
+    fids, in order. ``after`` is the largest labels fid before the write.
 
-    A connector is a road an annotator would add, so it takes the default added
+    A proposal is a road an annotator would add, so it takes the default added
     road class. It has no ``raw_id``, ``reason`` or ``annotator``: a proposal
-    takes its reason when it is accepted.
+    takes its reason when it is accepted. Its ``data_source`` names where its
+    geometry came from, if not from the labels.
     """
-    if not geometries:
+    if not proposals:
         return []
     road_class = ADDED_ROAD_CLASSES[0]
     values = {
-        "status": "proposed",
-        "road_class": road_class,
-        "scale_class": ROAD_SCALE[road_class],
-        "buffer": ROAD_BUFFER[road_class],
+        "status": ["proposed"] * len(proposals),
+        "road_class": [road_class] * len(proposals),
+        "scale_class": [ROAD_SCALE[road_class]] * len(proposals),
+        "buffer": [ROAD_BUFFER[road_class]] * len(proposals),
+        "data_source": [p.data_source for p in proposals],
     }
     fields = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["fields"]
     rows = gpd.GeoDataFrame(
-        {f: [values[f]] * len(geometries) for f in fields if f in values},
-        geometry=gpd.GeoSeries(geometries, crs=crs),
+        {f: values[f] for f in fields if f in values},
+        geometry=gpd.GeoSeries([p.geometry for p in proposals], crs=crs),
     )
     pyogrio.write_dataframe(rows, gpkg, layer=LABELS_LAYER, append=True)
     # GeoPackage fids only grow, so the new rows are the ones after ``after``.
@@ -275,9 +292,9 @@ def _write_proposals(gpkg, geometries, crs, after) -> list[int]:
                 f'SELECT fid FROM "{LABELS_LAYER}" WHERE fid > ? ORDER BY fid', (after,)
             )
         ]
-    if len(fids) != len(geometries):
+    if len(fids) != len(proposals):
         raise RuntimeError(
-            f"{gpkg}: wrote {len(geometries)} proposals but found {len(fids)} new "
+            f"{gpkg}: wrote {len(proposals)} proposals but found {len(fids)} new "
             "labels rows"
         )
     return fids

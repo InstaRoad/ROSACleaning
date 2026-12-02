@@ -22,6 +22,7 @@ import shapely
 import yaml
 from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
+from shapely.ops import substring
 
 from sentinel2data.generator.config import WGS84
 
@@ -478,8 +479,10 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     Overture roads of every class.
 
     A flag is an area: the stretch's bounding box grown by the tolerance and
-    rounded outwards to the metre. It never holds Overture geometry, because
-    Overture is ODbL and copying it would make ROSA a derivative database.
+    rounded outwards to the metre. An ``additional_overture_road`` flag also
+    proposes the road (see ``_overture_proposals``), with ``data_source =
+    overture`` on the proposed row, as ADR 0003 requires of copied Overture
+    geometry.
     """
     settings = config.overture
     tolerance = settings.match_tolerance_m
@@ -517,6 +520,11 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             min_length,
             lambda points, others=others: ~_near(points, others, tolerance),
         )
+        if flag_type == "additional_overture_road":
+            found.append(
+                _overture_proposals(zone, lines, stretches, settings, zone.roads.crs)
+            )
+            continue
         found.append(
             _overture_area_flags(
                 "overture",
@@ -528,6 +536,78 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             )
         )
     return gpd.GeoDataFrame(pd.concat(found, ignore_index=True), crs=zone.roads.crs)
+
+
+def _overture_proposals(
+    zone: Zone, lines, stretches, settings, crs
+) -> gpd.GeoDataFrame:
+    """``additional_overture_road`` flags, each proposing the Overture road it
+    found missing.
+
+    Per stretch, each Overture line it lies on gives the piece from its first
+    to its last unmatched sample, grown by one sample step at each end, where
+    the next sample is matched or the line ends. The pieces are merged where
+    they meet end to end, and each merged line gets one flag and one proposal,
+    because a label row is one LineString. A proposal end within the match
+    tolerance of a label road is joined to the nearest point on it, so an
+    accept connects the road. The flag area holds the stretch samples on the
+    line and the whole proposal.
+    """
+    tolerance = settings.match_tolerance_m
+    labels = zone.roads.geometry.to_numpy()
+    areas, proposals = [], []
+    for samples, owners in stretches:
+        pieces = [
+            _unmatched_piece(lines[o], samples[owners == o], settings.sample_spacing_m)
+            for o in np.unique(owners)
+        ]
+        merged = shapely.line_merge(shapely.multilinestrings(pieces))
+        for part in shapely.get_parts(merged):
+            proposal = _joined_to_labels(part, labels, tolerance)
+            on_part = samples[shapely.dwithin(part, samples, 1e-6)]
+            corners = np.vstack(
+                [shapely.get_coordinates(on_part), shapely.get_coordinates(proposal)]
+            )
+            areas.append(_flag_area(shapely.points(corners), tolerance))
+            proposals.append(proposal)
+    flags = _flag_rows(
+        "overture",
+        "additional_overture_road",
+        "overture",
+        areas,
+        [[] for _ in areas],
+        crs,
+    )
+    flags["proposal"] = pd.Series(proposals, index=flags.index, dtype=object)
+    flags["proposal_data_source"] = "overture"
+    return flags
+
+
+def _unmatched_piece(line, samples, spacing):
+    """The part of ``line`` from the first to the last of ``samples``, grown
+    by one ``_sample`` step at each end and cut at the line's ends."""
+    length = line.length
+    step = length / max(np.ceil(length / spacing), 1)
+    at = shapely.line_locate_point(line, samples)
+    return substring(line, max(at.min() - step, 0.0), min(at.max() + step, length))
+
+
+def _joined_to_labels(line, labels, tolerance):
+    """``line`` with each end that lies within ``tolerance`` of a label road,
+    but not on it, extended to the nearest point on that road."""
+    coords = shapely.get_coordinates(line)
+    tree = shapely.STRtree(labels)
+
+    def join(end) -> list:
+        near = tree.query_nearest(shapely.Point(end), max_distance=tolerance)
+        if not len(near):
+            return []
+        target = shapely.get_coordinates(
+            shapely.shortest_line(shapely.Point(end), labels[near[0]])
+        )[-1]
+        return [] if (target == end).all() else [target]
+
+    return shapely.LineString([*join(coords[0]), *coords, *join(coords[-1])])
 
 
 def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:

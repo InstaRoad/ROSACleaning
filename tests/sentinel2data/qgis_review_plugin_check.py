@@ -190,6 +190,12 @@ with ReviewClient(service_python) as client:
         "went_back": panel.state["index"] == before - 1,
         "window_actions_fired": fired,
     }
+    fix = panel.state["fix"]
+    report["fix"] = {
+        "labels": fix["labels"],
+        "highlighted": sorted(panel.zone.highlighted),
+        "text_shown": fix["text"] in panel.fix_label.text(),
+    }
     panel.note.setEnabled(True)
     panel.note.setFocus()
     QTest.keyClicks(panel.note, "SRTB")

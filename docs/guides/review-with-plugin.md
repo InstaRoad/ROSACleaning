@@ -8,7 +8,7 @@ Before you start, install the plugin and set your full name, as [Setup](setup.md
 
 The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you to each item in turn, and one key decides it:
 
-- **A proposal.** `A` accepts the connector and makes it a road. `X` rejects it and removes it.
+- **A proposal.** `A` accepts the proposed road, a gap connector or a missing Overture road, and makes it a road. `X` rejects it and removes it.
 - **A `stub`, `missing_overture_road` or `invalid_car_overture_road` flag.** `R` confirms the defect and deletes the roads the flag names.
 - **Any other flag.** `R` or `N` records whether the defect is real.
 - **A kept tile.** `T` marks it reviewed after you have looked over the whole tile.
@@ -69,15 +69,24 @@ On each item, the panel turns these layers back on: NGI aerial, raw labels, labe
 !!! note "Screenshot: the panel's filters set to one flag type, with the hidden detectors line below them"
 
 
+## Check the fix before you press `R`
+
+On a flag, the line under the item, starting **Fix:**, says what `R` does to the labels, for example `real deletes 2 road rows as duplicate.` The rows it changes are drawn in cyan on the map. Check them against the aerial imagery before you press `R`. On a flag you already decided `real`, the line says what `R` did.
+
+If the fix is wrong, do not press `R`. Press `N` when there is no defect, or `Q` and fix it in QGIS.
+
 ## Proposals
 
-A proposal is a `gap` flag. It is a pink diamond at a road end that dangles within 30 m of another road. Its connector is a dashed magenta line in the labels layer, from the dangling end to the other road.
+A proposal is a flag that comes with a road, drawn as a dashed magenta line in the labels layer. There are two kinds:
 
-Look at the aerial imagery under the connector. Decide whether a road joins the two there.
+- **`gap`**: a pink diamond at a road end that dangles within 30 m of another road. The connector runs from the dangling end to the other road.
+- **`additional_overture_road`**: a red area where Overture has a road and the labels have none within 15 m. The proposed road is the Overture road's missing stretch, joined to the label road at each end that lies near one.
 
-- **The road joins.** Press `A`. The connector becomes a road with `status = added` and `reason = gap`. Where the connector ends in the middle of the other road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
-- **No road joins.** Press `X`. The connector is removed from the labels layer.
-- **A road joins, but not along the connector.** Press `Q` to mark it `needs_qgis`. The connector stays as a proposal, and you draw the right road later in QGIS.
+Look at the aerial imagery under the dashed line. Decide whether the road is there.
+
+- **The road is there.** Press `A`. The dashed line becomes a road with `status = added` and the flag type as its reason. An Overture road keeps `data_source = overture`, which records where it came from. Where the road ends in the middle of another road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
+- **No road is there, or it is a faint vehicle track.** Press `X`. The dashed line is removed from the labels layer.
+- **The road is there, but not along the line.** Press `Q` to mark it `needs_qgis`. The line stays as a proposal, and you draw the right road later in QGIS.
 
 !!! note "Screenshot: the panel on a gap proposal, with the dashed magenta connector selected on the map"
 
@@ -103,7 +112,7 @@ A red circle at the dead end of a branch shorter than 30 m.
 
 A purple square at the middle of a road row that lies within 10 m of one other row over most of its length.
 
-- **The two rows are one road.** Delete the extra row by hand with `reason = duplicate`, then press `R`. On a `duplicate` flag, `R` deletes nothing by itself.
+- **The two rows are one road.** Press `R`. The row the square sits on, the covered one, gets `status = deleted` and `reason = duplicate`. The other row stays. Check the highlighted row first.
 - **The rows are two carriageways of one dual road.** Press `N`.
 
 ### `crossing`
@@ -117,9 +126,11 @@ A brown triangle where two roads cross at a point that is not a vertex of both.
 
 A red area where Overture has a road and the labels have none within 15 m.
 
-- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_overture_road`, from the **Add reason** list. Then press `R`. Never copy or trace the Overture geometry.
+Most of these flags are proposals: see [Proposals](#proposals). A flag placed before the detector proposed roads has no dashed line:
 
-`R` alone adds no road. The panel never copies Overture, because its licence forbids it. So `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
+- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_overture_road`, from the **Add reason** list. Then press `R`. Never copy or trace the Overture geometry by hand.
+
+    `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `N`.
 
 ### `missing_overture_road`
@@ -164,9 +175,9 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 
 | Key | Item | What it does |
 | --- | --- | --- |
-| `A` | Proposal | Accept. The connector becomes an added road |
-| `X` | Proposal | Reject. The connector is removed |
-| `R` | Flag | Real. On a `stub`, `missing_overture_road` or `invalid_car_overture_road` flag, it also deletes the named roads |
+| `A` | Proposal | Accept. The proposed road becomes an added road |
+| `X` | Proposal | Reject. The proposed road is removed |
+| `R` | Flag | Real. On a `stub`, `duplicate`, `missing_overture_road` or `invalid_car_overture_road` flag, it also deletes the roads the **Fix:** line names |
 | `N` | Flag | Not a defect |
 | `Q` | Proposal or flag | Needs QGIS. Leaves the fix for plain QGIS editing |
 | `T` | Kept tile | Reviewed, with the note if you typed one |
