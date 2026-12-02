@@ -2,9 +2,9 @@
 core's write transaction (see ``review.decide_flag``).
 
 Accepting a proposal turns its ``proposed`` label row into an ``added`` road
-whose reason is the flag type, ``gap`` or ``additional_overture_road``, and gives each road it ends on mid-segment a vertex
-there, so the road graph, which joins lines only at shared vertices, joins
-them. The vertex lies on the road's line, so the road keeps its status,
+whose reason is the flag type, ``gap`` or ``additional_overture_road``, and
+gives each road it ends on mid-segment a vertex there, so the road graph,
+which joins lines only at shared vertices, joins them. The vertex lies on the road's line, so the road keeps its status,
 reason and annotator. Rejecting removes the row. Both are logged, so changing
 the decision puts the labels back.
 """

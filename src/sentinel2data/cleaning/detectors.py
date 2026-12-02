@@ -521,9 +521,7 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             lambda points, others=others: ~_near(points, others, tolerance),
         )
         if flag_type == "additional_overture_road":
-            found.append(
-                _overture_proposals(zone, lines, stretches, settings, zone.roads.crs)
-            )
+            found.append(_overture_proposals(zone, lines, stretches, settings))
             continue
         found.append(
             _overture_area_flags(
@@ -538,9 +536,7 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(pd.concat(found, ignore_index=True), crs=zone.roads.crs)
 
 
-def _overture_proposals(
-    zone: Zone, lines, stretches, settings, crs
-) -> gpd.GeoDataFrame:
+def _overture_proposals(zone: Zone, lines, stretches, settings) -> gpd.GeoDataFrame:
     """``additional_overture_road`` flags, each proposing the Overture road it
     found missing.
 
@@ -576,7 +572,7 @@ def _overture_proposals(
         "overture",
         areas,
         [[] for _ in areas],
-        crs,
+        zone.roads.crs,
     )
     flags["proposal"] = pd.Series(proposals, index=flags.index, dtype=object)
     flags["proposal_data_source"] = "overture"

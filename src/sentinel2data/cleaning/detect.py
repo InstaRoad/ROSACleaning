@@ -39,7 +39,7 @@ from sentinel2data.cleaning.packager import ZoneIsOpen, is_open_elsewhere
 
 
 @dataclass(frozen=True)
-class Proposal:
+class ProposedRoad:
     """A road a flag proposes: its geometry, and the ``data_source`` its
     ``proposed`` label row records, None for a road the labels imply."""
 
@@ -115,7 +115,7 @@ def detect_zone(gpkg, config: DetectorConfig) -> Counter:
         everything = pd.concat(found, ignore_index=True)
         flags = _as_flag_rows(everything, zone.roads.crs)
         proposals = [
-            Proposal(p, s if isinstance(s, str) else None)
+            ProposedRoad(p, s if isinstance(s, str) else None)
             if isinstance(p, shapely.Geometry)
             else None
             for p, s in zip(
@@ -148,7 +148,7 @@ def _as_flag_rows(found: pd.DataFrame, crs) -> gpd.GeoDataFrame:
 
 
 def _merge_flags(
-    gpkg, found: gpd.GeoDataFrame, proposals: list[Proposal | None], detectors
+    gpkg, found: gpd.GeoDataFrame, proposals: list[ProposedRoad | None], detectors
 ):
     """Merge this run's ``found`` flags into the flags layer, matching by ``flag_key``.
 
@@ -245,7 +245,7 @@ def _read_proposals(gpkg, proposal_fids) -> gpd.GeoSeries:
     return gpd.GeoSeries(shapely.force_2d(rows.geometry.values), index=rows.index)
 
 
-def _same_proposal(stored, found: Proposal | None) -> bool:
+def _same_proposal(stored, found: ProposedRoad | None) -> bool:
     if stored is None or found is None:
         return stored is None and found is None
     return bool(shapely.equals_exact(stored, found.geometry, tolerance=0))
@@ -259,7 +259,7 @@ def _last_label_fid(gpkg) -> int:
     return int(last)
 
 
-def _write_proposals(gpkg, proposals: list[Proposal], crs, after) -> list[int]:
+def _write_proposals(gpkg, proposals: list[ProposedRoad], crs, after) -> list[int]:
     """Append ``proposals`` to labels as ``proposed`` rows and return their
     fids, in order. ``after`` is the largest labels fid before the write.
 

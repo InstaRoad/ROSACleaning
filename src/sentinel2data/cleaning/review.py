@@ -700,25 +700,24 @@ def _deleted_raw_ids(con, flag_type, raw_ids, location) -> list[int]:
     """The raw_ids whose rows ``real`` on a flag of ``flag_type`` at
     ``location`` deletes.
 
-    A ``duplicate`` flag names two raw rows and sits on the covered one, at its
-    middle, so that is the raw row nearest it, the shorter one on a tie, as the
-    detector picks it. Read from ``raw_labels``, the snapshot the detector saw.
-    Every other type deletes the rows of all its raw_ids."""
+    A ``duplicate`` flag names two raw rows and sits at the middle of the
+    covered one, so that is the raw row whose middle is nearest the flag. The
+    other row can run through that point too, so distance to the row itself
+    would not tell them apart. Read from ``raw_labels``, the snapshot the
+    detector saw. Every other type deletes the rows of all its raw_ids."""
     if flag_type != "duplicate" or not raw_ids:
         return list(raw_ids)
     geom = gpkg_geometry.column(con, RAW_LABELS_LAYER)
     rows = con.execute(
         f'SELECT raw_id, "{geom}" FROM "{RAW_LABELS_LAYER}" '
-        f"WHERE raw_id IN ({', '.join('?' * len(raw_ids))})",
+        f"WHERE raw_id IN ({', '.join('?' * len(raw_ids))}) ORDER BY raw_id",
         list(raw_ids),
     ).fetchall()
-    lines = [(raw_id, gpkg_geometry.decode(blob)) for raw_id, blob in rows]
-    if not lines:
+    if not rows:
         return list(raw_ids)
-    _, _, covered = min(
-        (round(shapely.distance(location, line), 6), shapely.length(line), raw_id)
-        for raw_id, line in lines
-    )
+    lines = np.array([gpkg_geometry.decode(blob) for _, blob in rows], dtype=object)
+    middles = shapely.line_interpolate_point(lines, 0.5, normalized=True)
+    covered = rows[int(np.argmin(shapely.distance(location, middles)))][0]
     return [int(covered)]
 
 

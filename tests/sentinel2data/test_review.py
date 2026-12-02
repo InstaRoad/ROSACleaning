@@ -29,6 +29,7 @@ from tests.sentinel2data.test_detect import (
     run_detect,
     update_in_place,
 )
+from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
 
 
 @pytest.fixture
@@ -155,6 +156,29 @@ def test_real_on_a_duplicate_flag_deletes_only_the_covered_row(
     assert after.loc[after["raw_id"] == other, "status"].tolist() == ["kept"]
     untouched = after.index != deleted.index[0]
     assert_same_rows(after[untouched], before[untouched])
+
+
+def test_real_on_a_duplicate_flag_on_the_longer_row_deletes_that_row(zones):
+    # A 19 m row is too short to be the covered row, so the flag sits on the
+    # 22 m row it lies along, although the short row runs through its middle.
+    long, short = (
+        zone_line((200, 40), (202.2, 40)),
+        zone_line((200.15, 40), (202.05, 40)),
+    )
+    add_roads(zones, long, short)
+    run_detect(zones)
+    zone = gpkg(zones)
+    (fid,) = [
+        f
+        for f, row in read(zone, "flags").iterrows()
+        if row["type"] == "duplicate" and row.geometry.distance(long) < 1e-6
+    ]
+
+    review.decide_flag(zone, fid, "real", annotator="Thandi")
+
+    labels = read(zone, "labels")
+    deleted = labels[labels["status"] == "deleted"].geometry
+    assert len(deleted) == 1 and deleted.iloc[0].equals_exact(long, 1e-6)
 
 
 def test_changing_a_real_duplicate_to_not_defect_restores_the_covered_row(zone):
