@@ -73,6 +73,7 @@ FLAG_TYPE_STYLES = {
     "crossing": ("Point", "166,86,40,255", "triangle"),
     "additional_overture_road": ("Polygon", "228,26,28,255", None),
     "missing_overture_road": ("Polygon", "152,78,163,255", None),
+    "invalid_car_overture_road": ("Polygon", "166,86,40,255", None),
 }
 assert set(FLAG_TYPE_STYLES) == set(FLAG_TYPES), "every flag type needs a style"
 
