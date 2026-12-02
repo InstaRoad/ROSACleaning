@@ -209,3 +209,12 @@ def test_the_payload_in_a_malicious_pickle_never_runs(dataset):
     rosa_contract.validate(dataset)
 
     assert not (dataset / "ran").exists()
+
+
+def test_the_command_line_validator_exits_1_and_prints_the_violations(dataset, capsys):
+    from rosa_contract.__main__ import main
+
+    assert main([str(dataset)]) == 0
+    (dataset / "manifest.json").unlink()
+    assert main([str(dataset), "--quick"]) == 1
+    assert "manifest-missing" in capsys.readouterr().out

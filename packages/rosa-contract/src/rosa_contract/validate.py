@@ -8,7 +8,7 @@ is one. Rules are stable identifiers, listed on the contract spec page.
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -43,6 +43,34 @@ from rosa_contract.wkb import wkb_coords
 METADATA_NAME = "metadata.parquet"
 SPLITS_DIR = "splits"
 
+Level = Literal["quick", "full"]
+
+# Every rule a violation can name: the lowest level that checks it, and what it means.
+RULES: dict[str, tuple[Level, str]] = {
+    "manifest-missing": ("quick", "the dataset has no manifest.json"),
+    "manifest-invalid": ("quick", "manifest.json is not JSON or does not match the schema"),
+    "version-unknown": ("quick", "the contract major version is not one the validator knows"),
+    "manifest-contract": ("quick", "a manifest fact differs from the contract's value"),
+    "metadata-missing": ("quick", "the dataset has no metadata.parquet"),
+    "file-unreadable": ("quick", "a file exists but cannot be read"),
+    "column-missing": ("quick", "a required column is missing"),
+    "column-type": ("quick", "a required column has the wrong type"),
+    "tile-name": ("quick", "a tile name does not match <zone>_r<row>_c<col>"),
+    "artifact-path": ("quick", "a metadata path is not <split>/<folder>/<tile><extension>"),
+    "artifact-missing": ("quick", "one of a tile's five files does not exist"),
+    "split-tile-unknown": ("quick", "a split CSV row names a tile that is not in the metadata table"),
+    "band-count": ("full", "the imagery has a different band count from the manifest"),
+    "band-names": ("full", "the imagery band names or their order differ from the manifest"),
+    "raster-dtype": ("full", "a raster has a different pixel dtype from its artifact"),
+    "tile-size": ("full", "a raster is not tile_size x tile_size px"),
+    "crs": ("full", "a raster breaks the CRS rule or disagrees with the metadata crs column"),
+    "pixel-size": ("full", "the imagery pixel size differs from the manifest"),
+    "raster-values": ("full", "a mask or keypoint raster holds a value its artifact does not allow"),
+    "graph-outside-tile": ("full", "a graph parquet line has coordinates outside the tile"),
+    "adjacency-unsafe": ("full", "an adjacency pickle holds a type the restricted unpickler does not allow"),
+    "adjacency-shape": ("full", "an adjacency pickle is not a dict of (x, y) node to neighbour list"),
+}
+
 
 @dataclass(frozen=True)
 class Violation:
@@ -50,6 +78,10 @@ class Violation:
     file: str  # relative to the dataset folder
     message: str
     tile: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.rule not in RULES:
+            raise ValueError(f"unknown rule {self.rule!r}")
 
     def __str__(self) -> str:
         where = f"{self.file} (tile {self.tile})" if self.tile else self.file

@@ -18,6 +18,7 @@ Each zone is one large image. Lay the road vectors directly on top of it and bur
    - `dropped_nan`: the imagery has at least one NaN pixel.
    - `kept`: everything else. The generator writes its five artifacts.
 6. **Tag over the whole dataset.** After every zone is done, each kept tile gets a Low, Medium or High road density class. The class boundaries are Jenks breaks over all tiles. Then the generator writes the metadata table, the split CSVs and the generation report.
+7. **Check the contract.** The generator writes `manifest.json` with `labels: raw`, then runs the full contract validator over the dataset. If it finds a violation, it prints the report and `generate` exits with 1. The [contract spec](../contract/spec.md) lists the files, the columns and the rules.
 
 ## Details that matter
 
@@ -62,5 +63,6 @@ Each zone is one large image. Lay the road vectors directly on top of it and bur
 - `generator/helper.py`, `enhance_rgb`: make the enhanced RGB bands.
 - `generator/tagging.py`, `RoadDensityClassifier`: assign the density classes.
 - `generator/config.py`: buffers, excluded classes and the metadata schema.
-- `packages/rosa-contract/src/rosa_contract/constants.py`: the band order, dropped bands, tile size, folder names, tile naming pattern, `BORDER_EPS`, `KEYPOINT_RADIUS` and tile statuses. The generator imports them from here.
+- `packages/rosa-contract/src/rosa_contract/constants.py`: the band order, dropped bands, tile size, pixel size, artifacts, required columns, tile naming pattern, `BORDER_EPS`, `KEYPOINT_RADIUS` and tile statuses. The generator imports them from here.
+- `packages/rosa-contract/src/rosa_contract/manifest.py` and `validate.py`: the manifest `generate` writes and the validator it runs last.
 - `generator/naming.py`, `parse_zone_filename`: read zone metadata from the file name.

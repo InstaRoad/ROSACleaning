@@ -44,7 +44,7 @@ from rosa_contract.manifest import (
     write_manifest,
 )
 from rosa_contract.reader import Dataset, Tile, golden_fixture_dir, read_tile
-from rosa_contract.validate import Report, Violation, validate
+from rosa_contract.validate import RULES, Report, Violation, validate
 
 __all__ = [
     "ALLOWED_TYPES",
@@ -59,6 +59,7 @@ __all__ = [
     "MANIFEST_NAME",
     "METADATA_COLUMNS",
     "PIXEL_SIZE",
+    "RULES",
     "S1_DESCENDING_BANDS",
     "SOURCE_BANDS",
     "SPLIT_COLUMNS",

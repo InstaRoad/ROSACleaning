@@ -16,8 +16,16 @@ _Avoid_: Image, patch, chip
 The train, val or test partition. Splits are assigned per zone, so all tiles of a zone share a split.
 
 **Dataset contract**:
-What a tiled ROSA dataset promises its consumers: the per-tile artifacts, the metadata table, the split CSVs and the constants in `rosa_contract`. Road models depend on the contract, not on this repo's code. See ADR 0002.
+What a tiled ROSA dataset promises its consumers: the per-tile artifacts, the metadata table, the split CSVs and the constants in `rosa_contract`. It is versioned, and `generate` refuses to finish a dataset that breaks it. Road models depend on the contract, not on this repo's code. See ADR 0002 and the contract spec page.
 _Avoid_: Schema, data format
+
+**Manifest**:
+The `manifest.json` at the root of a dataset. It states the contract version, the format facts (bands, tile size, pixel size, artifacts) and whether the labels are raw or cleaned.
+_Avoid_: Metadata, header
+
+**Golden fixture**:
+A tiny dataset that `generate` writes for the synthetic zone, shipped inside `rosa_contract`. Consumers test their loaders against it.
+_Avoid_: Sample dataset, test data
 
 ## Labels
 

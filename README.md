@@ -4,7 +4,7 @@ ROSA is a road dataset of Sentinel-2 imagery over 60 zones in South Africa, with
 
 ![Road Example](images/PortElizabeth_AlbanyThicket_-33p896_25p579_Urban_r3_c2.png)
 
-The road models, GeoSAMRoad among them, live in their own repo and read the tiled dataset. The `rosa_contract` package in `packages/rosa-contract/` holds the constants every ROSA dataset promises, such as the band order and tile size. [ADR 0002](docs/adr/0002-split-from-geosamroad-and-dataset-contract.md) records the split. The model code from before the split is at the `pre-split` tag.
+The road models, GeoSAMRoad among them, live in their own repo and read the tiled dataset. The `rosa_contract` package in `packages/rosa-contract/` holds the [dataset contract](docs/contract/spec.md): the constants every ROSA dataset promises, a manifest, a validator, a tile reader and a golden fixture for consumers' tests. [ADR 0002](docs/adr/0002-split-from-geosamroad-and-dataset-contract.md) records the split. The model code from before the split is at the `pre-split` tag.
 
 ## Documentation
 
