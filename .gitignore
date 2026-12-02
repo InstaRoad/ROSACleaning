@@ -10,9 +10,19 @@ wheels/
 .venv
 .env
 data/
+runs/
+save/
 .DS_Store
 
 */*.tif
 */*.tiff
 */*.parquet
 */.DS_Store
+wandb/*
+.env
+# MkDocs build output
+site/
+
+# Agent worktrees
+.claude/worktrees/
+/CLAUDE.md
