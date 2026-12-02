@@ -53,7 +53,8 @@ class OvertureConfig:
     sample_spacing_m: float
     missing_min_length_m: float
     phantom_min_length_m: float
-    # Overture road_class -> whether its roads produce ``missing?`` flags.
+    # Overture road_class -> whether its roads produce
+    # ``additional_overture_road`` flags.
     missing_classes: dict[str, bool]
 
     @property
@@ -450,15 +451,16 @@ def flag_key(detector, flag_type, raw_ids, point) -> str:
 
 
 def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
-    """``missing?`` and ``phantom?`` flags where the labels and Overture disagree.
+    """``additional_overture_road`` and ``missing_overture_road`` flags where
+    the labels and Overture disagree.
 
     Both line sets are sampled every ``sample_spacing_m`` at most. A sample is
     matched when the other set has a line within ``match_tolerance_m``.
     Unmatched samples inside the kept tiles are grouped into stretches, and a
     stretch at least its type's minimum length long gets one flag:
-    ``missing?`` for Overture roads of a class switched on in
-    ``missing_classes``, ``phantom?`` for labels, matched against Overture
-    roads of every class.
+    ``additional_overture_road`` for Overture roads of a class switched on in
+    ``missing_classes``, ``missing_overture_road`` for labels, matched against
+    Overture roads of every class.
 
     A flag is an area: the stretch's bounding box grown by the tolerance and
     rounded outwards to the metre. It never holds Overture geometry, because
@@ -479,9 +481,15 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
 
     found = []
     for flag_type, lines, line_raw_ids, others, min_length in (
-        ("missing?", missing_lines, no_raw_ids, labels, settings.missing_min_length_m),
         (
-            "phantom?",
+            "additional_overture_road",
+            missing_lines,
+            no_raw_ids,
+            labels,
+            settings.missing_min_length_m,
+        ),
+        (
+            "missing_overture_road",
             labels,
             label_raw_ids,
             overture_lines,

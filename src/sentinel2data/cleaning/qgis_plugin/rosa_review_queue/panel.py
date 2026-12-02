@@ -70,8 +70,8 @@ DEFECTS = ("gap", "stub", "misalignment", "phantom", "missing", "temporal")
 FLAG_DEFECTS = {
     "gap": "gap",
     "stub": "stub",
-    "missing?": "missing",
-    "phantom?": "phantom",
+    "additional_overture_road": "missing",
+    "missing_overture_road": "phantom",
 }
 
 FILTER_LABELS = {

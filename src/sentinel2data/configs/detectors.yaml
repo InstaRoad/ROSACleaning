@@ -31,8 +31,9 @@ stub:
   max_length_m: 30.0
 
 # Second source: compare the labels with Overture roads.
-#   missing?  a stretch where Overture has a road and the labels don't.
-#   phantom?  a stretch of label with no Overture road nearby.
+#   additional_overture_road  a stretch where Overture has a road and the
+#                             labels don't.
+#   missing_overture_road     a stretch of label with no Overture road nearby.
 # Flags are areas only, never Overture geometry (Overture is ODbL).
 overture:
   enabled: true
@@ -43,11 +44,12 @@ overture:
   match_tolerance_m: 15.0
   # Both line sets are sampled at most this far apart.
   sample_spacing_m: 5.0
-  # Shorter unmatched stretches get no flag.
+  # Shorter unmatched stretches get no flag: missing_min_length_m for
+  # additional_overture_road, phantom_min_length_m for missing_overture_road.
   missing_min_length_m: 100.0
   phantom_min_length_m: 50.0
-  # Overture road classes whose unmatched roads get missing? flags. Labels are
-  # matched against every class. A class not listed here is off.
+  # Overture road classes whose unmatched roads get additional_overture_road
+  # flags. Labels are matched against every class. A class not listed here is off.
   missing_classes:
     motorway: true
     motorway_link: true

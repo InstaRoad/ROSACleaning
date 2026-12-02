@@ -548,13 +548,20 @@ def test_flags_load_as_point_and_area_views_with_a_decision_list(qgis_report):
     for name in ("Flags (points)", "Flags (areas)"):
         fields = layers[name]["fields"]
         assert fields["decision"]["values"] == ["pending", "real", "not_defect", "needs_qgis"]
-        assert fields["type"]["values"] == ["gap", "stub", "duplicate", "crossing", "missing?", "phantom?"]
+        assert fields["type"]["values"] == [
+            "gap",
+            "stub",
+            "duplicate",
+            "crossing",
+            "additional_overture_road",
+            "missing_overture_road",
+        ]
         assert not any(fields[f]["editable"] for f in ("flag_key", "type", "detector", "raw_ids", "proposal_fid"))
 
 
 FLAG_LAYER_TYPES = {
     "Flags (points)": ["gap", "stub", "duplicate", "crossing"],
-    "Flags (areas)": ["missing?", "phantom?"],
+    "Flags (areas)": ["additional_overture_road", "missing_overture_road"],
 }
 
 

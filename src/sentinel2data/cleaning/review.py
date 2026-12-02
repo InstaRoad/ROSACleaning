@@ -32,10 +32,10 @@ from sentinel2data.cleaning.contract import (
 )
 
 # Flag type -> the defect a ``real`` decision deletes its label rows for.
-DELETING_FLAG_TYPES = {"stub": "stub", "phantom?": "phantom"}
+DELETING_FLAG_TYPES = {"stub": "stub", "missing_overture_road": "phantom"}
 
-# Label statuses that count as the road a ``missing?`` flag asks for: one
-# drawn by hand, or an existing road reshaped to cover it.
+# Label statuses that count as the road an ``additional_overture_road`` flag
+# asks for: one drawn by hand, or an existing road reshaped to cover it.
 DRAWN_STATUSES = ("added", "modified")
 
 # A flag's map extent is its bounds grown by this much on every side.
@@ -53,14 +53,15 @@ class FlagChangedSinceRead(Exception):
 
 
 class NoRoadDrawn(Exception):
-    """``real`` on a ``missing?`` flag with no road drawn inside it."""
+    """``real`` on an ``additional_overture_road`` flag with no road drawn inside it."""
 
     def __init__(self, fid):
         self.fid = fid
         super().__init__(
-            f"Flag {fid} is a missing? flag with no road drawn inside it, so real "
-            "would close it with nothing fixed. Draw the road from the aerial "
-            "imagery (L in the panel), then press R. Press N if there is no road."
+            f"Flag {fid} is an additional_overture_road flag with no road drawn "
+            "inside it, so real would close it with nothing fixed. Draw the road "
+            "from the aerial imagery (L in the panel), then press R. Press N if "
+            "there is no road."
         )
 
 
@@ -455,7 +456,8 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
 
     * ``stub``: every road row the flag's ``raw_ids`` name. They make up the
       short branch.
-    * ``phantom?``: the named road rows that lie wholly inside the flag area.
+    * ``missing_overture_road``: the named road rows that lie wholly inside the
+      flag area.
       A named row that runs outside it stays, because part of it matched the
       second source. If named road rows exist but none lies inside, nothing
       is written and ``NothingToDelete`` is raised.
@@ -464,8 +466,9 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     undone first: each row goes back to the status, defect and annotator it
     had, unless it changed since. The same decision again changes nothing.
     Refuses a flag whose decision changed since it was read
-    (``FlagChangedSinceRead``), and ``real`` on a ``missing?`` flag with no
-    ``added`` or ``modified`` label row inside its area (``NoRoadDrawn``):
+    (``FlagChangedSinceRead``), and ``real`` on an
+    ``additional_overture_road`` flag with no ``added`` or ``modified`` label
+    row inside its area (``NoRoadDrawn``):
     the core never adds a road itself, because the second source's geometry
     must not be copied.
     """
@@ -479,7 +482,7 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     old = _decision(flag["decision"])
     if old == decision:
         return ()
-    if decision == "real" and flag["type"] == "missing?":
+    if decision == "real" and flag["type"] == "additional_overture_road":
         _check_road_drawn(gpkg, flag)
     defect = DELETING_FLAG_TYPES.get(flag["type"]) if decision == "real" else None
     deleted = _rows_to_delete(gpkg, flag) if defect else []
@@ -621,8 +624,9 @@ def _read_flag(gpkg, fid):
 
 
 def _check_road_drawn(gpkg, flag):
-    """Refuse ``real`` on ``missing?`` flag ``flag`` unless an ``added`` or
-    ``modified`` label row meets its area: the road the flag asks for."""
+    """Refuse ``real`` on ``additional_overture_road`` flag ``flag`` unless an
+    ``added`` or ``modified`` label row meets its area: the road the flag asks
+    for."""
     statuses = ", ".join(f"'{s}'" for s in DRAWN_STATUSES)
     drawn = pyogrio.read_dataframe(
         gpkg,
@@ -642,7 +646,7 @@ def _rows_to_delete(gpkg, flag) -> list[int]:
     named = labels[
         labels["raw_id"].isin(raw_ids) & labels["status"].isin(ROAD_STATUSES)
     ]
-    if flag["type"] == "phantom?":
+    if flag["type"] == "missing_overture_road":
         inside = named[shapely.covers(flag.geometry, named.geometry.to_numpy())]
         if len(named) and inside.empty:
             raise NothingToDelete(int(flag.name), raw_ids)

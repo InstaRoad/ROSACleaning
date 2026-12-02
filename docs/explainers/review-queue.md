@@ -6,7 +6,7 @@ How the review core in `sentinel2data.cleaning.review` steps an annotator throug
 
 ## Core idea
 
-The review queue is every proposal in the zone, then every other flag, then every kept tile, each swept across the zone in tile order. The annotator works through it one item at a time. A flag is marked `real`, `not_defect` or `needs_qgis`, and a kept tile is marked reviewed, with an optional note. `real` on a stub or `phantom?` flag also deletes the roads it names, so a simple deletion costs one key. `real` on a proposal accepts it, and its connector becomes a road. `not_defect` rejects it, and the connector is removed. A deletion only sets `status = deleted` and never removes a row. The annotator can step or jump back to an earlier item and change its decision, which first undoes what the old decision deleted. The core keeps no state of its own. Every call reads the GeoPackage again, and every decision, deletion log and queue position goes straight into it with the annotator's name, so a crash loses nothing and reopening the zone resumes where the annotator stopped.
+The review queue is every proposal in the zone, then every other flag, then every kept tile, each swept across the zone in tile order. The annotator works through it one item at a time. A flag is marked `real`, `not_defect` or `needs_qgis`, and a kept tile is marked reviewed, with an optional note. `real` on a stub or `missing_overture_road` flag also deletes the roads it names, so a simple deletion costs one key. `real` on a proposal accepts it, and its connector becomes a road. `not_defect` rejects it, and the connector is removed. A deletion only sets `status = deleted` and never removes a row. The annotator can step or jump back to an earlier item and change its decision, which first undoes what the old decision deleted. The core keeps no state of its own. Every call reads the GeoPackage again, and every decision, deletion log and queue position goes straight into it with the annotator's name, so a crash loses nothing and reopening the zone resumes where the annotator stopped.
 
 ## How it works
 
@@ -22,12 +22,12 @@ The review queue is every proposal in the zone, then every other flag, then ever
 
 ## Which rows `real` deletes
 
-`DELETING_FLAG_TYPES` maps `stub` to the defect `stub` and `phantom?` to the defect `phantom`. Only road rows count, meaning rows with status `kept`, `modified` or `added`, and only rows whose `raw_id` is in the flag's `raw_ids`.
+`DELETING_FLAG_TYPES` maps `stub` to the defect `stub` and `missing_overture_road` to the defect `phantom`. Only road rows count, meaning rows with status `kept`, `modified` or `added`, and only rows whose `raw_id` is in the flag's `raw_ids`.
 
 - **`stub` deletes every named row.** A stub flag names the rows of one short branch, so all of it goes.
-- **`phantom?` deletes only the named rows that lie wholly inside the flag area.** The second-source detector names every row that holds an unmatched stretch. A long road whose unmatched stretch is a short part of it is named too, and deleting it whole would delete road that Overture does match. So a row that runs outside the area stays `kept`.
-- **`real` on `missing?` needs a drawn road.** The core never adds a road, because the second source's geometry must not be copied. So `decide_flag` refuses `real` on a `missing?` flag with `NoRoadDrawn` unless an `added` or `modified` label row meets the flag's area. Without the check, `R` closed the flag with nothing fixed. A reshaped existing road counts, so a `modified` row that only grazes the area passes too.
-- **Nothing deletable is refused.** If a `phantom?` flag names road rows but none lies inside its area, `decide_flag` writes nothing and raises `NothingToDelete`, whose message says to mark it `needs_qgis`. The annotator then splits the road in QGIS.
+- **`missing_overture_road` deletes only the named rows that lie wholly inside the flag area.** The second-source detector names every row that holds an unmatched stretch. A long road whose unmatched stretch is a short part of it is named too, and deleting it whole would delete road that Overture does match. So a row that runs outside the area stays `kept`.
+- **`real` on `additional_overture_road` needs a drawn road.** The core never adds a road, because the second source's geometry must not be copied. So `decide_flag` refuses `real` on an `additional_overture_road` flag with `NoRoadDrawn` unless an `added` or `modified` label row meets the flag's area. Without the check, `R` closed the flag with nothing fixed. A reshaped existing road counts, so a `modified` row that only grazes the area passes too.
+- **Nothing deletable is refused.** If a `missing_overture_road` flag names road rows but none lies inside its area, `decide_flag` writes nothing and raises `NothingToDelete`, whose message says to mark it `needs_qgis`. The annotator then splits the road in QGIS.
 - **Rows already deleted are skipped.** A named row that is no longer a road keeps its own `defect` and `annotator`. If every named row is already deleted, `real` records the decision and deletes nothing.
 
 ## Accepting and rejecting proposals
@@ -66,7 +66,7 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 
 Detector precision is `real / (real + not_defect)` for one detector and flag type. The paper reports it, and the early check on about 30 flags per type in one Urban, one PeriUrban and one Rural zone uses it to pick the detectors to hide.
 
-- **`needs_qgis` is left out of the share** and counted on its own. It sends a flag to plain QGIS editing and does not record whether the flag was a defect. `NothingToDelete` tells the annotator to mark a real `phantom?` flag it can't delete `needs_qgis`. If most `needs_qgis` flags are real, leaving them out lowers the share. The report prints the count, so a reader can recompute the share either way.
+- **`needs_qgis` is left out of the share** and counted on its own. It sends a flag to plain QGIS editing and does not record whether the flag was a defect. `NothingToDelete` tells the annotator to mark a real `missing_overture_road` flag it can't delete `needs_qgis`. If most `needs_qgis` flags are real, leaving them out lowers the share. The report prints the count, so a reader can recompute the share either way.
 - **`real` and `not_defect` flags are the judged flags.** The share is `real` over judged. `progress` counts `needs_qgis` as decided, so judged is fewer than decided.
 - **Pending flags are left out of the share** and counted on their own. A NULL decision counts as pending.
 - **Proposals have no rule of their own.** An accepted proposal marks its flag `real` and a rejected one `not_defect`, so they count like any other flag.
@@ -100,21 +100,21 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 - **`status = deleted`, never a removed row.** KEL-5 user story 19 says every raw row must survive for the raw versus cleaned comparison. [zone-cleaning.md](zone-cleaning.md) covers this.
 - **Precision per detector and flag type, per zone and pooled.** KEL-11 user story 33. KEL-55's agent notes ask for pooling across zones and for the output to say so.
 - **No QGIS import.** KEL-11 makes the core plain Python so that a local web app could replace the plugin if the plugin turns out to be impractical. A test runs a fresh interpreter, imports the core and checks that no `qgis` or PyQt module got loaded.
-- **Covered rows only for `phantom?`.** The ticket's agent notes leave it open whether `real` deletes whole rows. Deleting whole rows would delete roads the second source matches. Refusing only when nothing is covered still lets a fully phantom road go in one key.
+- **Covered rows only for `missing_overture_road`.** The ticket's agent notes leave it open whether `real` deletes whole rows. Deleting whole rows would delete roads the second source matches. Refusing only when nothing is covered still lets a fully phantom road go in one key.
 
 ## Weak spots and ideas
 
 - **A `real` decided before KEL-54 cannot be undone.** Observed in the code. It has no log rows, so changing it restores nothing and its rows stay deleted. The annotator has to restore them in QGIS.
 - **Hiding needs a `detect` re-run.** By design, but it means the team lead cannot hide a detector on a zone that is open in QGIS, because `detect` refuses open zones.
 - **One position for the zone.** Two annotators on one copy, or two filters, share it. This is suspected to be harmless, since a zone has one annotator.
-- **Hand-over to another flag uses `raw_ids` only.** Suspected. A `phantom?` flag that names a row but does not cover it still keeps the row deleted when the other flag is undone.
+- **Hand-over to another flag uses `raw_ids` only.** Suspected. A `missing_overture_road` flag that names a row but does not cover it still keeps the row deleted when the other flag is undone.
 - **Every detector config needs `hidden`.** Observed. The config parser rejects missing keys, so a config written before KEL-54 fails to load until `hidden` is added to all five sections.
 - **Undoing an accept can leave another connector unjoined.** Observed in the code. If connector B ends mid-way along accepted connector A, accepting B adds a vertex to A. Undoing A sets it back to `proposed`, so B now ends on a row that is not a road. A keeps B's vertex until B is undone too.
 - **`real` on a proposal edited in QGIS changes no label and says nothing.** Observed in a test. This happens when someone deleted the proposed row in QGIS or changed its status. `real` still records the decision, and `decide_flag` returns as usual.
 - **A connector that ends near, not on, a road joins nothing.** Suspected. Accept adds a vertex only within 1e-6 m. KEL-53 measured the largest mid-segment error at 5e-10 m, but a connector moved in QGIS before acceptance could miss.
 - **Re-encoded geometries are not byte-identical.** Observed. A road whose vertex is removed again is written in this module's blob layout, little-endian with an xy envelope, not GDAL's. The geometry is equal and GDAL reads it, but a byte comparison of the file shows a change.
-- **Deleting by `raw_id` also catches split pieces.** Suspected. QGIS copies `raw_id` to both pieces of a split road. `real` on a stub then deletes every road row with that `raw_id`, including a long piece far from the stub. The `phantom?` coverage check guards against this, but the stub rule does not.
-- **Partial deletion can go unnoticed.** Observed in a test. A `phantom?` flag over the end of a long road deletes the rows inside it, records `real`, and leaves the rest. The caller only learns which rows were deleted, not which named rows stayed.
+- **Deleting by `raw_id` also catches split pieces.** Suspected. QGIS copies `raw_id` to both pieces of a split road. `real` on a stub then deletes every road row with that `raw_id`, including a long piece far from the stub. The `missing_overture_road` coverage check guards against this, but the stub rule does not.
+- **Partial deletion can go unnoticed.** Observed in a test. A `missing_overture_road` flag over the end of a long road deletes the rows inside it, records `real`, and leaves the rest. The caller only learns which rows were deleted, not which named rows stayed.
 - **Added rows are never deleted.** By design: they have no `raw_id`, so no flag names them.
 - **The whole queue is rebuilt on every call.** `current_item` and `progress` build the full queue each time. On the densest real zone, CapeTown_Fynbos_-33p96_18p61_Urban, with no flags, that takes 27 ms. Not measured with thousands of flags.
 - **A flag's tile is the nearest tile of any status.** A flag next to a dropped tile can sort with that tile, not with the kept tile it touches. The order is still deterministic.

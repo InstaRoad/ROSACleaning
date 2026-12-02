@@ -164,7 +164,14 @@ def test_state_lists_the_filter_choices_hidden_detectors_and_needs_qgis_count(
     assert state["needs_qgis"] == 1
     assert state["choices"] == {
         "kind": ["proposal", "flag", "tile"],
-        "flag_type": ["gap", "stub", "duplicate", "crossing", "missing?", "phantom?"],
+        "flag_type": [
+            "gap",
+            "stub",
+            "duplicate",
+            "crossing",
+            "additional_overture_road",
+            "missing_overture_road",
+        ],
         "source": ["labels", "overture"],
     }
 

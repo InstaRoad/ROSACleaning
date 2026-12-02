@@ -34,7 +34,7 @@ Run `package-zones` from `<repo>`:
 ```
 
 - `--zone` takes a zone filename stem. Repeat it to package several zones. Leave it out to package every zone.
-- `--overture` adds a read-only Overture roads layer to each zone, written as `<zone>_overture.gpkg`. Give it the same file as `overture.path` in the detector config, so the layer shows the roads that `missing?` and `phantom?` flags were measured against. Without `--overture`, the zone has no Overture layer, and the packager deletes an old `<zone>_overture.gpkg`.
+- `--overture` adds a read-only Overture roads layer to each zone, written as `<zone>_overture.gpkg`. Give it the same file as `overture.path` in the detector config, so the layer shows the roads that `additional_overture_road` and `missing_overture_road` flags were measured against. Without `--overture`, the zone has no Overture layer, and the packager deletes an old `<zone>_overture.gpkg`.
 
 The command prints `Packaged <zone> -> <folder>` for each zone. Each zone folder holds `<zone>.gpkg`, `<zone>.qgs`, `<zone>_s2_rgbnir.tif` and, with `--overture`, `<zone>_overture.gpkg`. A `--zone` name with no zone COG stops the command before it packages anything.
 
