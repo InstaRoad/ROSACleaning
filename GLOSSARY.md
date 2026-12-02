@@ -1,6 +1,6 @@
 # ROSA
 
-ROSA is a road-extraction dataset of Sentinel-2 imagery over South Africa, with vector road labels. This context covers how the dataset is built, cleaned and used to train and evaluate road models.
+ROSA is a road-extraction dataset of Sentinel-2 imagery over South Africa, with vector road labels. This context covers how the dataset is built and cleaned, and what it promises the road models that read it.
 
 ## Dataset structure
 
@@ -14,6 +14,10 @@ _Avoid_: Image, patch, chip
 
 **Split**:
 The train, val or test partition. Splits are assigned per zone, so all tiles of a zone share a split.
+
+**Dataset contract**:
+What a tiled ROSA dataset promises its consumers: the per-tile artifacts, the metadata table, the split CSVs and the constants in `rosa_contract`. Road models depend on the contract, not on this repo's code. See ADR 0002.
+_Avoid_: Schema, data format
 
 ## Labels
 
@@ -166,7 +170,7 @@ One image made by combining many satellite scenes over a date window, pixel by p
 _Avoid_: Mosaic, scene
 
 **Band layout**:
-The fixed order and names of the bands in a tile. Models find each band by its name in the layout.
+The fixed order and names of the bands in a tile, given by `rosa_contract.BANDS`. Consumers find each band by its name in the layout.
 _Avoid_: Band order, channels
 
 **Enhanced RGB**:
@@ -176,7 +180,7 @@ _Avoid_: True colour, visual bands
 ## Road graphs
 
 **Road mask**:
-A per-pixel image of where roads are, either burned from road labels or predicted by a model as a probability.
+A per-pixel image of where roads are, burned from a tile's road labels.
 _Avoid_: Segmentation, label image
 
 **Keypoint**:
@@ -188,39 +192,9 @@ The roads of a tile as points joined by straight edges, the form in which connec
 _Avoid_: Network, topology, vector
 
 **Label graph**:
-The road graph built from a tile's labels, which a predicted graph is scored against.
+The road graph built from a tile's labels, stored in the tile's adjacency graph file.
 _Avoid_: Ground truth graph, GT graph
-
-**Predicted graph**:
-The road graph a model produces for one tile.
-_Avoid_: Output graph, proposal
 
 **Road density**:
 The fraction of a tile's pixels that are road in its labels.
 _Avoid_: Coverage, road ratio
-
-## Models and evaluation
-
-**Crop**:
-A square window cut from a tile, the unit a model sees in one sample.
-_Avoid_: Patch, tile
-
-**Variant**:
-One road model, defined by its backbone and input bands, such as SAM with RGB or TerraMind with multispectral input.
-_Avoid_: Model type, flavour
-
-**Final run**:
-A training run on the train and val splits together, producing the model whose test scores are reported.
-_Avoid_: Production run, full run
-
-**TOPO**:
-A road graph metric that matches points sampled along nearby roads in the predicted and label graphs, giving precision and recall of local connectivity.
-
-**APLS**:
-A road graph metric that compares shortest-path lengths between matched point pairs in the predicted and label graphs, scoring route connectivity.
-
-## Web app
-
-**Cell**:
-One square of the web app's global selection grid, the area of one image fetched on demand. A cell is not a tile.
-_Avoid_: Tile, square

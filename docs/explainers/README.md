@@ -8,23 +8,15 @@ Explainers cover how a feature works and why. They are not usage manuals, API re
 
 | Explainer | Feature |
 | --- | --- |
-| [overview.md](overview.md) | How the parts fit together, from source imagery and roads to a scored road graph. Start here |
-| [imagery-fetch.md](imagery-fetch.md) | How `globalurbanmapper_gee` builds the Sentinel-1/2 composite in Earth Engine and downloads it as ROSA-layout tiles for the web app |
+| [overview.md](overview.md) | How the parts fit together, from source imagery and roads to the tiled dataset. Start here |
 | [road-vectors.md](road-vectors.md) | How `roads` turns one CDNGI, Overture or FRST source into the road parquet that `generate` reads |
 | [dataset-tiling.md](dataset-tiling.md) | How `generate` turns zone imagery and road vectors into ROSA tiles |
-| [dataset-stats.md](dataset-stats.md) | How `norm-stats` and `summary` describe a dataset, and how the models normalise their input bands |
+| [dataset-stats.md](dataset-stats.md) | How `norm-stats`, `summary` and `change-report` describe a dataset |
 | [zone-cleaning.md](zone-cleaning.md) | How `package-zones` turns the frozen baseline into a zone package for cleaning in QGIS |
 | [detectors.md](detectors.md) | How `detect` runs model-agnostic detectors over zone packages and writes their flags |
 | [review-queue.md](review-queue.md) | How the review core steps an annotator through a zone's proposals, flags and kept tiles, writes each decision into the zone GeoPackage, accepts or rejects proposals, and undoes a changed decision. Also covers filters, hidden detectors, resuming, and what `progress`, `needs-qgis` and `precision` report |
 | [review-plugin.md](review-plugin.md) | How the QGIS plugin docks the review queue, drives the review core through the review service, and keeps QGIS's unsaved edits and the core's writes from overwriting each other |
 | [zone-assignment.md](zone-assignment.md) | How `assign-zones` splits the zones between annotators and picks the shared test zones |
-| [training-data.md](training-data.md) | How `SAMROAD_Dataset` turns ROSA tiles into cropped, upsampled, augmented samples with road, keypoint and graph labels |
-| [models.md](models.md) | How `GeoSAMRoad` segments road and keypoint masks, scores links with TopoNet, and what the sam, terramind, unet and sgcn variants swap |
-| [training.md](training.md) | How `geosamroad.train` runs a training job and picks the best checkpoint, and how test, triage, sweeps and the HPC job fit around it |
-| [inference.md](inference.md) | How `geosamroad.inferencer` slides patches over each tile, merges the masks and turns them into a road graph |
-| [mask-postprocessing.md](mask-postprocessing.md) | How the CRESIv2 port turns a road mask into a road graph by thresholding, thinning and pruning. Nothing calls it yet |
-| [evaluation.md](evaluation.md) | How `eval_graphs` scores predicted road graphs against tile graphs with TOPO and APLS |
-| [web-app.md](web-app.md) | How the web app turns map cells into an Earth Engine fetch, model inference and GeoJSON roads, and how it is deployed |
 
 ## Writing one
 
