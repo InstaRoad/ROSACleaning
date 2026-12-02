@@ -87,16 +87,16 @@ _Avoid_: Overlap, double
 A flag type: two roads that cross at a point that is not a vertex of both, so the road graph has no junction there. It is a flag only, because bridges and underpasses match it too.
 _Avoid_: Intersection, X-crossing
 
-**Missing?**:
-A flag type: a stretch where the second source has a road and the labels have none within the match tolerance, provisionally 100 m or longer. The question mark says the second source may be wrong.
+**Additional Overture road**:
+The flag type `additional_overture_road`. It marks a stretch where Overture, the second source, has a road and the labels have none within the match tolerance, provisionally 100 m or longer. Overture may be wrong, so an annotator decides whether the road exists.
 _Avoid_: Missing road (that is the defect, once an annotator confirms it)
 
-**Phantom?**:
-A flag type: a stretch of label with no second-source road within the match tolerance, provisionally 50 m or longer. It may be a phantom road or a misaligned one.
+**Missing Overture road**:
+The flag type `missing_overture_road`. It marks a stretch of label with no Overture road within the match tolerance, provisionally 50 m or longer. It may be a phantom road or a misaligned one.
 _Avoid_: Phantom road (that is the defect, once an annotator confirms it)
 
 **Stretch**:
-A run of one source's roads with no road of the other source within the match tolerance. One `missing?` or `phantom?` flag marks each stretch long enough. A stretch continues across junctions.
+A run of one source's roads with no road of the other source within the match tolerance. One `additional_overture_road` or `missing_overture_road` flag marks each stretch long enough. A stretch continues across junctions.
 _Avoid_: Segment, gap
 
 **Flag key**:

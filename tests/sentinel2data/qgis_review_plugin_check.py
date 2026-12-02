@@ -144,7 +144,7 @@ areas = project.mapLayer(FLAG_AREAS)
 tile = next(project.mapLayer(TILES).getFeatures())
 area = QgsFeature(areas.fields())
 area.setGeometry(QgsGeometry.fromRect(tile.geometry().boundingBox().buffered(-100)))
-area["type"], area["decision"] = "phantom?", "pending"
+area["type"], area["decision"] = "missing_overture_road", "pending"
 areas.dataProvider().addFeatures([area])
 fid = max(f.id() for f in areas.getFeatures())
 view = tile.geometry().boundingBox()

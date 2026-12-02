@@ -9,7 +9,7 @@ Before you start, install the plugin and set your full name, as [Setup](setup.md
 The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you to each item in turn, and one key decides it:
 
 - **A proposal.** `A` accepts the connector and makes it a road. `X` rejects it and removes it.
-- **A `stub` or `phantom?` flag.** `R` confirms the defect and deletes the roads the flag names.
+- **A `stub` or `missing_overture_road` flag.** `R` confirms the defect and deletes the roads the flag names.
 - **Any other flag.** `R` or `N` records whether the defect is real.
 - **A kept tile.** `T` marks it reviewed after you have looked over the whole tile.
 
@@ -47,7 +47,7 @@ For each item, the map zooms to it and selects it. A flag gets a 50 m margin on 
 The three filters narrow the queue. Their values come from the zone.
 
 - **Kind:** `proposal`, `flag` or `tile`. Kind `flag` means flags that are not proposals.
-- **Flag type:** one of `gap`, `stub`, `duplicate`, `crossing`, `missing?` and `phantom?`.
+- **Flag type:** one of `gap`, `stub`, `duplicate`, `crossing`, `additional_overture_road` and `missing_overture_road`.
 - **Source:** `labels` or `overture`.
 
 The filtered queue keeps the usual order. A flag type or a source filter leaves out every tile. To see the whole queue again, set each filter back to its "Any" value.
@@ -113,7 +113,7 @@ A brown triangle where two roads cross at a point that is not a vertex of both.
 - **The roads meet at a junction.** Add a shared vertex at the crossing by hand, then press `R`.
 - **One road is a bridge or an underpass.** Press `N`.
 
-### `missing?`
+### `additional_overture_road`
 
 A red area where Overture has a road and the labels have none within 15 m.
 
@@ -122,7 +122,7 @@ A red area where Overture has a road and the labels have none within 15 m.
 `R` alone adds no road. The panel never copies Overture, because its licence forbids it. So `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `N`.
 
-### `phantom?`
+### `missing_overture_road`
 
 A purple area over a stretch of label with no Overture road within 15 m.
 
@@ -132,7 +132,7 @@ A purple area over a stretch of label with no Overture road within 15 m.
 
 If none of the named rows lies wholly inside the area, `R` writes nothing. The panel shows the refusal in red and tells you to mark the flag `needs_qgis`. Press `Q`, then split the road in QGIS and delete the phantom piece.
 
-!!! note "Screenshot: the panel on a phantom? flag, with the purple area outlined in yellow"
+!!! note "Screenshot: the panel on a missing_overture_road flag, with the purple area outlined in yellow"
 
 ### Temporal mismatch
 
@@ -157,7 +157,7 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | --- | --- | --- |
 | `A` | Proposal | Accept. The connector becomes an added road |
 | `X` | Proposal | Reject. The connector is removed |
-| `R` | Flag | Real. On a `stub` or `phantom?` flag, it also deletes the named roads |
+| `R` | Flag | Real. On a `stub` or `missing_overture_road` flag, it also deletes the named roads |
 | `N` | Flag | Not a defect |
 | `Q` | Proposal or flag | Needs QGIS. Leaves the fix for plain QGIS editing |
 | `T` | Kept tile | Reviewed, with the note if you typed one |
@@ -192,7 +192,7 @@ To delete part of a road:
 
 1. Press `C`, then click the road where the part you want to delete starts. The road is cut in two there, and the panel switches to **Pick road**.
 2. Click the piece you want to delete. It is selected.
-3. Check the **Defect** list. On a `stub`, `gap`, `missing?` or `phantom?` flag, it starts on that defect.
+3. Check the **Defect** list. On a `stub`, `gap`, `additional_overture_road` or `missing_overture_road` flag, it starts on that defect.
 4. Press `D`. The piece becomes `deleted`. The rest of the same raw road is shorter than its raw road now, so a `kept` piece of it becomes `modified` with the same defect.
 
 To cut out a middle part, cut the road twice, once at each end of the part.
@@ -232,8 +232,8 @@ After a decision, the panel goes to the next item in queue order, even one that 
 Mark an item `needs_qgis` with `Q` when one key cannot fix it:
 
 - a connector that runs along the wrong line
-- a misaligned road under a `phantom?` flag
-- a `phantom?` flag that `R` refuses
+- a misaligned road under a `missing_overture_road` flag
+- a `missing_overture_road` flag that `R` refuses
 - a case you are unsure about and want to come back to
 
 A `needs_qgis` item counts as done, so the queue moves on. On the map, the flag keeps its type colour and its label reads, for example, "stub · needs_qgis". A flag decided `real` or `not_defect` turns grey.

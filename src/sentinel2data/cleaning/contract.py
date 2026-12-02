@@ -25,7 +25,14 @@ DEFECTS = ("gap", "stub", "misalignment", "phantom", "missing", "temporal")
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
 # rows; write single-part geometries).
-FLAG_TYPES = ("gap", "stub", "duplicate", "crossing", "missing?", "phantom?")
+FLAG_TYPES = (
+    "gap",
+    "stub",
+    "duplicate",
+    "crossing",
+    "additional_overture_road",
+    "missing_overture_road",
+)
 # Where a flag's evidence comes from: the labels alone, or the second source.
 FLAG_SOURCES = ("labels", "overture")
 PENDING = "pending"
