@@ -218,3 +218,10 @@ def test_the_command_line_validator_exits_1_and_prints_the_violations(dataset, c
     (dataset / "manifest.json").unlink()
     assert main([str(dataset), "--quick"]) == 1
     assert "manifest-missing" in capsys.readouterr().out
+
+
+def test_a_split_without_its_csv_is_one_violation(dataset):
+    (dataset / "splits" / "val.csv").unlink()
+    report = rosa_contract.validate(dataset, quick=True)
+    assert rules(report) == ["split-missing"]
+    assert report.violations[0].file == "splits/val.csv"

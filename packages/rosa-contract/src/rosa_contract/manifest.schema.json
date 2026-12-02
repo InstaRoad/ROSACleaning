@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/InstaRoad/ROSACleaning/blob/main/packages/rosa-contract/src/rosa_contract/manifest.schema.json",
+  "$id": "https://raw.githubusercontent.com/InstaRoad/ROSACleaning/main/packages/rosa-contract/src/rosa_contract/manifest.schema.json",
   "title": "ROSA dataset manifest, contract 1.x",
   "description": "manifest.json at the root of a tiled ROSA dataset. Consumers must ignore fields they do not know.",
   "type": "object",

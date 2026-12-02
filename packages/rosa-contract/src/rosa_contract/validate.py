@@ -58,6 +58,7 @@ RULES: dict[str, tuple[Level, str]] = {
     "tile-name": ("quick", "a tile name does not match <zone>_r<row>_c<col>"),
     "artifact-path": ("quick", "a metadata path is not <split>/<folder>/<tile><extension>"),
     "artifact-missing": ("quick", "one of a tile's five files does not exist"),
+    "split-missing": ("quick", "a split in the metadata table has no split CSV"),
     "split-tile-unknown": ("quick", "a split CSV row names a tile that is not in the metadata table"),
     "band-count": ("full", "the imagery has a different band count from the manifest"),
     "band-names": ("full", "the imagery band names or their order differ from the manifest"),
@@ -338,6 +339,10 @@ def _is_utm(crs) -> bool:
 
 def _split_violations(root: Path, metadata: pd.DataFrame | None) -> Iterator[Violation]:
     known = set(metadata["image_path"]) if metadata is not None else None
+    if metadata is not None:
+        for split in sorted(set(metadata["split_set"])):
+            if not (root / SPLITS_DIR / f"{split}.csv").is_file():
+                yield Violation("split-missing", f"{SPLITS_DIR}/{split}.csv", f"no CSV for split {split!r}")
     for csv in sorted((root / SPLITS_DIR).glob("*.csv")):
         file = f"{SPLITS_DIR}/{csv.name}"
         try:

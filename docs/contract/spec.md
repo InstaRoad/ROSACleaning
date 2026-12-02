@@ -213,6 +213,7 @@ The quick check reads the manifest, the metadata table and the split CSVs, and c
 | `tile-name` | quick | A tile name does not match `<zone>_r<row>_c<col>`. |
 | `artifact-path` | quick | A metadata path is not `<split>/<folder>/<tile><extension>`. |
 | `artifact-missing` | quick | One of a tile's five files does not exist. |
+| `split-missing` | quick | A split in the metadata table has no split CSV. |
 | `split-tile-unknown` | quick | A split CSV row names a tile that is not in the metadata table. |
 | `band-count` | full | The imagery has a different number of bands from the manifest. |
 | `band-names` | full | The imagery band names, or their order, differ from the manifest. |
