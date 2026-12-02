@@ -1,4 +1,4 @@
-# GeoSAMRoad docs
+# ROSACleaning docs
 
 These docs show you how to clean the ROSA road labels and how the pipeline behind them works.
 

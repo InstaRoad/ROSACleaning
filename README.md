@@ -5,7 +5,7 @@ There is growing interest in utilising medium-resolution satellite imagery in mo
 
 ## Documentation
 
-Guides for cleaning the ROSA road labels, and explainers on how the pipeline works: <https://kelviy.github.io/GeoSAMRoad/>
+Guides for cleaning the ROSA road labels, and explainers on how the pipeline works: <https://instaroad.github.io/ROSACleaning/>
 
 ## Getting Started
 
