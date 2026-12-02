@@ -29,7 +29,7 @@ class ReviewQueuePlugin:
             return
         self.client = ReviewClient(python)
         self.panel = ReviewPanel(
-            self.iface.mapCanvas(), self.client, self.iface.mainWindow()
+            self.iface.mapCanvas(), self.client, self.iface.mainWindow(), self.iface
         )
         self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
         self.action = self.panel.toggleViewAction()
@@ -47,6 +47,7 @@ class ReviewQueuePlugin:
         project.readProject.disconnect(self._project_opened)
         project.cleared.disconnect(self._project_closed)
         self.iface.removePluginMenu(MENU, self.action)
+        self.panel.release_tools()
         self.iface.removeDockWidget(self.panel)
         self.panel.deleteLater()
         self.panel = None

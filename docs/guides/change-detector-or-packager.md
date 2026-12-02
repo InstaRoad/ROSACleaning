@@ -61,6 +61,18 @@ The packager always rewrites `<zone>.qgs` and `<zone>_s2_rgbnir.tif`. A layer or
 
 `raw_id` depends only on each road's clipped geometry and its road class. Repackaging from the same baseline gives the same `raw_id` values.
 
+## Refresh a zone's project
+
+A zone's `<zone>.qgs` is written when the zone is packaged, so it holds the styling, value lists and flag categories of that moment. After a change to `cleaning/qgis_project.py`, a new flag type or a changed label, a zone packaged earlier keeps its old project. A flag whose type the project has no category for is not drawn at all. Repackaging would fix it, but it rebuilds the labels and refuses a zone that holds cleaning work, so write the projects again instead:
+
+```bash
+python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
+```
+
+`--zone <zone>` limits it to one zone; repeat the option for several. It replaces only `<zone>.qgs` and reads the GeoPackage only for its field names, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
+
+Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone whose GeoPackage has a `-wal` file, prints `Refused <zone>: <reason>`, rewrites the other zones and exits with code 1.
+
 ## Tune a detector
 
 Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.yaml`. The file has one section per detector, `gap`, `stub`, `duplicate`, `crossing` and `overture`, plus two shared tolerances. Each section has `enabled` and `hidden`. `enabled` runs the detector. `hidden` still writes its flags, but leaves them out of the review queue.
@@ -102,7 +114,7 @@ The review queue reads `hidden` from the zone's latest run. After you change `hi
 A detector is a function that reads one zone and the config and returns its flags. The [detectors explainer](../explainers/detectors.md) describes the detectors that exist and how the runner merges their flags. All the code named below is in `src/sentinel2data/cleaning/`.
 
 1. **Write the function** in `detectors.py`, with the `Detector` signature `(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame`. A `Zone` holds:
-    - `roads`, the label rows with status `kept`, `modified` or `added`, one 2D LineString each, indexed by labels fid, with their `raw_id`.
+    - `roads`, the `raw_labels` rows, one 2D LineString each, indexed by raw_labels fid, with their `raw_id`. This is the snapshot from before any cleaning. Detectors never read the `labels` that annotators edit, so a correction never changes a flag.
     - `kept_area`, the union of the kept tiles. Use `zone.in_kept_tiles` to keep only flags that lie inside or touch a kept tile.
     - `boundary`, the zone outline. Use `zone.on_boundary` to skip ends that the zone edge cut.
 

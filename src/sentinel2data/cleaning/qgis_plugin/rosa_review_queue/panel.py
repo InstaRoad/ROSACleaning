@@ -1,12 +1,14 @@
 """The docked review queue panel: one key per decision, over the review
 service. It holds no review logic: every key sends one request and the panel
-shows the state that comes back."""
+shows the state that comes back. Its road tools edit the labels layer in
+QGIS's edit buffer (see ``roads``)."""
 
-from qgis.core import QgsApplication
-from qgis.PyQt.QtCore import QEvent, Qt
+from qgis.core import QgsApplication, QgsTolerance
+from qgis.PyQt.QtCore import QEvent, Qt, QTimer
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDockWidget,
     QFormLayout,
     QGridLayout,
@@ -17,11 +19,12 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
+from . import roads
 from .client import ReviewClient, ServiceError
-from .zone import HandEditsNotSaved, Zone
+from .zone import LABELS, RAW_LABELS, HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
-# What it does is a decision for a flag, or "tile", "back" or "forward".
+# What it does is a decision for a flag, "tile", or one of MOVES.
 ACTIONS = {
     "A": ("Accept", ("proposal",), "real"),
     "X": ("Reject", ("proposal",), "not_defect"),
@@ -29,12 +32,47 @@ ACTIONS = {
     "N": ("Not a defect", ("flag",), "not_defect"),
     "Q": ("Needs QGIS", ("proposal", "flag"), "needs_qgis"),
     "T": ("Reviewed", ("tile",), "tile"),
-    "B": ("Back", ("proposal", "flag", "tile", None), "back"),
-    "F": ("Forward", ("proposal", "flag", "tile"), "forward"),
+    ",": ("Previous item", ("proposal", "flag", "tile", None), "previous"),
+    ".": ("Next item", ("proposal", "flag", "tile"), "next"),
+    "B": ("Back to undone", ("proposal", "flag", "tile"), "back"),
+    "F": ("Forward to undone", ("proposal", "flag", "tile"), "forward"),
 }
+
+# Moves write nothing: previous and next step one item, back and forward
+# step to the nearest item not done.
+MOVES = ("previous", "next", "back", "forward")
 
 # Turns the Sentinel-2 RGB on or off.
 S2_KEY = "S"
+
+# Road tool key -> button label. Cut and pick are map tools; keep and delete
+# act on the picked labels rows.
+ROAD_KEYS = {
+    "C": "Cut road",
+    "P": "Pick road",
+    "K": "Keep piece",
+    "D": "Delete piece",
+    "L": "Draw road",
+}
+MAP_TOOL_KEYS = ("C", "P", "L")
+# Road tool key -> (row, column, columns spanned) in the panel's grid.
+ROAD_GRID = {
+    "C": (0, 0, 1),
+    "P": (0, 1, 1),
+    "K": (1, 0, 1),
+    "D": (1, 1, 1),
+    "L": (2, 0, 2),
+}
+
+# The contract's defects (``contract.DEFECTS``), for the road tools.
+DEFECTS = ("gap", "stub", "misalignment", "phantom", "missing", "temporal")
+# Flag type -> the defect the road tools offer first on that flag.
+FLAG_DEFECTS = {
+    "gap": "gap",
+    "stub": "stub",
+    "missing?": "missing",
+    "phantom?": "phantom",
+}
 
 FILTER_LABELS = {
     "kind": "Any kind",
@@ -44,11 +82,18 @@ FILTER_LABELS = {
 
 
 class ReviewPanel(QDockWidget):
-    def __init__(self, canvas, client: ReviewClient, parent=None):
+    def __init__(self, canvas, client: ReviewClient, parent=None, iface=None):
         super().__init__("ROSA review queue", parent)
         self.setObjectName("RosaReviewQueuePanel")
         self.canvas = canvas
         self.client = client
+        # QGIS's interface, for its Add Line Feature tool. None in tests.
+        self.iface = iface
+        # The labels layer whose added roads the panel watches, and whether
+        # the annotator is drawing with the panel's Draw road.
+        self._labels = None
+        self._drawing = False
+        self._draw_tool = None
         self.zone: Zone | None = None
         self.state: dict | None = None
 
@@ -72,9 +117,23 @@ class ReviewPanel(QDockWidget):
             self.annotator_label,
             self.item_label,
             self.position_label,
-            self.progress_label,
         ):
             layout.addWidget(label)
+
+        # Jump to any item of the queue: pick it from the list, or type part
+        # of its name ("#12", "stub") and pick a match.
+        self.jump = QComboBox()
+        self.jump.setEditable(True)
+        self.jump.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.jump.setMaxVisibleItems(20)
+        self.jump.lineEdit().setPlaceholderText("Jump to item: #flag number or type")
+        completer = self.jump.completer()
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.jump.activated.connect(self._jump)
+        self._entries: list = []
+        layout.addWidget(self.jump)
+        layout.addWidget(self.progress_label)
 
         buttons = QGridLayout()
         self.buttons = {}
@@ -96,6 +155,33 @@ class ReviewPanel(QDockWidget):
         self.show_s2.toggled.connect(lambda _: self._show())
         layout.addWidget(self.show_s2)
 
+        # Road tools: cut a road with one click, pick a piece, keep or delete it.
+        layout.addWidget(QLabel("<b>Edit roads</b>"))
+        road_buttons = QGridLayout()
+        self.road_buttons = {}
+        for key, text in ROAD_KEYS.items():
+            button = QPushButton(f"{text} ({key})")
+            button.clicked.connect(lambda _=False, k=key: self.road(k))
+            button.setCheckable(key in MAP_TOOL_KEYS)
+            row, column, span = ROAD_GRID[key]
+            road_buttons.addWidget(button, row, column, 1, span)
+            self.road_buttons[key] = button
+        layout.addLayout(road_buttons)
+        self.defect = QComboBox()
+        for defect in DEFECTS:
+            self.defect.addItem(defect, defect)
+        self.defect.setCurrentText("phantom")
+        defect_row = QFormLayout()
+        defect_row.addRow("Defect", self.defect)
+        layout.addLayout(defect_row)
+        self.tools = {}
+        if canvas is not None:
+            self.tools = {
+                "C": roads.ClickTool(canvas, self._cut_at),
+                "P": roads.ClickTool(canvas, self._pick_at),
+            }
+            canvas.mapToolSet.connect(self._tool_changed)
+
         filters = QFormLayout()
         self.filters = {}
         for field, label in FILTER_LABELS.items():
@@ -116,28 +202,41 @@ class ReviewPanel(QDockWidget):
         layout.addStretch()
         self.body = body
         self.setWidget(body)
-        # The keys work while the panel has focus, except in the note field.
+        # The keys work while the panel has focus, except in the note field
+        # and the jump list, where they are typed.
         for widget in (body, *body.findChildren(QWidget)):
-            if widget is not self.note:
+            if widget is not self.note and not (
+                widget is self.jump or self.jump.isAncestorOf(widget)
+            ):
                 widget.installEventFilter(self)
+        self.jump.lineEdit().installEventFilter(self)
         self.bind(None)
 
     def eventFilter(self, watched, event):  # QObject calls it by this name
         """Take the panel's keys before QGIS's own shortcuts see them. QGIS
         binds S, T and R window-wide, and Qt fires neither of two shortcuts
         that match one key, so the panel claims the key instead: accepting the
-        ShortcutOverride makes Qt deliver it as a key press."""
+        ShortcutOverride makes Qt deliver it as a key press.
+
+        In the jump list's text, a click selects the whole entry, so typing
+        replaces it, and every key is typed."""
+        if watched is self.jump.lineEdit():
+            if event.type() == QEvent.Type.FocusIn:
+                QTimer.singleShot(0, watched.selectAll)
+            return super().eventFilter(watched, event)
         if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return super().eventFilter(watched, event)
         key = event.text().upper()
         if event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier or (
-            key not in ACTIONS and key != S2_KEY
+            key not in ACTIONS and key not in ROAD_KEYS and key != S2_KEY
         ):
             return super().eventFilter(watched, event)
         event.accept()
         if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
             if key == S2_KEY:
                 self.show_s2.toggle()
+            elif key in ROAD_KEYS:
+                self.road(key)
             else:
                 self.act(key)
         return True
@@ -149,6 +248,7 @@ class ReviewPanel(QDockWidget):
     def bind(self, zone: Zone | None):
         """Work on ``zone``, or show that no zone project is open."""
         self.zone = zone
+        self._watch_labels(zone)
         self.state = None
         self.zone_label.setText(
             f"<b>{zone.name}</b>" if zone else "Open a zone project (<zone>.qgs)."
@@ -163,6 +263,172 @@ class ReviewPanel(QDockWidget):
     def refresh(self):
         self._send("state")
 
+    def road(self, key: str):
+        """Run road tool ``key``: switch to the cut or pick map tool, or keep
+        or delete the picked labels rows."""
+        if self.zone is None:
+            return
+        if key == "L":
+            self._draw()
+            return
+        if key in MAP_TOOL_KEYS:
+            if key in self.tools:
+                self.canvas.setMapTool(self.tools[key])
+                self._say(
+                    "Click a road to cut it there."
+                    if key == "C"
+                    else "Click a road piece to pick it."
+                )
+            return
+        labels = self.zone.project.mapLayer(LABELS)
+        picked = labels.selectedFeatureIds()
+        defect = self.defect.currentData()
+        try:
+            if key == "D":
+                others = roads.mark_deleted(labels, picked, defect, self.annotator)
+                text = f"Deleted road row(s) {_ids(picked)} as {defect}."
+                if others:
+                    text += (
+                        f" The rest of its raw road, row(s) {_ids(others)}, is "
+                        f"now modified, as {defect}."
+                    )
+            else:
+                raw = self.zone.project.mapLayer(RAW_LABELS)
+                changed = roads.mark_kept(labels, raw, picked, defect, self.annotator)
+                text = (
+                    "Kept: "
+                    + ", ".join(f"row {f} is {s}" for f, s in changed.items())
+                    + "."
+                    if changed
+                    else f"Road row(s) {_ids(picked)} are already roads."
+                )
+        except roads.RoadEditError as exc:
+            self._say(str(exc), error=True)
+            return
+        labels.triggerRepaint()
+        self._say(f"{text} Saved with your next decision; Ctrl+Z undoes it.")
+
+    def release_tools(self):
+        """Stop using the road map tools, before the plugin unloads."""
+        self._watch_labels(None)
+        if not self.tools:
+            return
+        self.canvas.mapToolSet.disconnect(self._tool_changed)
+        if self.canvas.mapTool() in self.tools.values():
+            self.canvas.unsetMapTool(self.canvas.mapTool())
+
+    def _tool_changed(self, tool, *_):
+        for key, own in self.tools.items():
+            self.road_buttons[key].setChecked(tool is own)
+        if tool is not self._draw_tool or tool is None:
+            self._drawing = False
+        self.road_buttons["L"].setChecked(self._drawing)
+
+    def _draw(self):
+        """Start QGIS's Add Line Feature on the labels layer. The road the
+        annotator finishes gets the panel's defect if its form left it empty."""
+        labels = self.zone.project.mapLayer(LABELS)
+        if self.iface is None or labels is None:
+            return
+        try:
+            roads.start_editing(labels)
+        except roads.RoadEditError as exc:
+            self._say(str(exc), error=True)
+            return
+        self.iface.setActiveLayer(labels)
+        self.iface.actionAddFeature().trigger()
+        self._draw_tool = self.canvas.mapTool()
+        self._drawing = True
+        self.road_buttons["L"].setChecked(True)
+        self._say(
+            "Draw the road from the aerial imagery: click each vertex, right-click "
+            f"to finish, then OK. It is saved as added, {self.defect.currentData()}. "
+            "Never trace Overture."
+        )
+
+    def _watch_labels(self, zone):
+        """Watch the zone's labels layer for roads added while drawing."""
+        if self._labels is not None:
+            try:
+                self._labels.featureAdded.disconnect(self._feature_added)
+            except (TypeError, RuntimeError):  # gone with the old project
+                pass
+        self._labels = zone.project.mapLayer(LABELS) if zone else None
+        if self._labels is not None:
+            self._labels.featureAdded.connect(self._feature_added)
+        self._drawing = False
+
+    def _feature_added(self, fid):
+        if self._drawing:
+            # After QGIS has finished adding it, form values included.
+            QTimer.singleShot(0, lambda: self._fill_drawn(fid))
+
+    def _fill_drawn(self, fid):
+        labels = self._labels
+        if labels is None:
+            return
+        defect = self.defect.currentData()
+        if roads.fill_drawn(labels, fid, defect, self.annotator):
+            labels.triggerRepaint()
+            self._say(
+                f"Drew road row {fid} as added, {defect}. Press R to close the "
+                "flag, or draw another road."
+            )
+
+    def _click_road(self, key, map_point, statuses):
+        """The labels layer, the click in its coordinates, the search
+        tolerance there, and the road row nearest the click, if any."""
+        labels = self.zone.project.mapLayer(LABELS) if self.zone else None
+        if labels is None:
+            return None
+        point = self.tools[key].toLayerCoordinates(labels, map_point)
+        tolerance = QgsTolerance.vertexSearchRadius(labels, self.canvas.mapSettings())
+        road = roads.road_at(labels, point, tolerance, statuses)
+        return labels, point, tolerance, road
+
+    def _cut_at(self, map_point):
+        clicked = self._click_road("C", map_point, roads.ROAD_STATUSES)
+        if clicked is None:
+            return
+        labels, point, tolerance, road = clicked
+        if road is None:
+            self._say("No road there. Click on a road to cut it.", error=True)
+            return
+        try:
+            pieces = roads.cut(labels, road, point, tolerance)
+        except roads.RoadEditError as exc:
+            self._say(str(exc), error=True)
+            return
+        labels.triggerRepaint()
+        # Next, the annotator picks a piece to keep or delete.
+        self.canvas.setMapTool(self.tools["P"])
+        self._say(
+            f"Cut road row {road.id()} into rows {_ids(pieces)}. Click the piece "
+            "to keep or delete."
+        )
+
+    def _pick_at(self, map_point):
+        clicked = self._click_road("P", map_point, None)
+        if clicked is None:
+            return
+        labels, _, _, road = clicked
+        if road is None:
+            labels.removeSelection()
+            self._say("No road there. Click on a road piece to pick it.", error=True)
+            return
+        labels.selectByIds([road.id()])
+        raw = (
+            "added road"
+            if roads.is_null(road["raw_id"])
+            else f"raw_id {road['raw_id']}"
+        )
+        self._say(
+            f"Picked road row {road.id()} ({raw}, {road['status']}). "
+            f"K keeps it, D deletes it as {self.defect.currentData()}."
+        )
+        # So K and D work straight away, without clicking the panel.
+        self.body.setFocus()
+
     def act(self, key: str):
         if self.zone is None or self.state is None:
             return
@@ -172,16 +438,23 @@ class ReviewPanel(QDockWidget):
         if kind not in kinds:
             self._say(f"{key} does not apply to {_kind_name(kind)}.", error=True)
             return
-        if what in ("back", "forward"):
+        if what in MOVES:
             self._send(what)
             return
-        assert item is not None  # only back acts with no item
+        assert item is not None  # only previous acts with no item
         if what == "tile":
             note = self.note.text().strip() or None
             if self._send("review_tile", writes=True, fid=item["fid"], note=note):
                 self.note.clear()
         else:
             self._send("decide", writes=True, fid=item["fid"], decision=what)
+
+    def _jump(self, index: int):
+        """Go to the item picked in the jump list."""
+        if self.zone is None or not 0 <= index < len(self._entries):
+            return
+        kind, fid, _, _ = self._entries[index]
+        self._send("go_to", kind=kind, fid=fid)
 
     def _send(self, op: str, writes: bool = False, **args) -> bool:
         """Send one request and show the state it answers with. A write saves
@@ -213,7 +486,11 @@ class ReviewPanel(QDockWidget):
             return False
         self.state = answer["state"]
         if answer.get("moved") is False:
-            self._say("No item that way.")
+            self._say(
+                "No item left to do that way."
+                if op in ("back", "forward")
+                else "No item that way."
+            )
         elif answer.get("deleted"):
             self._say(f"Deleted label rows {', '.join(map(str, answer['deleted']))}.")
         else:
@@ -246,6 +523,18 @@ class ReviewPanel(QDockWidget):
         for key, (_, kinds, _) in ACTIONS.items():
             self.buttons[key].setEnabled(state is not None and kind in kinds)
         self.note.setEnabled(kind == "tile")
+        self._render_jump(state)
+        for key, button in self.road_buttons.items():
+            button.setEnabled(
+                self.zone is not None
+                and (
+                    key not in MAP_TOOL_KEYS
+                    or key in self.tools
+                    or (key == "L" and self.iface is not None)
+                )
+            )
+        if item is not None and item.get("type") in FLAG_DEFECTS:
+            self.defect.setCurrentText(FLAG_DEFECTS[item["type"]])
         if state is None:
             for label in (self.item_label, self.position_label, self.progress_label):
                 label.setText("")
@@ -273,6 +562,23 @@ class ReviewPanel(QDockWidget):
                     box.addItem(value, value)
                 box.blockSignals(False)
 
+    def _render_jump(self, state: dict | None):
+        """List the queue in the jump list, on the current item. Rewrites
+        only the entries that changed, as most answers change one or none."""
+        entries = state["items"] if state else []
+        self.jump.blockSignals(True)
+        if [e[:2] for e in entries] != [e[:2] for e in self._entries]:
+            self.jump.clear()
+            self.jump.addItems([_entry_text(n, e) for n, e in enumerate(entries)])
+        else:
+            for n, (new, old) in enumerate(zip(entries, self._entries)):
+                if new != old:
+                    self.jump.setItemText(n, _entry_text(n, new))
+        self._entries = entries
+        self.jump.setEnabled(bool(entries))
+        self.jump.setCurrentIndex(state["index"] if state and state["item"] else -1)
+        self.jump.blockSignals(False)
+
     def _say(self, text: str, error: bool = False):
         self.message.setStyleSheet("color: #c0392b;" if error else "")
         self.message.setText(text)
@@ -295,3 +601,18 @@ def _describe(item: dict | None) -> str:
         f"<b>{what}: {item['type']}</b> from {item['detector']} ({item['source']}), "
         f"flag {item['fid']}, {item['decision']}"
     )
+
+
+def _entry_text(n: int, entry: list) -> str:
+    """A jump list entry, numbered as the panel counts items and named as the
+    map labels flags: "3. #12 not_a_road? · real"."""
+    kind, fid, name, status = entry
+    if kind == "tile":
+        text = f"{n + 1}. Tile {name}"
+    else:
+        text = f"{n + 1}. #{fid} {name}" + (" (proposal)" if kind == "proposal" else "")
+    return text + (f" · {status}" if status and status != "pending" else "")
+
+
+def _ids(fids) -> str:
+    return ", ".join(map(str, fids))

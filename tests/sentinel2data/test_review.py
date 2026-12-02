@@ -149,6 +149,45 @@ def add_phantom_flag(zone, area, raw_ids):
     return int(read(zone, "flags").index.to_numpy().max())
 
 
+def add_missing_flag(zone, area):
+    """Append a pending ``missing?`` flag over ``area``, the way the
+    second-source detector writes one. Returns its fid."""
+    flag = {name: None for name in FLAG_FIELDS}
+    flag |= {
+        "flag_key": "overture:missing?:@test",
+        "type": "missing?",
+        "detector": "overture",
+        "source": "overture",
+        "decision": "pending",
+    }
+    row = gpd.GeoDataFrame([flag], geometry=[area], crs=read(zone, "labels").crs)
+    pyogrio.write_dataframe(row.astype(FLAG_FIELDS), zone, layer="flags", append=True)
+    return int(read(zone, "flags").index.to_numpy().max())
+
+
+def test_real_on_a_missing_flag_needs_a_road_drawn_inside_it(zone):
+    labels = read(zone, "labels")
+    road = labels.index[0]
+    fid = add_missing_flag(zone, labels.geometry.iloc[0].buffer(15.0).envelope)
+
+    # Only the raw road, still kept, lies inside: nothing was drawn.
+    with pytest.raises(review.NoRoadDrawn):
+        review.decide_flag(zone, fid, "real", annotator="Thandi")
+    assert read(zone, "flags").loc[fid, "decision"] == "pending"
+
+    with review._writing(zone) as con:  # as QGIS saves a drawn road
+        con.execute("UPDATE labels SET status = 'added' WHERE fid = ?", (int(road),))
+    review.decide_flag(zone, fid, "real", annotator="Thandi")
+    assert read(zone, "flags").loc[fid, "decision"] == "real"
+
+
+def test_not_defect_on_a_missing_flag_needs_no_road(zone):
+    labels = read(zone, "labels")
+    fid = add_missing_flag(zone, labels.geometry.iloc[0].buffer(15.0).envelope)
+    review.decide_flag(zone, fid, "not_defect", annotator="Thandi")
+    assert read(zone, "flags").loc[fid, "decision"] == "not_defect"
+
+
 def split_dead_end(zones, shared_synthetic_zone):
     """The two rows of the 720 m dead-end Street: (long row, 20 m last row),
     each with its raw_id."""
@@ -553,6 +592,18 @@ def test_going_back_from_the_first_item_or_forward_from_the_last_stays_put(zone)
     assert review.go_back(zone) == queue[-1]
     assert review.go_forward(zone) is None
     assert review.current_item(zone) == queue[-1]
+
+
+def test_going_to_an_item_stores_it_as_the_position_until_a_decision(zone):
+    queue = review.build_queue(zone)
+    assert review.go_to(zone, queue[4].kind, queue[4].fid) == queue[4]
+    assert review.current_item(zone) == queue[4]
+    assert review.go_back(zone) == queue[3]
+    review.decide_flag(zone, queue[3].fid, "not_defect", annotator="Thandi")
+    assert review.current_item(zone) == queue[0]
+    tile = next(i for i in queue if i.kind == "tile")
+    with pytest.raises(ValueError, match="no tile"):
+        review.go_to(zone, "tile", tile.fid, review.QueueFilter(kind="flag"))
 
 
 def test_going_back_under_a_filter_steps_through_the_filtered_queue(zone):

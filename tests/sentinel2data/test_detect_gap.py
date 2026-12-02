@@ -209,22 +209,35 @@ def test_a_tighter_gap_distance_removes_the_pending_flag_and_its_proposal(
     assert proposed(zones).empty
 
 
-def test_a_pending_proposal_is_refreshed_when_the_road_it_ends_on_moves(zones):
+def test_a_pending_proposal_is_refreshed_when_its_connector_changes(zones, tmp_path):
     through, branch = zone_line((150, 8), (240, 8)), zone_line((195, 24), (195, 9.5))
     add_roads(zones, through, branch)
     run_detect(zones)
-    # Redraw the through road 10 m further away. Added rows have no raw_id, so
-    # the flag key stays the same.
-    labels = read_labels(zones)
-    (old_fid,) = labels.index[labels.geometry.hausdorff_distance(through) < 1e-3]
-    update_in_place(zones, "labels", "status", "deleted", [old_fid])
-    add_roads(zones, zone_line((150, 7), (240, 7)))
-    run_detect(zones)
+    # A snap distance past the through road's west end, 450 m from the nearest
+    # point, moves the connector's tip. The flag key stays the same.
+    run_detect(
+        zones,
+        "--detector-config",
+        config_with(tmp_path / "snap.yaml", gap={"snap_to_end_m": 500.0}),
+    )
 
     flags = flags_at(gap_flags(zones), Point(branch.coords[-1]))
     assert len(flags) == 1
-    assert linked_proposal(zones, flags.iloc[0]).length == 25.0
+    assert linked_proposal(zones, flags.iloc[0]).coords[-1][:2] == through.coords[0]
     assert len(proposed(zones)) == len(gap_flags(zones))
+
+
+def test_deleting_a_road_in_the_labels_leaves_a_pending_proposal_as_it_is(zones):
+    through, branch = zone_line((150, 8), (240, 8)), zone_line((195, 24), (195, 9.5))
+    add_roads(zones, through, branch)
+    run_detect(zones)
+    before = proposed(zones)
+    labels = read_labels(zones)
+    (old_fid,) = labels.index[labels.geometry.hausdorff_distance(through) < 1e-3]
+    update_in_place(zones, "labels", "status", "deleted", [old_fid])
+
+    run_detect(zones)
+    assert_frame_equal(proposed(zones), before)
 
 
 def test_a_proposal_an_annotator_saved_survives_a_rerun_that_no_longer_finds_it(

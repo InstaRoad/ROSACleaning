@@ -127,9 +127,13 @@ def flag_looks(layer, types, decisions):
     context.setExpressionContext(layer.createExpressionContext())
     renderer.startRender(context, layer.fields())
     looks = {}
+    fid = 0
     for flag_type in types:
         for decision in decisions:
+            fid += 1
             feat = QgsFeature(layer.fields())
+            # The label expression reads $id, so a probe needs a feature id.
+            feat.setId(fid)
             feat.setAttribute("type", flag_type)
             feat.setAttribute("decision", decision)
             context.expressionContext().setFeature(feat)
@@ -137,6 +141,7 @@ def flag_looks(layer, types, decisions):
             keys = renderer.legendKeysForFeature(feat, context)
             legend = {i.ruleKey(): i.label() for i in renderer.legendSymbolItems()}
             looks[f"{flag_type}/{decision}"] = {
+                "fid": fid,
                 "class": [legend[k] for k in keys],
                 "colour": symbol.color().name() if symbol else None,
                 "shape": symbol.symbolLayer(0).shape().name if symbol and hasattr(symbol.symbolLayer(0), "shape") else None,

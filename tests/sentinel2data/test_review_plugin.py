@@ -174,6 +174,30 @@ def test_the_panel_keys_win_over_qgis_window_shortcuts_but_not_in_the_note(
     }
 
 
+def test_the_road_tools_cut_with_one_click_then_delete_and_keep_a_piece(qgis_check):
+    roads = qgis_check["roads"]
+    assert roads["cut_tool_on"] and roads["pick_tool_after_cut"]
+    assert roads["pieces"] == 2 and roads["lengths_add_up"]
+    assert roads["picked_one_piece"]
+    # The deleted piece takes the defect; the rest of the raw road is
+    # shorter now, so it is modified with the same defect.
+    assert roads["after_delete"] == [["deleted", "stub"], ["modified", "stub"]]
+    # Kept again, the piece is not its whole raw road, so it is modified.
+    assert roads["after_keep"] == [["modified", "stub"], ["modified", "stub"]]
+    assert roads["after_undo"] == roads["after_delete"]
+    assert roads["saved"]
+    assert roads["stored"] == roads["after_delete"]
+
+
+def test_a_road_drawn_from_the_panel_takes_the_panels_defect(qgis_check):
+    assert qgis_check["draw"] == {
+        "button_enabled": False,  # no QGIS interface in this check
+        "filled": "missing",
+        "own_defect": "temporal",
+        "not_drawing_null": True,
+    }
+
+
 def test_a_selected_area_flag_is_outlined_not_filled(qgis_check):
     assert qgis_check["area_selection"] == {
         "default_hides_inside": True,

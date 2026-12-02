@@ -14,7 +14,7 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 
 | Layer | What it is | How it is drawn |
 | --- | --- | --- |
-| **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its type, then its decision once it has one, for example `stub · real`. |
+| **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid, its type, then its decision once it has one, for example `#12 stub · real`. The fid is the number the review panel names the flag by. |
 | **Flags (areas)** | Area flags from the second source: `missing?` and `phantom?`. | `missing?` is a red box and `phantom?` a purple box, each with a light fill. |
 | **Labels** | The layer you edit. One row per road. | Coloured by `status`. `kept` is blue, `modified` orange and `added` green. `deleted` is a grey dashed line. `proposed` is a magenta dashed line. |
 | **Raw labels** | The frozen baseline. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
@@ -84,6 +84,9 @@ There are three ways to open the form:
 ### Cut a road with Split Features
 
 **Split Features** cuts one row into two rows. Both pieces keep every attribute of the original row, `raw_id` included. You need it to delete or move only part of a road.
+
+!!! tip "Faster from the review queue panel"
+    The panel's **Cut road** button (`C`) cuts a road with one click, and **Delete piece** (`D`) sets the piece you pick to `deleted` and the rest of the raw road to `modified`. See [Edit roads from the panel](review-with-plugin.md#edit-roads-from-the-panel).
 
 1. Turn editing on for **Labels**.
 2. Select **Edit > Edit Geometry > Split Features**, or click the **Split Features** button on the **Advanced Digitizing** toolbar.

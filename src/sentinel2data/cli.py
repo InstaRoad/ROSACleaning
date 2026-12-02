@@ -197,6 +197,46 @@ def detect(
 
 
 @app.command()
+def rewrite_qgis_project(
+    zones_dir: Annotated[
+        Path,
+        typer.Option(help="Directory `package-zones` wrote, one folder per zone"),
+    ],
+    zone: Annotated[
+        Optional[List[str]],
+        typer.Option(help="Zone filename stem to rewrite. Repeat for several; default all zones"),
+    ] = None,
+):
+    """Write each zone's QGIS project again with the current styling. Close the zone in QGIS first."""
+    from sentinel2data.cleaning.packager import (
+        ZoneFolder,
+        ZoneIsOpen,
+        ZoneProjectIncomplete,
+        rewrite_zone_project,
+    )
+
+    zones = _packaged_zones(zones_dir, zone)
+
+    refused = []
+    for name, gpkg in zones.items():
+        try:
+            project = rewrite_zone_project(ZoneFolder(gpkg.parent, name))
+        except (ZoneIsOpen, ZoneProjectIncomplete) as exc:
+            refused.append(name)
+            typer.echo(f"Refused {name}: {exc}", err=True)
+            continue
+        typer.echo(f"Rewrote {project}")
+
+    if refused:
+        typer.echo(
+            f"{len(refused)} project(s) not rewritten (open elsewhere, or missing a file): "
+            f"{', '.join(refused)}",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
+@app.command()
 def progress(
     zones_dir: Annotated[
         Path,

@@ -6,7 +6,7 @@ How the review core in `sentinel2data.cleaning.review` steps an annotator throug
 
 ## Core idea
 
-The review queue is every proposal in the zone, then every other flag, then every kept tile, each swept across the zone in tile order. The annotator works through it one item at a time. A flag is marked `real`, `not_defect` or `needs_qgis`, and a kept tile is marked reviewed, with an optional note. `real` on a stub or `phantom?` flag also deletes the roads it names, so a simple deletion costs one key. `real` on a proposal accepts it, and its connector becomes a road. `not_defect` rejects it, and the connector is removed. A deletion only sets `status = deleted` and never removes a row. The annotator can step back to an earlier item and change its decision, which first undoes what the old decision deleted. The core keeps no state of its own. Every call reads the GeoPackage again, and every decision, deletion log and queue position goes straight into it with the annotator's name, so a crash loses nothing and reopening the zone resumes where the annotator stopped.
+The review queue is every proposal in the zone, then every other flag, then every kept tile, each swept across the zone in tile order. The annotator works through it one item at a time. A flag is marked `real`, `not_defect` or `needs_qgis`, and a kept tile is marked reviewed, with an optional note. `real` on a stub or `phantom?` flag also deletes the roads it names, so a simple deletion costs one key. `real` on a proposal accepts it, and its connector becomes a road. `not_defect` rejects it, and the connector is removed. A deletion only sets `status = deleted` and never removes a row. The annotator can step or jump back to an earlier item and change its decision, which first undoes what the old decision deleted. The core keeps no state of its own. Every call reads the GeoPackage again, and every decision, deletion log and queue position goes straight into it with the annotator's name, so a crash loses nothing and reopening the zone resumes where the annotator stopped.
 
 ## How it works
 
@@ -14,7 +14,7 @@ The review queue is every proposal in the zone, then every other flag, then ever
 2. **Find the current item.** `current_item` is the stored position when that item is in the queue. Otherwise it is the first item that is not done. A flag is done once its decision is anything other than `pending`, `needs_qgis` included. A tile is done once `reviewed` is set.
 3. **Give its extent.** Each item carries a map extent: a flag's bounds grown by `FLAG_MARGIN_M`, 50 m, on every side, or a tile's own bounds.
 4. **Decide a flag.** `decide_flag` writes `decision` and `annotator` on the flag. For `real` on a deleting flag type, it sets the label rows to delete to `status = deleted`, with the matching defect and the annotator, in the same transaction. It returns the labels fids it deleted. On a proposal, `real` accepts it and `not_defect` rejects it, as [Accepting and rejecting proposals](#accepting-and-rejecting-proposals) describes.
-5. **Step back or forward.** `go_back` moves to the item before the current one, and `go_forward` to the item after it. Each stores the new item as the position. Every decision and tile review clears the position, so after a change the annotator is back at the first item not done.
+5. **Move.** `go_back` moves to the item before the current one, and `go_forward` to the item after it. `go_back_to_undone` and `go_forward_to_undone` move to the nearest earlier or later item that is not done. `go_to` moves to the item of a given kind and fid, and refuses one that is not in the filtered queue. `go_past` moves to the item after a given one, done or not, and clears the position after the last item. Each stores the new item as the position. Every decision and tile review clears the position. The review service then calls `go_past`, so in the plugin a decision walks on to the next item in order.
 6. **Review a tile.** `review_tile` sets `reviewed`, `note` and `annotator` on a kept tile. Reviewing it again replaces the annotator. It replaces the note only when a new one is given, so a second review without a note keeps the first note.
 7. **Report progress.** `progress` counts decided flags out of all queued flags and reviewed tiles out of kept tiles. Hidden detectors' flags are not counted. The `progress` command prints one line per zone, for example `Z: 3/9 done, 6 remaining (flags 2/7 decided, kept tiles 1/2 reviewed)`.
 8. **List the `needs_qgis` flags.** `needs_qgis_items` returns every flag marked `needs_qgis`, in queue order, each with a point on it and its extent. The `needs-qgis` command prints one line per flag, for example `Z: flag 12 stub at 512340.0, 6249050.0`, in the zone's CRS.
@@ -26,6 +26,7 @@ The review queue is every proposal in the zone, then every other flag, then ever
 
 - **`stub` deletes every named row.** A stub flag names the rows of one short branch, so all of it goes.
 - **`phantom?` deletes only the named rows that lie wholly inside the flag area.** The second-source detector names every row that holds an unmatched stretch. A long road whose unmatched stretch is a short part of it is named too, and deleting it whole would delete road that Overture does match. So a row that runs outside the area stays `kept`.
+- **`real` on `missing?` needs a drawn road.** The core never adds a road, because the second source's geometry must not be copied. So `decide_flag` refuses `real` on a `missing?` flag with `NoRoadDrawn` unless an `added` or `modified` label row meets the flag's area. Without the check, `R` closed the flag with nothing fixed. A reshaped existing road counts, so a `modified` row that only grazes the area passes too.
 - **Nothing deletable is refused.** If a `phantom?` flag names road rows but none lies inside its area, `decide_flag` writes nothing and raises `NothingToDelete`, whose message says to mark it `needs_qgis`. The annotator then splits the road in QGIS.
 - **Rows already deleted are skipped.** A named row that is no longer a road keeps its own `defect` and `annotator`. If every named row is already deleted, `real` records the decision and deletes nothing.
 
@@ -75,7 +76,7 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 
 ## Details that matter
 
-- **A decision clears the position.** After a change made by going back, the annotator lands on the first item not done again. A step forward past a pending item works as a skip, and the next decision brings the annotator back to the skipped item.
+- **A decision clears the position in the core, and the service moves on.** Through the core or CLI alone, the annotator lands on the first item not done after a decision. Through the plugin, the service then stores the next item in order, so a change made by going back is followed by the items after it, not a jump to the first item not done. A pending item skipped with `.` stays pending until `F` or `B` finds it, or the walk reaches the end of the queue and falls back to the first item not done.
 - **The position names a layer and fid.** `review_position` holds at most one row. A position whose item has left the queue, because a filter or hiding drops it or a re-run removed the flag, is ignored. The annotator then lands on the first item not done. The position is per zone, not per annotator or per filter.
 - **`go_back` when every item is done** goes to the last item. `go_back` at the first item and `go_forward` at the last return None and leave the position as it is.
 - **The review tables are created on first use.** `_ensure_review_tables` creates `flag_deletions`, `review_position`, `proposal_rows` and `connector_vertices` and registers them in `gpkg_contents` as attribute tables, so GDAL and QGIS list them. Zones packaged before KEL-54 need no repackaging.
@@ -124,7 +125,8 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 
 - `cleaning/review.py`, `build_queue`, `FlagItem`, `TileItem`: the queue and its items.
 - `cleaning/review.py`, `QueueFilter`, `hidden_detectors`: filters and hiding.
-- `cleaning/review.py`, `current_item`, `go_back`, `go_forward`, `_store_position`: where the annotator is, stored in `review_position`.
+- `cleaning/review.py`, `current_item`, `go_back`, `go_forward`, `go_back_to_undone`, `go_forward_to_undone`, `go_to`, `go_past`, `_store_position`: where the annotator is, stored in `review_position`.
+- `cleaning/review.py`, `snapshot`, `Snapshot`: one read of the zone, from which the queue, current item, progress and `needs_qgis` list come. The single-purpose functions each take their own snapshot.
 - `cleaning/review.py`, `progress`, `Progress`: how far through.
 - `cleaning/review.py`, `decide_flag`, `_rows_to_delete`, `DELETING_FLAG_TYPES`: flag decisions and the deletion rule.
 - `cleaning/review.py`, `_delete_row`, `_undo_deletions`, `_ensure_review_tables`: the deletion log in `flag_deletions` and its undo.

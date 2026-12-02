@@ -176,7 +176,7 @@ with ReviewClient(service_python) as client:
     panel.body.setFocus()
     app.processEvents()
     before = panel.state["index"]
-    for key in (Qt.Key.Key_S, Qt.Key.Key_B):
+    for key in (Qt.Key.Key_S, Qt.Key.Key_Comma):
         QTest.keyClick(app.focusWidget(), key)
         app.processEvents()
     report["panel_keys"] = {
@@ -188,6 +188,85 @@ with ReviewClient(service_python) as client:
     panel.note.setFocus()
     QTest.keyClicks(panel.note, "SRTB")
     report["panel_keys"]["note"] = panel.note.text()
+
+    # The road tools: cut a kept road with one click at its middle, pick the
+    # first half, delete it, keep it again, then undo the keep.
+    def same_raw(raw_id):
+        return [f for f in labels.getFeatures() if f["raw_id"] == raw_id]
+
+    road = next(
+        f
+        for f in labels.getFeatures()
+        if f["status"] == "kept"
+        and f.geometry().length() > 100
+        and len(same_raw(f["raw_id"])) == 1
+    )
+    line, raw_id = road.geometry(), road["raw_id"]
+    canvas.setExtent(line.boundingBox().buffered(50))
+    panel.road("C")
+    cut_tool_on = canvas.mapTool() is panel.tools["C"]
+    panel._cut_at(line.interpolate(line.length() / 2).asPoint())
+    pieces = same_raw(raw_id)
+    cut_message = panel.message.text()
+    pick_tool_after_cut = canvas.mapTool() is panel.tools["P"]
+    panel._pick_at(line.interpolate(line.length() / 4).asPoint())
+    picked = labels.selectedFeatureIds()
+    panel.defect.setCurrentText("stub")
+    panel.road("D")
+    after_delete = sorted((f["status"], f["defect"]) for f in same_raw(raw_id))
+    panel.road("K")
+    after_keep = sorted((f["status"], f["defect"]) for f in same_raw(raw_id))
+    labels.undoStack().undo()
+    after_undo = sorted((f["status"], f["defect"]) for f in same_raw(raw_id))
+    report["roads"] = {
+        "cut_tool_on": cut_tool_on,
+        "cut_message": cut_message,
+        "pieces": len(pieces),
+        "lengths_add_up": abs(
+            sum(f.geometry().length() for f in pieces) - line.length()
+        )
+        < 1e-6,
+        "pick_tool_after_cut": pick_tool_after_cut,
+        "picked_one_piece": len(picked) == 1 and picked[0] in {f.id() for f in pieces},
+        "after_delete": after_delete,
+        "after_keep": after_keep,
+        "after_undo": after_undo,
+        "saved": labels.commitChanges(),
+        "stored": sorted(
+            stored("SELECT status, defect FROM labels WHERE raw_id = ?", raw_id)
+        ),
+    }
+
+    # Draw road: a road finished while drawing gets the panel's defect when
+    # its form left it empty; one added otherwise is left alone. With no
+    # QGIS interface (as here), the Draw road button is off.
+    def drawn(defect=None):
+        road = QgsFeature(labels.fields())
+        road.setGeometry(
+            QgsGeometry.fromPolylineXY([line.asPolyline()[0], line.asPolyline()[-1]])
+        )
+        road["status"], road["defect"] = "added", defect
+        road["road_class"] = "Other Road"
+        labels.addFeature(road)
+        app.processEvents()
+        return road.id()
+
+    labels.startEditing()
+    panel.defect.setCurrentText("missing")
+    panel._drawing = True
+    filled = labels.getFeature(drawn())["defect"]
+    own_defect = labels.getFeature(drawn("temporal"))["defect"]
+    panel._drawing = False
+    not_drawing = labels.getFeature(drawn())["defect"]
+    report["draw"] = {
+        "button_enabled": panel.road_buttons["L"].isEnabled(),
+        "filled": filled,
+        "own_defect": own_defect,
+        "not_drawing_null": not_drawing is None
+        or (hasattr(not_drawing, "isNull") and not_drawing.isNull()),
+    }
+    labels.rollBack()
+    panel.release_tools()
 
 
 print(json.dumps(report))

@@ -30,10 +30,12 @@ A project that is not a zone project leaves the panel idle. It shows "Open a zon
 The panel shows, from top to bottom:
 
 - the zone name and your name as the annotator
-- the current item, for example "Flag: stub from stub (labels), flag 12, pending"
+- the current item, for example "Flag: stub from stub (labels), flag 12, pending". That number is the
+  flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on
 - the item's place in the queue, for example "Item 4 of 37"
+- the jump list, which lists every item in the queue. See [Jump to an item](#jump-to-an-item)
 - progress: items done, flags decided, kept tiles reviewed, and how many flags are marked `needs_qgis`
-- one button per key, the tile note field, the Sentinel-2 checkbox, the filters and **Reload queue**
+- one button per key, the tile note field, the Sentinel-2 checkbox, the road tools, the filters and **Reload queue**
 
 For each item, the map zooms to it and selects it. A flag gets a 50 m margin on every side. A tile fills the view. A selected area flag or tile is drawn as a yellow outline with no fill, so you can see the imagery inside it.
 
@@ -52,7 +54,15 @@ The filtered queue keeps the usual order. A flag type or a source filter leaves 
 
 Below the filters, the panel lists any hidden detectors. The team lead hides a detector in the detector config, and its flags then stay out of the queue and out of progress. You cannot show a hidden detector from the panel.
 
-**Reload queue** reads the queue again from the zone.
+**Reload queue** reads the queue again from the zone. Use it after you change the zone outside the panel, for example after a `detect` re-run.
+
+## Jump to an item
+
+The jump list below the item's place lists the queue in order, named as the map labels flags, for example `3. #12 not_a_road? · real`. A tile shows as `40. Tile r2c3 · reviewed`. Pick an entry, and the panel goes straight to that item. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. The list follows the filters, so it holds only the filtered queue.
+
+While you type in the jump list, the panel's keys type letters. Picking an item moves focus back to the panel, and the keys work again.
+
+A jump writes no decision. Your next decision takes you on to the item after the one you decided, so to redo a zone from its 4th item, jump to item 4 and keep pressing decision keys.
 
 On each item, the panel turns these layers back on: NGI aerial, raw labels, labels, both flag layers and tiles. A layer you hid comes back on the next item. The Sentinel-2 RGB starts off and follows the checkbox and `S`. It lies above the aerial imagery, so while it is on, it hides the aerial imagery.
 
@@ -107,7 +117,9 @@ A brown triangle where two roads cross at a point that is not a vertex of both.
 
 A red area where Overture has a road and the labels have none within 15 m.
 
-- **The aerial imagery shows a road.** Draw it from the aerial imagery, then press `R`. Never copy the Overture geometry.
+- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The road is saved as `added` with `defect = missing`. Then press `R`. Never copy or trace the Overture geometry.
+
+`R` alone adds no road. The panel never copies Overture, because its licence forbids it. So `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `N`.
 
 ### `phantom?`
@@ -150,8 +162,10 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `Q` | Proposal or flag | Needs QGIS. Leaves the fix for plain QGIS editing |
 | `T` | Kept tile | Reviewed, with the note if you typed one |
 | Enter | Kept tile, in the note field | Reviewed, with the note |
-| `B` | Any | Back to the previous item |
-| `F` | Any | Forward to the next item |
+| `,` | Any | Previous item, one step back in queue order |
+| `.` | Any | Next item, one step forward in queue order |
+| `B` | Any | Back to the nearest earlier item that is not done |
+| `F` | Any | Forward to the nearest later item that is not done |
 | `S` | Any | Sentinel-2 RGB on or off |
 
 Each key also has a button in the panel. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." The panel ignores keys pressed with Ctrl, Alt or Shift, and QGIS gets them.
@@ -161,6 +175,35 @@ Each key also has a button in the panel. A key that does not fit the current ite
 The panel takes its keys only while focus is inside it. While it has focus, its keys come before QGIS's own shortcuts. QGIS binds `S` to snapping, `T` to tracing and `R` to stream digitizing.
 
 A click on the map moves focus to the map. The keys then go back to QGIS, so `S` toggles snapping instead of Sentinel-2. Click the panel again before your next key.
+
+## Edit roads from the panel
+
+The **Edit roads** buttons cut a road and delete or keep a piece of it, without QGIS's editing toolbars. They edit the **Labels** layer and turn editing on for it.
+
+| Key | Button | What it does |
+| --- | --- | --- |
+| `C` | Cut road | Click a road on the map to cut it in two at that point |
+| `P` | Pick road | Click a road piece on the map to select it |
+| `D` | Delete piece | Set the picked piece to `deleted`, with the defect in the **Defect** list |
+| `K` | Keep piece | Make a deleted piece a road again |
+| `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The road you finish is `added`, with the defect in the **Defect** list unless you pick one in its form |
+
+To delete part of a road:
+
+1. Press `C`, then click the road where the part you want to delete starts. The road is cut in two there, and the panel switches to **Pick road**.
+2. Click the piece you want to delete. It is selected.
+3. Check the **Defect** list. On a `stub`, `gap`, `missing?` or `phantom?` flag, it starts on that defect.
+4. Press `D`. The piece becomes `deleted`. The rest of the same raw road is shorter than its raw road now, so a `kept` piece of it becomes `modified` with the same defect.
+
+To cut out a middle part, cut the road twice, once at each end of the part.
+
+`K` undoes a delete. A piece with no raw road becomes `added`. A piece whose line is still its whole raw road becomes `kept` with no defect. Any other piece, such as a cut piece, becomes `modified`. `K` does not change the other pieces back.
+
+After you click on the map, focus goes back to the panel, so `K` and `D` work straight away. The edits go into QGIS's edit buffer. ++ctrl+z++ undoes each cut, delete or keep, and the panel saves them before your next decision. To stop cutting or picking, choose another map tool, such as **Pan Map**.
+
+A cut works only on a road, not on a deleted or proposed row. A click on a road's end cuts nothing, and the panel says so.
+
+!!! note "Screenshot: the Edit roads buttons, and a road cut in two with one piece picked"
 
 ## Saving and undo
 
@@ -175,12 +218,14 @@ Every write records your computer account's full name as the annotator. If the a
 
 To change a decision:
 
-1. Press `B` until you reach the item.
+1. Pick the item in the jump list, or press `,` until you reach it.
 2. Press the key for the new decision.
 
 The panel undoes the old decision first. A road the old `R` deleted comes back, and a connector you accepted turns back into a proposal. A road you edited in QGIS after the old decision keeps your edit.
 
-`B` and `F` write no decision. A decision always takes you to the first item that is not done. So `F` past a pending item skips it, and your next decision brings you back to it.
+`,`, `.`, `B`, `F` and the jump list write no decision.
+
+After a decision, the panel goes to the next item in queue order, even one that is already done. So after you change a decision, you carry on through the items after it. Press `F` to skip ahead to the next item that is not done. After the last item, the panel goes to the first item that is not done, or says that every item is done.
 
 ## Items that need QGIS
 
