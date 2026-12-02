@@ -183,6 +183,10 @@ _Avoid_: Zone bundle, workspace
 Any change an annotator has made to a zone package since it was packaged, including a decision on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
 _Avoid_: Edits, progress
 
+**Migration**:
+Rebuilding a zone package with the current code and carrying the old package's cleaning work into it, after bringing the old package up to the current package version. `migrate-zones` does it for one annotator's zones.
+_Avoid_: Upgrade
+
 **Pending detector output**:
 The flags and proposals a detector has written that no annotator has decided on or edited. A detector run regenerates them, so repackaging may drop them.
 _Avoid_: Draft flags, unreviewed work
