@@ -8,9 +8,14 @@ the cleaning work of its old package over.
    ``PACKAGE_VERSION``. A package newer than the code is refused.
 2. Compares its ``raw_labels`` with the rebuilt one by ``raw_id`` and exact
    geometry, and refuses the zone on any difference.
-3. Writes its ``labels`` into the staged package with their fids, leaving out
-   ``proposed`` rows no annotator saved and no decided flag names, copies the tiles' ``reviewed``,
-   ``note`` and ``annotator``, and writes its decided flags with their fids.
+3. Leaves out the ``proposed`` rows no annotator saved and no decided flag
+   names, and checks the other labels and the tiles with
+   ``migration_checks``. A problem refuses the zone, a warning is listed. A
+   single ``kept`` row whose geometry differs from its raw road gets the raw
+   geometry back.
+4. Writes the labels into the staged package with their fids, copies the
+   tiles' ``reviewed``, ``note`` and ``annotator``, and writes its decided
+   flags with their fids.
 
 Then it runs the detectors on the staged package. ``detect`` never changes a
 decided flag and adds no flag with a key one already has, so a decided flag
@@ -51,6 +56,7 @@ from sentinel2data.cleaning.contract import (
 )
 from sentinel2data.cleaning.detect import detect_zone, find_packaged_zones
 from sentinel2data.cleaning.detectors import DetectorConfig
+from sentinel2data.cleaning.migration_checks import check_carried
 from sentinel2data.cleaning.packager import (
     ZoneFolder,
     ZoneInputs,
@@ -73,15 +79,16 @@ class OldPackage:
     """The parts of an old zone package that are carried over, as read, and
     translated in place by the version steps.
 
-    ``labels``, ``flags`` and each review log are indexed by fid and hold
-    every attribute field. ``labels`` and ``flags`` also hold each row's
-    GeoPackage geometry blob in ``GEOMETRY``, so a carried row's geometry is
-    copied byte for byte.
+    ``labels``, ``tiles``, ``flags`` and each review log are indexed by fid.
+    ``labels``, ``flags`` and the logs hold every attribute field. ``labels``,
+    ``raw`` and ``flags`` also hold each row's GeoPackage geometry blob in
+    ``GEOMETRY``, so a carried row's geometry is copied byte for byte.
     """
 
     version: int
     labels: pd.DataFrame
-    tiles: pd.DataFrame  # tile_id and TILE_WORK_FIELDS
+    raw: pd.DataFrame  # raw_id and GEOMETRY
+    tiles: pd.DataFrame  # tile_id, status and TILE_WORK_FIELDS
     flags: pd.DataFrame
     # The largest labels fid the package ever used, deleted rows included.
     last_label_fid: int
@@ -191,19 +198,21 @@ class LabelSummary:
     modified: int
     added: int
     splits: dict[int, list[str]]  # raw_id -> its piece statuses, in fid order
+    reverted: int = 0  # unchanged rows given their raw geometry back
 
     def lines(self) -> list[str]:
         counts = (
             f"unchanged {self.unchanged}, deleted {self.deleted}, modified {self.modified}, "
-            f"added {self.added}, split {len(self.splits)}"
+            f"added {self.added}, split {len(self.splits)}, reverted {self.reverted}"
         )
         return [counts] + [f"split raw_id {raw_id}: {', '.join(s)}" for raw_id, s in self.splits.items()]
 
 
-def summarise_labels(labels: pd.DataFrame) -> LabelSummary:
+def summarise_labels(labels: pd.DataFrame, reverted: int = 0) -> LabelSummary:
     """Classify carried labels: a row with no ``raw_id`` is added, a raw_id
     with one row is unchanged (``kept``), deleted or modified, and a raw_id
-    with several rows is split."""
+    with several rows is split. ``reverted`` unchanged rows had their raw
+    geometry restored."""
     added, pieces = 0, defaultdict(list)
     rows = labels.sort_index()
     for raw_id, status in zip(rows["raw_id"], rows["status"]):
@@ -218,6 +227,7 @@ def summarise_labels(labels: pd.DataFrame) -> LabelSummary:
         modified=single["modified"],
         added=added,
         splits={raw_id: s for raw_id, s in sorted(pieces.items()) if len(s) > 1},
+        reverted=reverted,
     )
 
 
@@ -229,6 +239,7 @@ class ZoneMigration:
     old_version: int | None = None  # None: no old package, a fresh build
     translations: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     summary: LabelSummary | None = None
     carried_flags: int = 0
     dropped_flags: list[str] = field(default_factory=list)
@@ -240,6 +251,7 @@ class ZoneMigration:
         if self.summary is not None:
             lines += self.summary.lines()
         lines += [f"translated {t}" for t in self.translations]
+        lines += [f"warning: {w}" for w in self.warnings]
         if self.carried_flags:
             lines.append(f"carried over {self.carried_flags} decided flag(s)")
         if self.dropped_flags:
@@ -298,8 +310,6 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> Old
         migration.problems += step.problems
         package.version += 1
     migration.problems += _raw_mismatch(old_gpkg, new_gpkg)
-    if migration.problems:
-        return None
 
     old_labels = package.labels
     # A decided flag keeps its proposed row, saved or not: needs_qgis leaves it unsaved.
@@ -309,9 +319,17 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> Old
         if status == "proposed" and _missing(annotator) and int(fid) not in decided_proposals
     ]
     labels = old_labels.drop(index=unsaved_proposals)
-    migration.summary = summarise_labels(labels)
+    # Checked against the old raw labels: the ones the annotator edited.
+    check = check_carried(labels, package.raw, package.tiles, _tile_statuses(new_gpkg), GEOMETRY)
+    migration.problems += check.problems
+    migration.warnings += check.warnings
+    if migration.problems:
+        return None
+    for fid, blob in check.reverted.items():
+        labels.at[fid, GEOMETRY] = blob
+    migration.summary = summarise_labels(labels, reverted=len(check.reverted))
     migration.problems += _write_rows(new_gpkg, LABELS_LAYER, labels, last_fid=package.last_label_fid)
-    migration.problems += _write_tiles(new_gpkg, package.tiles)
+    _write_tiles(new_gpkg, package.tiles)
     migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.decided_flags())
     return package
 
@@ -358,11 +376,12 @@ def _raw_mismatch(old_gpkg, new_gpkg) -> list[str]:
 
 
 def _read_old(gpkg, version) -> OldPackage:
-    """The old package's labels and flags (with geometry blobs), tiles and
-    review logs. Opened read-only, so the file is never changed."""
+    """The old package's labels, raw labels and flags (with geometry blobs),
+    tiles and review logs. Opened read-only, so the file is never changed."""
     with closing(sqlite3.connect(f"{Path(gpkg).resolve().as_uri()}?mode=ro", uri=True)) as con:
         labels = _read_table(con, LABELS_LAYER)
-        tiles = _read_table(con, TILES_LAYER).reset_index(drop=True)
+        raw = _read_table(con, RAW_LABELS_LAYER)
+        tiles = _read_table(con, TILES_LAYER)
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         flags = _read_table(con, FLAGS_LAYER) if FLAGS_LAYER in tables else pd.DataFrame()
         logs = {table: _read_table(con, table) for table in REVIEW_LOGS if table in tables}
@@ -372,7 +391,14 @@ def _read_old(gpkg, version) -> OldPackage:
         if column not in flags:
             flags[column] = pd.Series(pd.NA, index=flags.index, dtype="object")
     last_fid = max([int(fid) for fid in labels.index] + [int(sequence[0]) if sequence else 0], default=0)
-    return OldPackage(version, labels, tiles.filter(items=["tile_id", *TILE_WORK_FIELDS]), flags, last_fid, logs)
+    tiles = tiles.filter(items=["tile_id", "status", *TILE_WORK_FIELDS])
+    return OldPackage(version, labels, raw.filter(items=["raw_id", GEOMETRY]), tiles, flags, last_fid, logs)
+
+
+def _tile_statuses(gpkg) -> dict[str, str | None]:
+    """tile_id -> status of every tile in ``gpkg``."""
+    with closing(sqlite3.connect(gpkg)) as con:
+        return dict(con.execute(f'SELECT tile_id, status FROM "{TILES_LAYER}"').fetchall())
 
 
 def _read_table(con, table) -> pd.DataFrame:
@@ -435,15 +461,12 @@ def _sql(value):
     return value.item() if hasattr(value, "item") else value
 
 
-def _write_tiles(gpkg, tiles: pd.DataFrame) -> list[str]:
-    """Copy each old tile's review onto the staged tile with its ``tile_id``."""
+def _write_tiles(gpkg, tiles: pd.DataFrame):
+    """Copy each old tile's review onto the staged tile with its ``tile_id``.
+    ``check_carried`` has made sure both packages have the same tiles."""
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
-        known = {tile_id for (tile_id,) in con.execute(f'SELECT tile_id FROM "{TILES_LAYER}"')}
         worked = tiles[tiles["reviewed"].fillna(0).astype(bool) | tiles["note"].notna() | tiles["annotator"].notna()]
-        unknown = sorted(set(worked["tile_id"]) - known)
-        if unknown:
-            return [f"reviewed tile(s) {', '.join(unknown)} are not in the rebuild"]
         con.executemany(
             f'UPDATE "{TILES_LAYER}" SET reviewed = ?, note = ?, annotator = ? WHERE tile_id = ?',
             [
@@ -453,4 +476,3 @@ def _write_tiles(gpkg, tiles: pd.DataFrame) -> list[str]:
                 )
             ],
         )
-    return []

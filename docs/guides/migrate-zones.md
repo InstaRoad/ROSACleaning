@@ -37,9 +37,10 @@ For each zone with an old copy, the command:
 1. Builds the zone fresh into a temporary folder.
 2. Brings the old package up to the current package version. From version 1 it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
-4. Copies the old `labels` rows into the new package with their fids, apart from `proposed` roads that no one saved and no decided flag names. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
-5. Runs `detect`, so new proposals get new fids.
-6. Keeps each decided flag that `detect` found again, with its decision, annotator and the log that lets the review panel undo it. It drops the other decided flags and lists them in the summary.
+4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no decided flag names.
+5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
+6. Runs `detect`, so new proposals get new fids.
+7. Keeps each decided flag that `detect` found again, with its decision, annotator and the log that lets the review panel undo it. It drops the other decided flags and lists them in the summary.
 
 It never changes `--old`. Pending flags are not carried over, because `detect` writes them again.
 
@@ -52,10 +53,11 @@ The command prints a summary for each zone, for example:
 ```text
 B/Train/<zone>:
   migrated from package version 1
-  unchanged 11, deleted 1, modified 1, added 1, split 1
+  unchanged 11, deleted 1, modified 1, added 1, split 1, reverted 1
   split raw_id 3: deleted, kept
   translated defect phantom -> reason missing_overture_road (1 row)
   translated flag type phantom? -> missing_overture_road (2 flag(s), keys rewritten)
+  warning: label fid 4: kept row differs from raw_id 4 (75 m, raw 100 m); reverted to the raw geometry
   carried over 1 decided flag(s)
   dropped 1 decided flag(s): fid 2 missing_overture_road real
 ```
@@ -63,18 +65,32 @@ B/Train/<zone>:
 - `unchanged`, `deleted` and `modified` count the raw roads with one row, by that row's status. `unchanged` is a `kept` row.
 - `added` counts the rows with no `raw_id`.
 - `split` counts the raw roads with two or more rows. A line for each one lists its pieces' statuses in fid order.
+- `reverted` counts the `unchanged` rows that got their raw geometry back. See the warnings below.
 - `translated` lines list each change that the version steps made.
+- `warning` lines list what the command fixed or noticed but did not refuse.
 - `carried over` counts the decided flags that `detect` found again and that kept their decision.
 - `dropped` lists the decided flags that `detect` did not find again, by fid, type and decision.
 
 ## Confirm or fix
 
-If any zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <problem>` for each one, writes nothing and exits with code 1. The problems are:
+If any zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <problem>` for each one, writes nothing and exits with code 1. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
 
 - **The raw labels differ.** The message names each `raw_id` whose geometry differs or that only one side has. The old zone was built from other roads or imagery. Run again with the inputs that built it.
-- **A value has no translation.** For example, `label fid 4: defect 'temporal' has no v2 reason`. Only `phantom`, `missing`, `stub` and `gap` have a v2 reason. Open the old zone in QGIS, clear or fix the value on that fid, and run again.
+- **A value has no translation.** For example, `label fid 4: defect 'temporal' has no v2 reason`. Only `phantom`, `missing`, `stub` and `gap` have a v2 reason. Clear or fix the value on that fid.
+- **`illegal status`.** The status is not `kept`, `modified`, `added`, `deleted` or `proposed`.
+- **`illegal reason`** or **`illegal status/reason pair`.** The reason is not in the label layer standard, or its status does not allow it. `kept` and `proposed` rows have no reason. A changed row may have no reason.
+- **`illegal raw_id`.** A `kept`, `modified` or `deleted` row has no `raw_id`, or one that `raw_labels` lacks.
+- **`removed raw road`.** A raw road has no row left in `labels`. Someone removed the row instead of marking it `deleted`. Restore the row, for example by copying it from `raw_labels`, and set its status to `deleted`.
+- **`bad geometry`.** The row has no geometry, an empty or invalid one, or one that is not a LineString, such as a MultiLineString.
+- **A bad split.** Several rows share a `raw_id`. Each piece must lie within 0.5 m of the raw line, and together the pieces must cover the raw line without overlapping. A gap or overlap of up to 0.5 m passes. The messages are `split piece off the raw line`, `split pieces overlap` and `split pieces leave a gap`.
+- **Tiles differ from the rebuild.** `tile set differs from the rebuild` names the missing or extra tile ids, and `tile status differs from the rebuild` names a tile whose status changed. Both mean the old zone was built from another baseline dataset. `non-boolean reviewed` names a tile whose `reviewed` holds something other than true or false.
 - **The package is newer than the code.** Update your copy of the repo.
 - **The zone is open elsewhere**, or **the zone is already in `--out`**. Close QGIS, or give a fresh `--out`.
+
+These cases are warnings. They are listed in the summary and do not stop the run:
+
+- **A single `kept` row whose line differs from its raw road.** The command puts the raw geometry back and counts the row as `reverted`. A `kept` road must be the raw road. If the annotator meant to change it, mark it `modified` in the old zone and run again. Extra vertices on the raw line, such as the ones an accepted gap proposal adds, are not a difference.
+- **A changed row with no `annotator`.** A `modified`, `added` or `deleted` row, or a piece of a split, has no annotator. The row is carried as it is.
 
 With no problems, the command asks `Write N zone(s) to <out>?`. Answer `y` to write each zone folder to `<out>/<code>/<folder>/<zone>/`. Any other answer writes nothing. Pass `--yes` to skip the question in a script.
 
