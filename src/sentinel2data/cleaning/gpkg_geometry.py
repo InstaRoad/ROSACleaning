@@ -16,6 +16,15 @@ _LITTLE_ENDIAN = 0b1
 _ENVELOPE_XY = 0b10
 
 
+def column(con, table) -> str:
+    """The name of ``table``'s geometry column."""
+    (name,) = con.execute(
+        "SELECT column_name FROM gpkg_geometry_columns WHERE table_name = ?",
+        (table,),
+    ).fetchone()
+    return name
+
+
 def srs_id(blob: bytes) -> int:
     order = "<" if blob[3] & _LITTLE_ENDIAN else ">"
     return struct.unpack(f"{order}i", blob[4:8])[0]

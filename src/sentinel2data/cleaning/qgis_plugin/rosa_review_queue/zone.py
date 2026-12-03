@@ -11,6 +11,8 @@ from qgis.core import (
     QgsRectangle,
     QgsVectorLayer,
 )
+from qgis.gui import QgsHighlight
+from qgis.PyQt.QtGui import QColor
 
 # Layer ids the packager writes into every zone project (``qgis_project``).
 LABELS = "rosa_zone_labels"
@@ -31,6 +33,11 @@ FLAG_LAYERS = (FLAG_POINTS, FLAG_AREAS)
 # leave at opaque white, so the selected flag or tile would hide its imagery.
 OUTLINED_SELECTION = (FLAG_AREAS, TILES)
 SELECTION_OUTLINE = {"outline_color": "255,255,0,255", "outline_width": "0.8"}
+
+# The label rows a flag's fix changes are drawn over the map in this colour,
+# apart from the selection, which the road tools use.
+FIX_HIGHLIGHT = QColor(0, 200, 255)
+FIX_HIGHLIGHT_WIDTH_MM = 1.2
 
 # Shown on every item: the reference imagery, the raw labels under the
 # labels, and the flags, proposals included.
@@ -54,6 +61,9 @@ class Zone:
         self.project = project
         self.gpkg = _gpkg_of(labels)
         self.crs = labels.crs()
+        self._highlights: list[QgsHighlight] = []
+        # The labels fids drawn as the current flag's fix.
+        self.highlighted: list[int] = []
 
     @classmethod
     def of(cls, project: QgsProject) -> "Zone | None":
@@ -118,6 +128,31 @@ class Zone:
                     Qgis.SelectionRenderingMode.CustomSymbol
                 )
                 layer.triggerRepaint()
+
+    def highlight_fix(self, canvas, fids):
+        """Draw labels rows ``fids``, the rows the current flag's fix changes,
+        over ``canvas``, replacing the last ones drawn."""
+        self.clear_highlights()
+        labels = self.project.mapLayer(LABELS)
+        if not isinstance(labels, QgsVectorLayer) or not fids:
+            return
+        for feature in labels.getFeatures(QgsFeatureRequest().setFilterFids(fids)):
+            highlight = QgsHighlight(canvas, feature.geometry(), labels)
+            highlight.setColor(FIX_HIGHLIGHT)
+            highlight.setWidth(0)
+            highlight.setBuffer(FIX_HIGHLIGHT_WIDTH_MM)
+            highlight.show()
+            self._highlights.append(highlight)
+            self.highlighted.append(feature.id())
+
+    def clear_highlights(self):
+        for highlight in self._highlights:
+            highlight.hide()
+            scene = highlight.scene()
+            if scene is not None:
+                scene.removeItem(highlight)
+        self._highlights.clear()
+        self.highlighted.clear()
 
     def show(self, canvas, item: dict | None, show_s2: bool):
         """Zoom ``canvas`` to the item's extent, select its feature, and turn

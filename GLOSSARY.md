@@ -88,7 +88,7 @@ A marker a detector places at a suspected defect location, possibly involving se
 _Avoid_: Issue, warning, annotation
 
 **Duplicate**:
-A flag type: a road row that lies within a set distance of one other row over most of its length, provisionally 10 m over 80%. It is a flag only, because parallel carriageways match it too.
+A flag type: a road row that lies within a set distance of one other row over most of its length, provisionally 10 m over 80%. It carries no proposal, because parallel carriageways match it too. Deciding it real deletes the covered row.
 _Avoid_: Overlap, double
 
 **Unnoded crossing**:
@@ -124,7 +124,7 @@ One run of the detectors over a zone, recorded in the zone GeoPackage with its t
 _Avoid_: Job, pass
 
 **Proposal**:
-A flag that also carries a suggested label revision (e.g. a connector line closing a gap), which an annotator accepts or rejects.
+A flag that also carries a suggested label revision, which an annotator accepts or rejects: a connector line closing a gap, or the Overture road an `additional_overture_road` flag finds missing.
 _Avoid_: Suggestion, auto-fix
 
 **Connector**:

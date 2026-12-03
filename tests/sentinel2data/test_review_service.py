@@ -209,3 +209,15 @@ def test_go_to_jumps_to_any_item_and_refuses_one_outside_the_queue(zone):
         }
     )
     assert (refused["ok"], refused["error_type"]) == (False, "ValueError")
+
+
+def test_state_gives_the_fix_real_applies_to_the_current_flag_and_none_on_a_tile(
+    zone,
+):
+    first = review.build_queue(zone)[0]
+    state = ask(zone, "state")["state"]
+    preview = review.fix_preview(zone, first.fid)
+    assert state["fix"] == {"text": preview.text, "labels": list(preview.labels)}
+
+    ask(zone, "go_to", kind="tile", fid=review.build_queue(zone)[-1].fid)
+    assert ask(zone, "state")["state"]["fix"] is None

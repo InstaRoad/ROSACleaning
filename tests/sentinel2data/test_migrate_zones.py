@@ -7,6 +7,7 @@ zone. The tests read what the command leaves in ``--out`` and what it prints.
 """
 
 import hashlib
+import json
 import shutil
 import sqlite3
 from contextlib import closing
@@ -22,10 +23,14 @@ from shapely.geometry import LineString
 from typer.testing import CliRunner
 
 from sentinel2data.cleaning import gpkg_geometry
+from sentinel2data.cleaning.detect import detect_zone
+from sentinel2data.cleaning.detectors import DetectorConfig
+from sentinel2data.cleaning.review import decide_flag
 from sentinel2data.cli import app
-from tests.sentinel2data.synthetic_zone import TEST_ZONE, TRAIN_ZONE
+from tests.sentinel2data.synthetic_zone import TEST_ZONE, TRAIN_ZONE, write_overture
 from tests.sentinel2data.test_build_zones import synthetic_allocation, zone_dir
 from tests.sentinel2data.test_detect import base_config
+from tests.sentinel2data.test_detect_overture import label_copies
 
 ANNOTATOR = "B"
 TRAIN_DIR = Path("B", "Train", TRAIN_ZONE)
@@ -575,3 +580,179 @@ def test_a_changed_row_with_no_annotator_is_carried_with_a_warning(
 
     assert read_labels(gpkg_in(out / TRAIN_DIR)).at[2, "status"] == "modified"
     assert "warning: label fid 2: changed row has no annotator" in result.output
+
+
+def overture_detector_config(tmp_path, zone) -> Path:
+    """The base config with the overture detector on, reading a second source
+    that matches every train zone label but the ``split_dead_end`` Street, so
+    detect gives that Street a ``missing_overture_road`` flag."""
+    config = base_config()
+    roads = label_copies(zone, skip={"split_dead_end"})
+    config["overture"].update(enabled=True, path=str(write_overture(tmp_path / "overture.parquet", roads)))
+    path = tmp_path / "overture-detectors.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
+def make_v1_flags(gpkg):
+    """Turn a reviewed package's flags and deletion log into v1's: the renamed
+    flag types and their keys, and ``defect`` in the deletion log. Run after
+    ``make_v1``."""
+    with connect(gpkg) as con, con:
+        for v1_type, v2_type in (("phantom?", "missing_overture_road"), ("missing?", "additional_overture_road")):
+            con.execute(
+                "UPDATE flags SET type = ?, flag_key = replace(flag_key, ?, ?) WHERE type = ?",
+                (v1_type, f":{v2_type}:", f":{v1_type}:", v2_type),
+            )
+        con.execute("UPDATE labels SET defect = 'phantom' WHERE defect = 'missing_overture_road'")
+        con.execute("ALTER TABLE flag_deletions RENAME COLUMN reason TO defect")
+
+
+def read_flags(gpkg):
+    return pyogrio.read_dataframe(gpkg, layer="flags", read_geometry=False, fid_as_index=True)
+
+
+def deletion_log(gpkg, flag_fid):
+    with connect(gpkg) as con:
+        return con.execute(
+            "SELECT label_fid, status, annotator FROM flag_deletions WHERE flag_fid = ? ORDER BY label_fid",
+            (flag_fid,),
+        ).fetchall()
+
+
+@pytest.fixture
+def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
+    """An old flat folder holding B's train zone as a v1 package in which the
+    annotator decided detect's ``missing_overture_road`` flag ``real``,
+    deleting the Street's rows. Returns the folder, the detector config, the
+    flag's fid and v2 key, and the label fids the decision deleted."""
+    config = overture_detector_config(tmp_path, shared_synthetic_zone)
+    old = tmp_path / "old"
+    (old / TRAIN_ZONE).mkdir(parents=True)
+    gpkg = gpkg_in(old / TRAIN_ZONE)
+    shutil.copy(gpkg_in(zone_dir(packaged, TRAIN_ZONE)), gpkg)
+    detect_zone(gpkg, DetectorConfig.load(config))
+    flags = read_flags(gpkg)
+    (fid,) = flags.index[flags["type"] == "missing_overture_road"]
+    deleted = decide_flag(gpkg, int(fid), "real", annotator="ann")
+    assert deleted
+    make_v1(gpkg)
+    make_v1_flags(gpkg)
+    assert read_flags(gpkg).at[fid, "type"] == "phantom?"
+    return old, config, int(fid), flags.at[fid, "flag_key"], list(deleted)
+
+
+def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still_be_undone(
+    shared_synthetic_zone, baseline, reviewed_v1_old, tmp_path
+):
+    old, config, fid, key, deleted = reviewed_v1_old
+    log = deletion_log(gpkg_in(old / TRAIN_ZONE), fid)
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, config, old, out, "--yes")
+
+    gpkg = gpkg_in(out / TRAIN_DIR)
+    flags = read_flags(gpkg)
+    flag = flags[flags["flag_key"] == key]
+    assert flag.index.tolist() == [fid]
+    assert (flag.at[fid, "type"], flag.at[fid, "decision"], flag.at[fid, "annotator"]) == (
+        "missing_overture_road", "real", "ann",
+    )
+    assert log and deletion_log(gpkg, fid) == log
+    labels = read_labels(gpkg)
+    assert set(labels.loc[deleted, "status"]) == {"deleted"}
+    assert set(labels.loc[deleted, "reason"]) == {"missing_overture_road"}
+    assert "dropped" not in result.output
+
+    # Undo in the review core puts the Street's rows back.
+    decide_flag(gpkg, fid, "not_defect", annotator="ann")
+    labels = read_labels(gpkg)
+    assert set(labels.loc[deleted, "status"]) == {"kept"}
+    assert labels.loc[deleted, "reason"].isna().all()
+
+
+def test_a_decided_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_listed(
+    shared_synthetic_zone, baseline, reviewed_v1_old, tmp_path
+):
+    old, config, found_fid, _, _ = reviewed_v1_old
+    with connect(gpkg_in(old / TRAIN_ZONE)) as con, con:
+        add_flag(con, flag_key="stub:stub:999@370300,6249300", type="stub", detector="stub", source="labels",
+                 raw_ids="999", decision="real", annotator="ann")
+        (gone_fid,) = con.execute("SELECT max(fid) FROM flags").fetchone()
+        con.execute(
+            "INSERT INTO flag_deletions (flag_fid, label_fid, status, defect, annotator) VALUES (?, 4, 'kept', NULL, NULL)",
+            (gone_fid,),
+        )
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, config, old, out, "--yes")
+
+    gpkg = gpkg_in(out / TRAIN_DIR)
+    flags = read_flags(gpkg)
+    assert "stub:stub:999@370300,6249300" not in set(flags["flag_key"])
+    assert flags.at[found_fid, "decision"] == "real"
+    assert deletion_log(gpkg, gone_fid) == []
+    assert f"dropped 1 decided flag(s): fid {gone_fid} stub real" in result.output
+    assert "carried over 1 decided flag(s)" in result.output
+
+
+def test_decided_v1_gap_proposals_are_carried_over_and_their_decisions_can_still_be_undone(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    (old / TRAIN_ZONE).mkdir(parents=True)
+    old_gpkg = gpkg_in(old / TRAIN_ZONE)
+    shutil.copy(gpkg_in(zone_dir(packaged, TRAIN_ZONE)), old_gpkg)
+    detect_zone(old_gpkg, DetectorConfig.load(detector_config))
+    flags = read_flags(old_gpkg)
+    accepted, rejected = flags.index[flags["proposal_fid"].notna()][:2]
+    accepted_row, rejected_row = (int(flags.at[f, "proposal_fid"]) for f in (accepted, rejected))
+    decide_flag(old_gpkg, int(accepted), "real", annotator="ann")
+    decide_flag(old_gpkg, int(rejected), "not_defect", annotator="ann")
+    make_v1(old_gpkg)
+    with connect(old_gpkg) as con, con:
+        for fid, before in con.execute("SELECT fid, before FROM proposal_rows").fetchall():
+            row = json.loads(before)
+            row["defect"] = row.pop("reason")
+            con.execute("UPDATE proposal_rows SET before = ? WHERE fid = ?", (json.dumps(row), fid))
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+
+    gpkg = gpkg_in(out / TRAIN_DIR)
+    carried = read_flags(gpkg).loc[[accepted, rejected]]
+    assert carried["decision"].tolist() == ["real", "not_defect"]
+    assert "carried over 2 decided flag(s)" in result.output
+    labels = read_labels(gpkg)
+    assert labels.at[accepted_row, "status"] == "added" and rejected_row not in labels.index
+
+    # Undo puts the accepted connector back to proposed and the rejected one back.
+    decide_flag(gpkg, int(accepted), "needs_qgis", annotator="ann")
+    decide_flag(gpkg, int(rejected), "needs_qgis", annotator="ann")
+    labels = read_labels(gpkg)
+    assert labels.at[accepted_row, "status"] == "proposed"
+    assert labels.at[rejected_row, "status"] == "proposed"
+
+
+def test_a_gap_proposal_decided_needs_qgis_keeps_its_proposed_row(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    (old / TRAIN_ZONE).mkdir(parents=True)
+    old_gpkg = gpkg_in(old / TRAIN_ZONE)
+    shutil.copy(gpkg_in(zone_dir(packaged, TRAIN_ZONE)), old_gpkg)
+    detect_zone(old_gpkg, DetectorConfig.load(detector_config))
+    flags = read_flags(old_gpkg)
+    fid = flags.index[flags["proposal_fid"].notna()][0]
+    row = int(flags.at[fid, "proposal_fid"])
+    # needs_qgis leaves the proposed row as detect wrote it, with no annotator.
+    decide_flag(old_gpkg, int(fid), "needs_qgis", annotator="ann")
+    out = tmp_path / "out"
+
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+
+    gpkg = gpkg_in(out / TRAIN_DIR)
+    assert read_flags(gpkg).at[fid, "decision"] == "needs_qgis"
+    assert read_labels(gpkg).at[row, "status"] == "proposed"
+    decide_flag(gpkg, int(fid), "real", annotator="ann")
+    assert read_labels(gpkg).at[row, "status"] == "added"

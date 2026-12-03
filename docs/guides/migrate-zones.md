@@ -37,11 +37,14 @@ For each zone with an old copy, the command:
 1. Builds the zone fresh into a temporary folder.
 2. Brings the old package up to the current package version. From version 1 it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
-4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved.
-5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`.
+4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no decided flag names.
+5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
 6. Runs `detect`, so new proposals get new fids.
+7. Keeps each decided flag that `detect` found again, with its decision, annotator and the log that lets the review panel undo it. It drops the other decided flags and lists them in the summary.
 
-It never changes `--old`. Flags are not carried over yet. `detect` writes the pending flags again, and decided flags are dropped and listed in the summary. So a gap the annotator already fixed comes back as a pending flag with a new `proposed` road next to their connector. Tell the annotator to reject it with `X` in the review panel. The [zone migration explainer](../explainers/zone-migration.md) explains why.
+It never changes `--old`. Pending flags are not carried over, because `detect` writes them again.
+
+A decided flag is dropped when its detector is off in `--detector-config`, or when the new code no longer places it. The labels it changed stay as they are, but the review panel can no longer undo that decision. If the new code gives the flag another key, for example at another point, `detect` adds a pending flag in its place. A gap the annotator already fixed then comes back with a new `proposed` road next to their connector. Tell the annotator to reject it with `X` in the review panel. The [zone migration explainer](../explainers/zone-migration.md) explains why.
 
 ## Read the summary
 
@@ -53,8 +56,9 @@ B/Train/<zone>:
   unchanged 11, deleted 1, modified 1, added 1, split 1, reverted 1
   split raw_id 3: deleted, kept
   translated defect phantom -> reason missing_overture_road (1 row)
-  translated flag type phantom? -> missing_overture_road (1 flag(s), keys rewritten)
+  translated flag type phantom? -> missing_overture_road (2 flag(s), keys rewritten)
   warning: label fid 4: kept row differs from raw_id 4 (75 m, raw 100 m); reverted to the raw geometry
+  carried over 1 decided flag(s)
   dropped 1 decided flag(s): fid 2 missing_overture_road real
 ```
 
@@ -64,7 +68,8 @@ B/Train/<zone>:
 - `reverted` counts the `unchanged` rows that got their raw geometry back. See the warnings below.
 - `translated` lines list each change that the version steps made.
 - `warning` lines list what the command fixed or noticed but did not refuse.
-- `dropped` lists the decided flags that were not carried over.
+- `carried over` counts the decided flags that `detect` found again and that kept their decision.
+- `dropped` lists the decided flags that `detect` did not find again, by fid, type and decision.
 
 ## Confirm or fix
 

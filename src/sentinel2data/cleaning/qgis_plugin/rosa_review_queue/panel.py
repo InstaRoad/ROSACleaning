@@ -99,6 +99,10 @@ class ReviewPanel(QDockWidget):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         self.position_label = QLabel()
+        # What real on the current flag does to the labels, so the annotator
+        # checks the fix, highlighted on the map, before pressing R.
+        self.fix_label = QLabel()
+        self.fix_label.setWordWrap(True)
         self.progress_label = QLabel()
         self.progress_label.setWordWrap(True)
         self.message = QLabel()
@@ -107,6 +111,7 @@ class ReviewPanel(QDockWidget):
             self.zone_label,
             self.annotator_label,
             self.item_label,
+            self.fix_label,
             self.position_label,
         ):
             layout.addWidget(label)
@@ -242,6 +247,8 @@ class ReviewPanel(QDockWidget):
 
     def bind(self, zone: Zone | None):
         """Work on ``zone``, or show that no zone project is open."""
+        if self.zone is not None:
+            self.zone.clear_highlights()
         self.zone = zone
         self._watch_labels(zone)
         for box, status in ((self.delete_reason, "deleted"), (self.add_reason, "added")):
@@ -518,6 +525,8 @@ class ReviewPanel(QDockWidget):
             return
         if self.zone is not None and self.state is not None:
             self.zone.show(self.canvas, self.state["item"], self.show_s2.isChecked())
+            fix = self.state.get("fix")
+            self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
         self.body.setFocus()
 
     def _render(self):
@@ -544,6 +553,8 @@ class ReviewPanel(QDockWidget):
             for box in (self.delete_reason, self.add_reason):
                 if (index := box.findData(item.get("type"))) >= 0:
                     box.setCurrentIndex(index)
+        fix = state.get("fix") if state else None
+        self.fix_label.setText(f"<i>Fix:</i> {fix['text']}" if fix else "")
         if state is None:
             for label in (self.item_label, self.position_label, self.progress_label):
                 label.setText("")

@@ -29,6 +29,7 @@ from tests.sentinel2data.test_detect import (
     run_detect,
     update_in_place,
 )
+from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
 
 
 @pytest.fixture
@@ -130,6 +131,64 @@ def test_real_on_a_stub_flag_deletes_its_label_row(zone, zones, shared_synthetic
     assert list(zip(deleted["reason"], deleted["annotator"])) == [("stub", "Thandi")]
     untouched = after.index != deleted.index[0]
     assert_same_rows(after[untouched], before[untouched])
+
+
+def test_real_on_a_duplicate_flag_deletes_only_the_covered_row(
+    zone, zones, shared_synthetic_zone
+):
+    # The first Street is the shorter one, so the other covers it.
+    covered, other = (
+        raw_id_of(zones, g)
+        for g in shared_synthetic_zone.cases["near_duplicate"].geometries
+    )
+    before = read(zone, "labels")
+
+    review.decide_flag(
+        zone, flag_of_type(zone, "duplicate").fid, "real", annotator="Thandi"
+    )
+
+    after = read(zone, "labels")
+    deleted = after[after["status"] == "deleted"]
+    assert deleted["raw_id"].tolist() == [covered]
+    assert list(zip(deleted["reason"], deleted["annotator"])) == [
+        ("duplicate", "Thandi")
+    ]
+    assert after.loc[after["raw_id"] == other, "status"].tolist() == ["kept"]
+    untouched = after.index != deleted.index[0]
+    assert_same_rows(after[untouched], before[untouched])
+
+
+def test_real_on_a_duplicate_flag_on_the_longer_row_deletes_that_row(zones):
+    # A 19 m row is too short to be the covered row, so the flag sits on the
+    # 22 m row it lies along, although the short row runs through its middle.
+    long, short = (
+        zone_line((200, 40), (202.2, 40)),
+        zone_line((200.15, 40), (202.05, 40)),
+    )
+    add_roads(zones, long, short)
+    run_detect(zones)
+    zone = gpkg(zones)
+    (fid,) = [
+        f
+        for f, row in read(zone, "flags").iterrows()
+        if row["type"] == "duplicate" and row.geometry.distance(long) < 1e-6
+    ]
+
+    review.decide_flag(zone, fid, "real", annotator="Thandi")
+
+    labels = read(zone, "labels")
+    deleted = labels[labels["status"] == "deleted"].geometry
+    assert len(deleted) == 1 and deleted.iloc[0].equals_exact(long, 1e-6)
+
+
+def test_changing_a_real_duplicate_to_not_defect_restores_the_covered_row(zone):
+    fid = flag_of_type(zone, "duplicate").fid
+    before = read(zone, "labels")
+    review.decide_flag(zone, fid, "real", annotator="Thandi")
+
+    review.decide_flag(zone, fid, "not_defect", annotator="Thandi")
+
+    assert_same_rows(read(zone, "labels"), before)
 
 
 # Area flag types whose ``real`` deletes the named rows lying inside the area,
@@ -721,3 +780,42 @@ def test_progress_reports_every_copy_of_a_shared_zone_under_any_folder(tree):
     )
     assert result.exit_code == 0, result.output
     assert zones_in(result.output) == [TEST_ZONE]
+
+
+def test_the_fix_preview_names_the_rows_real_would_delete_then_did_delete(
+    zone, zones, shared_synthetic_zone
+):
+    stub_road = shared_synthetic_zone.cases["dangling_stub"].geometries[1]
+    labels = read(zone, "labels")
+    (row,) = labels.index[labels["raw_id"] == raw_id_of(zones, stub_road)]
+    fid = flag_of_type(zone, "stub").fid
+
+    before = review.fix_preview(zone, fid)
+    assert before.labels == (int(row),)
+    assert before.text == "real deletes 1 road row as stub."
+
+    review.decide_flag(zone, fid, "real", annotator="Thandi")
+    after = review.fix_preview(zone, fid)
+    assert after.labels == (int(row),)
+    assert after.text == "real deleted 1 road row as stub."
+
+
+def test_the_fix_preview_says_when_real_would_be_refused(
+    zone, zones, shared_synthetic_zone
+):
+    (long, long_id), _ = split_dead_end(zones, shared_synthetic_zone)
+    middle = shapely.line_interpolate_point(long, 0.5, normalized=True)
+    fid = add_area_flag(zone, middle.buffer(50.0).envelope, [long_id])
+
+    preview = review.fix_preview(zone, fid)
+
+    assert preview.labels == ()
+    assert preview.text.startswith("real is refused:")
+    assert "needs_qgis" in preview.text
+
+
+def test_the_fix_preview_of_a_flag_only_type_says_nothing_changes(zone):
+    preview = review.fix_preview(zone, flag_of_type(zone, "crossing").fid)
+    assert preview == review.FixPreview(
+        "real records the flag and changes no label. Fix it in QGIS.", ()
+    )

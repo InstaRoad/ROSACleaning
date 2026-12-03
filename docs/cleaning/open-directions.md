@@ -4,7 +4,9 @@ Options for the ROSA label cleaning that are deliberately **not** in the current
 
 ## Copying geometry from a second source
 
-**Current rule:** second sources (Overture, OpenStreetMap, etc.) are flags only. An annotator always draws the label revision from the reference imagery and never accepts a second-source line as-is.
+**Decided for Overture in [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md):** an `additional_overture_road` flag proposes the Overture road, an annotator accepts or rejects it, and a copied row records `data_source = overture`. The licensing consequence below is still open. The rest of this section is the earlier rule, kept for OSM and other sources.
+
+**Earlier rule:** second sources (Overture, OpenStreetMap, etc.) are flags only. An annotator always draws the label revision from the reference imagery and never accepts a second-source line as-is.
 
 **Possible direction:** where a second source already has a suitable road line (e.g. a missing road that Overture/OSM maps well), copy it into the cleaned labels instead of redrawing it.
 

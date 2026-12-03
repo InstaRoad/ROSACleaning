@@ -141,8 +141,8 @@ To change only part of a road, split it first with [Split Features](#cut-a-road-
 
 Add a road when the reference imagery shows a road that the labels do not have.
 
-!!! warning "Overture roads are a hint, never a source"
-    Use **Overture roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace an Overture road into **Labels**. Overture is under the ODbL licence, and copied geometry would make the labels a derivative database. Snapping already ignores the Overture layer, but nothing stops a copy and paste.
+!!! warning "Never copy an Overture road by hand"
+    Use **Overture roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace an Overture road into **Labels**. Overture roads enter the labels only through an `additional_overture_road` proposal in the review panel, which records `data_source = overture`. A hand copy carries no such mark. Snapping already ignores the Overture layer, but nothing stops a copy and paste.
 
 1. Turn editing on for **Labels**.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
