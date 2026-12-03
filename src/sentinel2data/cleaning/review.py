@@ -594,11 +594,11 @@ def _other_real_flags(con, flag_fid):
 
 
 def _clear_position(con):
-    _ensure_review_tables(con)
+    ensure_review_tables(con)
     con.execute(f'DELETE FROM "{REVIEW_POSITION_LAYER}"')
 
 
-def _ensure_review_tables(con):
+def ensure_review_tables(con):
     """Create the review core's own tables, registered as GeoPackage
     attribute tables so GDAL and QGIS list them, if they are missing."""
     tables = {

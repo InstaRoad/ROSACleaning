@@ -324,7 +324,7 @@ def detect(
     total, refused = Counter(), []
     for name, gpkg in zones.items():
         try:
-            zone_counts = detect_zone(gpkg, config)
+            zone_counts = detect_zone(gpkg, config).counts
         except (ZoneIsOpen, ZoneSchemaOutdated) as exc:
             refused.append(name)
             typer.echo(f"Refused {name}: {exc}", err=True)
