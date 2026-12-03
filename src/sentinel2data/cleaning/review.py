@@ -26,6 +26,7 @@ from sentinel2data.cleaning.contract import (
     LABEL_REASONS,
     LABELS_LAYER,
     PENDING,
+    RAW_LABELS_LAYER,
     REVIEW_POSITION_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
@@ -34,7 +35,12 @@ from sentinel2data.cleaning.contract import (
 
 # Flag types whose ``real`` decision deletes label rows, with the flag type as
 # the rows' reason.
-DELETING_FLAG_TYPES = ("stub", "missing_overture_road", "invalid_car_overture_road")
+DELETING_FLAG_TYPES = (
+    "stub",
+    "missing_overture_road",
+    "invalid_car_overture_road",
+    "duplicate",
+)
 assert set(DELETING_FLAG_TYPES) <= set(LABEL_REASONS["deleted"])
 # Deleting flag types that are areas: ``real`` deletes only the named rows
 # lying wholly inside the area.
@@ -462,6 +468,9 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
 
     * ``stub``: every road row the flag's ``raw_ids`` name. They make up the
       short branch.
+    * ``duplicate``: every road row of the covered raw row, the one of the
+      two named that the flag sits on (see ``_deleted_raw_ids``). The other
+      stays.
     * ``missing_overture_road`` and ``invalid_car_overture_road``: the named
       road rows that lie wholly inside the flag area.
       A named row that runs outside it stays, because part of it matched the
@@ -473,10 +482,9 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     had, unless it changed since. The same decision again changes nothing.
     Refuses a flag whose decision changed since it was read
     (``FlagChangedSinceRead``), and ``real`` on an
-    ``additional_overture_road`` flag with no ``added`` or ``modified`` label
-    row inside its area (``NoRoadDrawn``):
-    the core never adds a road itself, because the second source's geometry
-    must not be copied.
+    ``additional_overture_road`` flag with no proposal and no ``added`` or
+    ``modified`` label row inside its area (``NoRoadDrawn``), because nothing
+    would fix it.
     """
     if decision not in FLAG_DECISIONS or decision == PENDING:
         raise ValueError(
@@ -488,7 +496,12 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     old = _decision(flag["decision"])
     if old == decision:
         return ()
-    if decision == "real" and flag["type"] == "additional_overture_road":
+    proposal = None if pd.isna(flag["proposal_fid"]) else int(flag["proposal_fid"])
+    if (
+        decision == "real"
+        and flag["type"] == "additional_overture_road"
+        and proposal is None
+    ):
         _check_road_drawn(gpkg, flag)
     deletes = flag["type"] in DELETING_FLAG_TYPES
     reason = flag["type"] if deletes and decision == "real" else None
@@ -508,13 +521,93 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
         deleted = [
             row for row in deleted if _delete_row(con, fid, row, reason, annotator)
         ]
-        if pd.notna(flag["proposal_fid"]):
-            proposals.undo(con, fid, _or_none(flag["annotator"]))
+        if proposal is not None:
+            proposals.undo(con, fid, _or_none(flag["annotator"]), flag["type"])
             if decision == "real":
-                proposals.accept(con, fid, int(flag["proposal_fid"]), annotator)
+                proposals.accept(con, fid, proposal, annotator, flag["type"])
             elif decision == "not_defect":
-                proposals.reject(con, fid, int(flag["proposal_fid"]))
+                proposals.reject(con, fid, proposal)
     return tuple(deleted)
+
+
+@dataclass(frozen=True)
+class FixPreview:
+    """What ``real`` on a flag does, or did, to the labels, so the annotator
+    can check it before deciding: a sentence and the labels fids it changes."""
+
+    text: str
+    labels: tuple[int, ...]
+
+
+def fix_preview(gpkg, fid: int) -> FixPreview:
+    """The fix ``real`` on flag ``fid`` applies (see ``decide_flag``), or, on a
+    flag already ``real``, the fix it applied. Reads only."""
+    flag = _read_flag(gpkg, fid)
+    kind = flag["type"]
+    done = _decision(flag["decision"]) == "real"
+    if pd.notna(flag["proposal_fid"]):
+        return _proposal_preview(gpkg, int(flag["proposal_fid"]), kind, done)
+    if kind in DELETING_FLAG_TYPES:
+        if done:
+            rows = _logged_deletions(gpkg, fid)
+            return FixPreview(f"real deleted {_road_rows(rows)} as {kind}.", rows)
+        try:
+            rows = tuple(_rows_to_delete(gpkg, flag))
+        except NothingToDelete as refused:
+            return FixPreview(f"real is refused: {refused}", ())
+        if not rows:
+            return FixPreview(
+                "real deletes nothing: the rows it names are already deleted.", ()
+            )
+        return FixPreview(f"real deletes {_road_rows(rows)} as {kind}.", rows)
+    if kind == "additional_overture_road" and not done:
+        return FixPreview(
+            "real needs a road drawn inside the area first. "
+            "not_defect if there is no road.",
+            (),
+        )
+    return FixPreview("real records the flag and changes no label. Fix it in QGIS.", ())
+
+
+def _proposal_preview(gpkg, row, kind, done) -> FixPreview:
+    with closing(sqlite3.connect(gpkg)) as con:
+        found = con.execute(
+            f'SELECT status, data_source FROM "{LABELS_LAYER}" WHERE fid = ?', (row,)
+        ).fetchone()
+    status, source = found if found else (None, None)
+    from_source = f", data source {source}" if source else ""
+    if done and status == "added":
+        return FixPreview(
+            f"real added the proposed road as {kind}{from_source}.", (row,)
+        )
+    if not done and status == "proposed":
+        return FixPreview(
+            f"real adds the proposed road as {kind}{from_source}. "
+            "not_defect removes it.",
+            (row,),
+        )
+    return FixPreview(
+        "The proposed road was changed in QGIS, so a decision changes no label.", ()
+    )
+
+
+def _logged_deletions(gpkg, fid) -> tuple[int, ...]:
+    """Labels fids the ``flag_deletions`` log holds for flag ``fid``."""
+    with closing(sqlite3.connect(gpkg)) as con:
+        if not con.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = ?", (FLAG_DELETIONS_LAYER,)
+        ).fetchone():
+            return ()
+        rows = con.execute(
+            f'SELECT label_fid FROM "{FLAG_DELETIONS_LAYER}" WHERE flag_fid = ? '
+            "ORDER BY label_fid",
+            (fid,),
+        ).fetchall()
+    return tuple(r for (r,) in rows)
+
+
+def _road_rows(rows) -> str:
+    return f"{len(rows)} road row" + ("" if len(rows) == 1 else "s")
 
 
 def _delete_row(con, flag_fid, row, reason, annotator) -> bool:
@@ -581,16 +674,51 @@ def _other_real_flags(con, flag_fid):
     """(fid, raw_ids, reason, annotator) of every other flag decided ``real``
     whose type deletes rows."""
     types = list(DELETING_FLAG_TYPES)
+    geom = gpkg_geometry.column(con, FLAGS_LAYER)
     rows = con.execute(
-        f'SELECT fid, type, raw_ids, annotator FROM "{FLAGS_LAYER}" '
+        f'SELECT fid, type, raw_ids, annotator, "{geom}" FROM "{FLAGS_LAYER}" '
         f"WHERE decision = 'real' AND fid != ? AND type IN ({', '.join('?' * len(types))}) "
         "ORDER BY fid",
         (flag_fid, *types),
     ).fetchall()
     return [
-        (fid, set(parse_raw_ids(raw_ids)), kind, annotator)
-        for fid, kind, raw_ids, annotator in rows
+        (
+            fid,
+            set(
+                _deleted_raw_ids(
+                    con, kind, parse_raw_ids(raw_ids), gpkg_geometry.decode(blob)
+                )
+            ),
+            kind,
+            annotator,
+        )
+        for fid, kind, raw_ids, annotator, blob in rows
     ]
+
+
+def _deleted_raw_ids(con, flag_type, raw_ids, location) -> list[int]:
+    """The raw_ids whose rows ``real`` on a flag of ``flag_type`` at
+    ``location`` deletes.
+
+    A ``duplicate`` flag names two raw rows and sits at the middle of the
+    covered one, so that is the raw row whose middle is nearest the flag. The
+    other row can run through that point too, so distance to the row itself
+    would not tell them apart. Read from ``raw_labels``, the snapshot the
+    detector saw. Every other type deletes the rows of all its raw_ids."""
+    if flag_type != "duplicate" or not raw_ids:
+        return list(raw_ids)
+    geom = gpkg_geometry.column(con, RAW_LABELS_LAYER)
+    rows = con.execute(
+        f'SELECT raw_id, "{geom}" FROM "{RAW_LABELS_LAYER}" '
+        f"WHERE raw_id IN ({', '.join('?' * len(raw_ids))}) ORDER BY raw_id",
+        list(raw_ids),
+    ).fetchall()
+    if not rows:
+        return list(raw_ids)
+    lines = np.array([gpkg_geometry.decode(blob) for _, blob in rows], dtype=object)
+    middles = shapely.line_interpolate_point(lines, 0.5, normalized=True)
+    covered = rows[int(np.argmin(shapely.distance(location, middles)))][0]
+    return [int(covered)]
 
 
 def _clear_position(con):
@@ -648,6 +776,8 @@ def _check_road_drawn(gpkg, flag):
 def _rows_to_delete(gpkg, flag) -> list[int]:
     """Labels fids of the rows ``real`` on ``flag`` deletes (see ``decide_flag``)."""
     raw_ids = parse_raw_ids(flag["raw_ids"])
+    with closing(sqlite3.connect(gpkg)) as con:
+        raw_ids = _deleted_raw_ids(con, flag["type"], raw_ids, flag.geometry)
     labels = pyogrio.read_dataframe(gpkg, layer=LABELS_LAYER, fid_as_index=True)
     named = labels[
         labels["raw_id"].isin(raw_ids) & labels["status"].isin(ROAD_STATUSES)

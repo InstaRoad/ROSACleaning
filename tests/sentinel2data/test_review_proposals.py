@@ -10,13 +10,18 @@ from shapely.geometry import Point
 
 from sentinel2data.cleaning import review
 from tests.sentinel2data.synthetic_zone import TRAIN_ZONE
+from tests.sentinel2data.test_build_zones import run_build
 from tests.sentinel2data.test_detect import gpkg, run_detect, update_in_place
 from tests.sentinel2data.test_detect_gap import (
     in_one_road_graph_component,
     stored_roads,
 )
+from tests.sentinel2data.test_detect_overture import (
+    CROSSING_ROAD,
+    detect_overture,
+    label_copies,
+)
 from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
-from tests.sentinel2data.test_build_zones import run_build
 from tests.sentinel2data.test_review import assert_same_rows, read
 
 
@@ -233,3 +238,71 @@ def test_a_road_two_connectors_end_on_keeps_each_vertex_until_its_own_undo(zones
     road = read(zone, "labels").loc[through]
     assert road["status"] == "kept" and pd.isna(road["annotator"])
     assert road.geometry.equals_exact(before.geometry, 0)
+
+
+def overture_proposal(zones, tmp_path, shared_synthetic_zone):
+    """After ``detect`` with only the overture detector and an Overture road
+    crossing the near_duplicate Streets: the north proposal's queue item, its
+    labels fid, and the labels as they were."""
+    detect_overture(
+        zones,
+        tmp_path,
+        [*label_copies(shared_synthetic_zone), ("residential", CROSSING_ROAD)],
+    )
+    flags = read(gpkg(zones), "flags")
+    north = Point(CROSSING_ROAD.coords[0])
+    fid = int(flags.index[flags.geometry.covers(north)][0])
+    (item,) = [
+        i for i in review.build_queue(gpkg(zones)) if i.kind != "tile" and i.fid == fid
+    ]
+    return item, int(flags.loc[fid, "proposal_fid"]), read(gpkg(zones), "labels")
+
+
+def test_accepting_an_overture_proposal_adds_it_with_overture_as_data_source(
+    zones, tmp_path, shared_synthetic_zone
+):
+    item, row, _ = overture_proposal(zones, tmp_path, shared_synthetic_zone)
+    assert item.kind == "proposal"
+
+    review.decide_flag(gpkg(zones), item.fid, "real", annotator="Thandi")
+
+    labels = read(gpkg(zones), "labels")
+    added = labels.loc[row]
+    assert (
+        added["status"],
+        added["reason"],
+        added["data_source"],
+        added["annotator"],
+    ) == ("added", "additional_overture_road", "overture", "Thandi")
+    street = stored_roads(
+        zones, shared_synthetic_zone.cases["near_duplicate"].geometries
+    )
+    joined = [g for g in street if g.distance(added.geometry) < 1e-6]
+    assert joined and in_one_road_graph_component([joined[0], added.geometry])
+
+
+def test_changing_an_accepted_overture_proposal_to_not_defect_removes_it(
+    zones, tmp_path, shared_synthetic_zone
+):
+    item, row, before = overture_proposal(zones, tmp_path, shared_synthetic_zone)
+    review.decide_flag(gpkg(zones), item.fid, "real", annotator="Thandi")
+
+    review.decide_flag(gpkg(zones), item.fid, "not_defect", annotator="Thandi")
+
+    labels = read(gpkg(zones), "labels")
+    assert row not in labels.index
+    assert_same_rows(labels, before.drop(index=row))
+
+
+def test_the_fix_preview_of_an_overture_proposal_names_its_row_and_source(
+    zones, tmp_path, shared_synthetic_zone
+):
+    item, row, _ = overture_proposal(zones, tmp_path, shared_synthetic_zone)
+
+    preview = review.fix_preview(gpkg(zones), item.fid)
+
+    assert preview == review.FixPreview(
+        "real adds the proposed road as additional_overture_road, "
+        "data source overture. not_defect removes it.",
+        (row,),
+    )

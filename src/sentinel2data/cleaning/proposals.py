@@ -1,10 +1,10 @@
 """Accepting and rejecting proposals, and undoing either, inside the review
 core's write transaction (see ``review.decide_flag``).
 
-Accepting a gap proposal turns its ``proposed`` label row into an ``added``
-road with reason ``gap`` and gives each road it ends on mid-segment a vertex
-there, so the road graph, which joins lines only at shared vertices, joins
-them. The vertex lies on the road's line, so the road keeps its status,
+Accepting a proposal turns its ``proposed`` label row into an ``added`` road
+whose reason is the flag type, ``gap`` or ``additional_overture_road``, and
+gives each road it ends on mid-segment a vertex there, so the road graph,
+which joins lines only at shared vertices, joins them. The vertex lies on the road's line, so the road keeps its status,
 reason and annotator. Rejecting removes the row. Both are logged, so changing
 the decision puts the labels back.
 """
@@ -38,8 +38,8 @@ TABLES = {
 }
 
 
-def accept(con, flag_fid, row, annotator):
-    """Turn proposed label ``row`` into an added road with reason ``gap``, and
+def accept(con, flag_fid, row, annotator, reason):
+    """Turn proposed label ``row`` into an added road with ``reason``, and
     give each road row a connector end lies on mid-segment a vertex there,
     changing nothing else on that row. A row that is no longer ``proposed``
     changed in QGIS and is left alone."""
@@ -50,9 +50,9 @@ def accept(con, flag_fid, row, annotator):
     con.execute(
         f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
         "WHERE fid = ?",
-        ("added", "gap", annotator, row),
+        ("added", reason, annotator, row),
     )
-    geom = _geometry_column(con)
+    geom = gpkg_geometry.column(con, LABELS_LAYER)
     connector = gpkg_geometry.decode(proposal[geom])
     for x, y in shapely.get_coordinates(connector)[[0, -1]]:
         for fid, road in _roads_at(con, (x, y), geom, exclude=row):
@@ -76,13 +76,13 @@ def reject(con, flag_fid, row):
         con.execute(f'DELETE FROM "{LABELS_LAYER}" WHERE fid = ?', (row,))
 
 
-def undo(con, flag_fid, decided_by):
+def undo(con, flag_fid, decided_by, reason):
     """Undo what flag ``flag_fid``'s decision, made by ``decided_by``, did to
     labels, leaving whatever changed since as it is.
 
     * A removed row comes back, fid and all, unless a row with its fid exists.
     * An accepted row goes back to ``proposed`` while it is still ``added``
-      by ``decided_by``. Its geometry stays, with any vertex another accept
+      for ``reason`` by ``decided_by``. Its geometry stays, with any vertex another accept
       added to it.
     * Each added vertex goes, unless another accepted connector ends on it:
       then the vertex moves to that connector's flag.
@@ -93,7 +93,7 @@ def undo(con, flag_fid, decided_by):
         (flag_fid,),
     ).fetchall()
     for row, removed, before in logged:
-        _restore_row(con, row, bool(removed), _loads(before), decided_by)
+        _restore_row(con, row, bool(removed), _loads(before), decided_by, reason)
     con.execute(f'DELETE FROM "{PROPOSAL_ROWS_LAYER}" WHERE flag_fid = ?', (flag_fid,))
 
     vertices = con.execute(
@@ -105,7 +105,7 @@ def undo(con, flag_fid, decided_by):
         _undo_vertex(con, entry, row, (x, y))
 
 
-def _restore_row(con, row, removed, before, decided_by):
+def _restore_row(con, row, removed, before, decided_by, reason):
     current = _label_row(con, row)
     if removed:
         if current is None:
@@ -117,7 +117,7 @@ def _restore_row(con, row, removed, before, decided_by):
         current["annotator"],
     ) == (
         "added",
-        "gap",
+        reason,
         decided_by,
     ):
         con.execute(
@@ -138,7 +138,7 @@ def _undo_vertex(con, entry, row, point):
     road = _label_row(con, row)
     if road is None:
         return
-    geom = _geometry_column(con)
+    geom = gpkg_geometry.column(con, LABELS_LAYER)
     line = _without_vertex(gpkg_geometry.decode(road[geom]), point)
     if line is not None:
         road[geom] = gpkg_geometry.reencode(road[geom], line)
@@ -147,7 +147,7 @@ def _undo_vertex(con, entry, row, point):
 
 def _accepted_connector_ending_at(con, point) -> int | None:
     """The fid of a flag whose accepted connector ends exactly at ``point``."""
-    geom = _geometry_column(con)
+    geom = gpkg_geometry.column(con, LABELS_LAYER)
     for fid, road in _roads_at(con, point, geom, exclude=None):
         if road["status"] != "added":
             continue
@@ -222,14 +222,6 @@ def _without_vertex(line, point) -> shapely.LineString | None:
     if not len(at) or len(coords) <= 2:
         return None
     return shapely.LineString(np.delete(coords, at[0], axis=0))
-
-
-def _geometry_column(con) -> str:
-    (name,) = con.execute(
-        "SELECT column_name FROM gpkg_geometry_columns WHERE table_name = ?",
-        (LABELS_LAYER,),
-    ).fetchone()
-    return name
 
 
 def _label_row(con, fid) -> dict | None:

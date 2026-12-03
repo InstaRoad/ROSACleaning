@@ -271,3 +271,73 @@ def test_a_missing_overture_file_is_rejected_before_any_zone_runs(zones, tmp_pat
     assert (
         result.exit_code != 0 and "overture.path" in text and "nowhere.parquet" in text
     )
+
+
+def read_labels(zones):
+    return pyogrio.read_dataframe(gpkg(zones), layer="labels", fid_as_index=True)
+
+
+def proposal_of(zones, flag):
+    """The ``proposed`` labels row an ``additional_overture_road`` flag links to."""
+    return read_labels(zones).loc[int(flag["proposal_fid"])]
+
+
+def test_an_additional_overture_road_flag_proposes_the_overture_road(
+    zones, tmp_path, shared_synthetic_zone
+):
+    roads = [*label_copies(shared_synthetic_zone), ("residential", LONG_ROAD)]
+    ((_, flag),) = detect_overture(zones, tmp_path, roads).iterrows()
+
+    row = proposal_of(zones, flag)
+    assert (row["status"], row["data_source"]) == ("proposed", "overture")
+    assert row["reason"] is None or row["reason"] != row["reason"]
+    assert row["raw_id"] is None or row["raw_id"] != row["raw_id"]
+    # No label lies near it, so the whole road is unmatched and copied as it is.
+    assert shapely.hausdorff_distance(row.geometry, LONG_ROAD) < 1e-6
+    assert flag.geometry.covers(row.geometry)
+
+
+def test_an_overture_proposal_copies_only_the_unmatched_stretch_and_ends_on_the_label(
+    zones, tmp_path, shared_synthetic_zone
+):
+    flags = detect_overture(
+        zones,
+        tmp_path,
+        [*label_copies(shared_synthetic_zone), ("residential", CROSSING_ROAD)],
+    )
+    street = shared_synthetic_zone.cases["near_duplicate"].geometries
+    labels = read_labels(zones)
+    roads = labels.geometry[labels["status"] == "kept"].to_numpy()
+    for _, flag in flags.iterrows():
+        line = proposal_of(zones, flag).geometry
+        assert flag.geometry.covers(line)
+        start, end = shapely.Point(line.coords[0]), shapely.Point(line.coords[-1])
+        # One end is the Overture road's own end, far from any label.
+        on_road = [shapely.distance(p, roads).min() < 1e-6 for p in (start, end)]
+        assert sorted(on_road) == [False, True]
+        joined = start if on_road[0] else end
+        assert min(shapely.distance(joined, g) for g in street) < 1e-6
+        # The rest is the Overture road: about 235 m of it, not the matched crossing.
+        assert shapely.hausdorff_distance(line, CROSSING_ROAD) < 260.0
+        assert 230.0 < line.length < 260.0
+
+
+def test_overture_roads_meeting_at_a_junction_get_one_flag_and_proposal_per_line(
+    zones, tmp_path, shared_synthetic_zone
+):
+    west = train_pixels([(140, 15), (190, 15)])
+    east = train_pixels([(190, 15), (240, 15)])
+    south = train_pixels([(190, 15), (190, 22)])
+    flags = detect_overture(
+        zones,
+        tmp_path,
+        [*label_copies(shared_synthetic_zone)]
+        + [("residential", g) for g in (west, east, south)],
+        missing_min_length_m=60.0,
+    )
+    assert flags["type"].tolist() == ["additional_overture_road"] * 3
+    lines = [proposal_of(zones, f).geometry for _, f in flags.iterrows()]
+    assert sorted(round(g.length) for g in lines) == [70, 500, 500]
+    for line, (_, flag) in zip(lines, flags.iterrows()):
+        assert line.geom_type == "LineString"
+        assert flag.geometry.covers(line)

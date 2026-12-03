@@ -86,6 +86,7 @@ def _state(gpkg, queue_filter) -> dict:
     p = snap.progress()
     return {
         "item": None if item is None else _item(item),
+        "fix": _fix(gpkg, item),
         "index": len(queue) if item is None else queue.index(item),
         "length": len(queue),
         "items": [_entry(i) for i in queue],
@@ -107,6 +108,13 @@ def _entry(item: review.QueueItem) -> list:
     if isinstance(item, review.TileItem):
         return [item.kind, item.fid, item.tile_id, "reviewed" if item.done else ""]
     return [item.kind, item.fid, item.type, item.decision]
+
+
+def _fix(gpkg, item: review.QueueItem | None) -> dict | None:
+    """What ``real`` does, or did, to the labels for a flag item."""
+    if not isinstance(item, review.FlagItem):
+        return None
+    return dataclasses.asdict(review.fix_preview(gpkg, item.fid))
 
 
 def _item(item: review.QueueItem) -> dict:
