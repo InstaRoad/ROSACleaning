@@ -47,11 +47,8 @@ def check_carried(
     ``labels`` and ``raw`` hold GeoPackage geometry blobs in ``geometry``;
     ``labels`` and ``tiles`` are indexed by fid."""
     check = CarryCheck()
-    raw_lines = {
-        int(r): gpkg_geometry.decode(blob)
-        for r, blob in zip(raw["raw_id"], raw[geometry])
-    }
     raw_blobs = {int(r): blob for r, blob in zip(raw["raw_id"], raw[geometry])}
+    raw_lines = {r: gpkg_geometry.decode(blob) for r, blob in raw_blobs.items()}
 
     lines: dict[int, shapely.LineString] = {}
     rows_of: dict[int, list[int]] = defaultdict(list)

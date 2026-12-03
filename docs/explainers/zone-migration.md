@@ -26,19 +26,11 @@ Any problem at steps 3 to 9 stops that copy before `detect`. Steps 5 to 7 all ru
 
 ## The checks
 
-Problems refuse the zone:
+The guide's [Confirm or fix](../guides/migrate-zones.md#confirm-or-fix) lists every rule and message. Problems cover status and reason pairs from `LABEL_REASONS`, `raw_id` values, raw roads with no row, geometry, split pieces and tiles. Warnings cover moved `kept` rows and changed rows with no annotator. How the less obvious ones work:
 
-- **Status and reason.** The status is one of `LABEL_STATUSES`. A reason, if the row has one, is one that `LABEL_REASONS` allows with that status. `kept` and `proposed` rows have none. A changed row with no reason passes.
-- **`raw_id`.** A `kept`, `modified` or `deleted` row has a `raw_id` that is in `raw_labels`. `added` and `proposed` rows are not checked.
-- **Removed raw roads.** Every raw road has at least one row in `labels`. A deleted road must be marked `deleted`, not removed.
-- **Geometry.** Each row has a LineString that is neither empty nor invalid.
-- **Splits.** When several rows share a `raw_id`, each piece lies within `SPLIT_TOLERANCE_M`, 0.5 m, of the raw line. Each piece's vertices, plus points every 0.5 m along it, are projected onto the raw line, and the piece covers the stretch between the first and last. Sorted by start, the stretches must cover the raw line from 0 to its length, with no gap or overlap over 0.5 m.
-- **Tiles.** The old tile ids are the rebuild's, each tile's `status` is the rebuild's, and `reviewed` is 0, 1 or empty.
-
-Warnings are listed and the run goes on:
-
-- **A single `kept` row that differs from its raw road** gets the raw road's geometry blob back, and the summary counts it as `reverted`. Two lines are the same when their Hausdorff distance is within `ON_ROAD_M`, 1e-6 m. So the vertex that accepting a gap proposal adds to a kept road stays.
-- **A changed row with no `annotator`.** That is a `modified`, `added` or `deleted` row, or a split piece, with an empty `annotator`.
+- **Split pieces.** When several rows share a `raw_id`, each piece must lie within `SPLIT_TOLERANCE_M`, 0.5 m, of the raw line. The check projects each piece's vertices, plus points every 0.5 m along it, onto the raw line. The piece covers the stretch between the first and last of them. Sorted by start, the stretches must cover the raw line end to end, with no gap or overlap over 0.5 m.
+- **Kept-revert.** A single `kept` row that differs from its raw road gets the raw road's geometry blob back, and the summary counts it as `reverted`. Two lines are the same when their Hausdorff distance is within `ON_ROAD_M`, 1e-6 m. So the vertex that accepting a gap proposal adds to a kept road stays.
+- **Status groups.** `raw_id` is checked on `kept`, `modified` and `deleted` rows, not on `added` or `proposed` ones. A changed row with no reason passes.
 
 ## Details that matter
 

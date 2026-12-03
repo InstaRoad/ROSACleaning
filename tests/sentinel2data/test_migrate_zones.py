@@ -397,6 +397,15 @@ def no_geometry(gpkg):
         con.execute("UPDATE labels SET geom = NULL WHERE fid = 1")
 
 
+def empty_geometry(gpkg):
+    with connect(gpkg) as con, con:
+        set_label(con, 1, status="modified", reason="misalignment", annotator="ann")
+        (blob,) = con.execute("SELECT geom FROM labels WHERE fid = 1").fetchone()
+        # A GeoPackage blob with the empty flag set and no envelope.
+        empty = b"GP\x00\x11" + blob[4:8] + shapely.to_wkb(LineString(), byte_order=1, flavor="iso")
+        con.execute("UPDATE labels SET geom = ? WHERE fid = 1", (empty,))
+
+
 def unknown_raw_id(gpkg):
     with connect(gpkg) as con, con:
         insert_label(con, raw_id=999, status="kept", road_class="Street", buffer=4.0, geometry=DRAWN_ROAD)
@@ -452,6 +461,7 @@ VALIDATION_ERRORS = {
     ),
     "removed row": (removed_row, "raw_id 1: removed raw road: no row left in labels"),
     "no geometry": (no_geometry, "label fid 1: bad geometry: no geometry"),
+    "empty geometry": (empty_geometry, "label fid 1: bad geometry: empty"),
     "invalid geometry": (repeated_point, "label fid 1: bad geometry: invalid"),
     "not a LineString": (multi_line, "label fid 1: bad geometry: MultiLineString, not a LineString"),
     "split piece off the raw line": (
@@ -462,6 +472,13 @@ VALIDATION_ERRORS = {
     "split pieces leave a gap": (lambda gpkg: split(gpkg, (0, 0.4), (0.6, 1)), "raw_id 3: split pieces leave a gap"),
     "split pieces stop short": (lambda gpkg: split(gpkg, (0, 0.4), (0.4, 0.9)), "raw_id 3: split pieces leave a gap"),
     "missing tile": (edit_tiles("DELETE FROM tiles WHERE fid = 2"), "tile set differs from the rebuild: missing"),
+    "extra tile": (
+        edit_tiles(
+            "INSERT INTO tiles (tile_id, row, col, status, reviewed, geom) "
+            "SELECT 'extra_tile', row, col, status, 0, geom FROM tiles WHERE fid = 1"
+        ),
+        "tile set differs from the rebuild: extra extra_tile",
+    ),
     "tile status": (
         edit_tiles("UPDATE tiles SET status = 'renamed' WHERE fid = 1"),
         "tile status differs from the rebuild: 'renamed'",

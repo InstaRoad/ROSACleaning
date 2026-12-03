@@ -275,7 +275,7 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration):
         if decision != PENDING or not _missing(annotator)
     ]
     migration.problems += _write_labels(new_gpkg, labels, last_fid=package.last_label_fid)
-    migration.problems += _write_tiles(new_gpkg, package.tiles)
+    _write_tiles(new_gpkg, package.tiles)
 
 
 def _raw_mismatch(old_gpkg, new_gpkg) -> list[str]:
@@ -296,7 +296,7 @@ def _raw_mismatch(old_gpkg, new_gpkg) -> list[str]:
 
 
 def _read_old(gpkg, version) -> OldPackage:
-    """The old package's labels (with geometry blobs), tiles and flags. Opened
+    """The old package's labels and raw labels (with geometry blobs), tiles and flags. Opened
     read-only, so the file is never changed."""
     with closing(sqlite3.connect(f"{Path(gpkg).resolve().as_uri()}?mode=ro", uri=True)) as con:
         labels = _read_table(con, LABELS_LAYER)
@@ -372,7 +372,7 @@ def _sql(value):
     return value.item() if hasattr(value, "item") else value
 
 
-def _write_tiles(gpkg, tiles: pd.DataFrame) -> list[str]:
+def _write_tiles(gpkg, tiles: pd.DataFrame):
     """Copy each old tile's review onto the staged tile with its ``tile_id``.
     ``check_carried`` has made sure both packages have the same tiles."""
     with closing(sqlite3.connect(gpkg)) as con, con:
@@ -387,4 +387,3 @@ def _write_tiles(gpkg, tiles: pd.DataFrame) -> list[str]:
                 )
             ],
         )
-    return []
