@@ -53,11 +53,10 @@ The command prints a summary for each zone, for example:
 ```text
 B/Train/<zone>:
   migrated from package version 1
-  unchanged 11, deleted 1, modified 1, added 1, split 1, reverted 1
+  unchanged 11, deleted 1, modified 1, added 1, split 1
   split raw_id 3: deleted, kept
   translated defect phantom -> reason missing_overture_road (1 row)
   translated flag type phantom? -> missing_overture_road (2 flag(s), keys rewritten)
-  warning: label fid 4: kept row differs from raw_id 4 (75 m, raw 100 m); reverted to the raw geometry
   carried over 1 decided flag(s)
   dropped 1 decided flag(s): fid 2 missing_overture_road real
 ```
@@ -65,7 +64,6 @@ B/Train/<zone>:
 - `unchanged`, `deleted` and `modified` count the raw roads with one row, by that row's status. `unchanged` is a `kept` row.
 - `added` counts the rows with no `raw_id`.
 - `split` counts the raw roads with two or more rows. A line for each one lists its pieces' statuses in fid order.
-- `reverted` counts the `unchanged` rows that got their raw geometry back. See the warnings below.
 - `translated` lines list each change that the version steps made.
 - `warning` lines list what the command fixed or noticed but did not refuse.
 - `carried over` counts the decided flags that `detect` found again and that kept their decision.
@@ -87,9 +85,8 @@ If any zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <
 - **The package is newer than the code.** Update your copy of the repo.
 - **The zone is open elsewhere**, or **the zone is already in `--out`**. Close QGIS, or give a fresh `--out`.
 
-These cases are warnings. They are listed in the summary and do not stop the run:
+This case is a warning. It is listed in the summary and does not stop the run:
 
-- **A single `kept` row whose line differs from its raw road.** The command puts the raw geometry back and counts the row as `reverted`. A `kept` road must be the raw road. If the annotator meant to change it, mark it `modified` in the old zone and run again. Extra vertices on the raw line, such as the ones an accepted gap proposal adds, are not a difference.
 - **A changed row with no `annotator`.** A `modified`, `added` or `deleted` row, or a piece of a split, has no annotator. The row is carried as it is.
 
 With no problems, the command asks `Write N zone(s) to <out>?`. Answer `y` to write each zone folder to `<out>/<code>/<folder>/<zone>/`. Any other answer writes nothing. Pass `--yes` to skip the question in a script.

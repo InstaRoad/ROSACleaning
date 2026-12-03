@@ -4,8 +4,7 @@ before it writes anything.
 ``check_carried`` returns problems, which refuse the zone, and warnings,
 which are listed but do not stop the run. Each one names the label fid or the
 tile fid, or the ``raw_id`` when no row is left to name, and the rule it
-breaks. It also returns the single ``kept`` rows whose geometry differs from
-their raw road, with the raw geometry each is reverted to.
+breaks.
 """
 
 from collections import defaultdict
@@ -16,7 +15,6 @@ import shapely
 
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.contract import LABEL_REASONS, LABEL_STATUSES
-from sentinel2data.cleaning.proposals import ON_ROAD_M
 
 # A split piece may be this far off its raw line, and the pieces may overlap
 # or leave a gap of this much along it, in metres.
@@ -31,8 +29,6 @@ ALL_REASONS = frozenset(r for reasons in LABEL_REASONS.values() for r in reasons
 class CarryCheck:
     problems: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    # label fid -> the raw geometry blob its kept row is reverted to
-    reverted: dict[int, bytes] = field(default_factory=dict)
 
 
 def check_carried(
@@ -47,8 +43,7 @@ def check_carried(
     ``labels`` and ``raw`` hold GeoPackage geometry blobs in ``geometry``;
     ``labels`` and ``tiles`` are indexed by fid."""
     check = CarryCheck()
-    raw_blobs = {int(r): blob for r, blob in zip(raw["raw_id"], raw[geometry])}
-    raw_lines = {r: gpkg_geometry.decode(blob) for r, blob in raw_blobs.items()}
+    raw_lines = {int(r): gpkg_geometry.decode(blob) for r, blob in zip(raw["raw_id"], raw[geometry])}
 
     lines: dict[int, shapely.LineString] = {}
     rows_of: dict[int, list[int]] = defaultdict(list)
@@ -84,21 +79,9 @@ def check_carried(
         )
 
     for raw_id, fids in rows_of.items():
-        if raw_id not in raw_lines or any(fid not in lines for fid in fids):
+        if len(fids) < 2 or raw_id not in raw_lines or any(fid not in lines for fid in fids):
             continue
-        if len(fids) > 1:
-            check.problems += _split_problems(
-                raw_id, raw_lines[raw_id], {fid: lines[fid] for fid in fids}
-            )
-        elif labels.at[fids[0], "status"] == "kept" and not _same_shape(
-            lines[fids[0]], raw_lines[raw_id]
-        ):
-            (fid,) = fids
-            check.warnings.append(
-                f"label fid {fid}: kept row differs from raw_id {raw_id} ({lines[fid].length:.0f} m, raw "
-                f"{shapely.length(raw_lines[raw_id]):.0f} m); reverted to the raw geometry"
-            )
-            check.reverted[fid] = raw_blobs[raw_id]
+        check.problems += _split_problems(raw_id, raw_lines[raw_id], {fid: lines[fid] for fid in fids})
 
     split_fids = {fid for fids in rows_of.values() if len(fids) > 1 for fid in fids}
     for fid, status, annotator in zip(
@@ -140,13 +123,6 @@ def _status_reason_problems(fid, status, reason) -> list[str]:
             )
         ]
     return []
-
-
-def _same_shape(line, raw_line) -> bool:
-    """Whether ``line`` is ``raw_line``, give or take vertices on it. Accepting
-    a gap proposal adds a vertex to the kept road its connector ends on, up to
-    ``ON_ROAD_M`` from the line, and the road must keep it."""
-    return float(shapely.hausdorff_distance(line, raw_line)) <= ON_ROAD_M
 
 
 def _line(blob) -> shapely.LineString | str:
