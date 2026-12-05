@@ -112,6 +112,8 @@ class ROSAProcessor:
         # Load the zone's roads and rasterize to a full-zone mask
         zone = load_zone_roads(sat_cog_path, self.roads_parquet_path)
         zone, excluded = exclude_road_classes(zone, self.excluded_road_classes)
+        dropped = sum(s["segments"] for s in excluded.values())
+        print(f"[{zone_id}] {len(zone.roads)} road segments in the footprint, {dropped} of excluded classes dropped")
         full_mask = self.mask_labeler.rasterize(zone)  # (H, W)
         sindex = zone.roads.sindex if not zone.roads.empty else None
 

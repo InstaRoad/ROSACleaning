@@ -38,7 +38,7 @@ def base_config():
     tests cover the labels-only detectors and the runner."""
     config = yaml.safe_load(DEFAULT_CONFIG.read_text())
     config["overture"]["enabled"] = False
-    config["invalid_car_overture_road"]["enabled"] = False
+    config["invalid_car_reference_road"]["enabled"] = False
     return config
 
 

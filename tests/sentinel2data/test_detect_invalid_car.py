@@ -1,4 +1,4 @@
-"""End-to-end tests of the ``invalid_car_overture_road`` detector: ``detect``
+"""End-to-end tests of the ``invalid_car_reference_road`` detector: ``detect``
 on the packaged synthetic zone against an Overture layer of mixed classes.
 
 As in the ``overture`` detector tests, the layer holds a residential copy of
@@ -26,7 +26,7 @@ from tests.sentinel2data.test_detect import (
 )
 from tests.sentinel2data.test_detect_overture import label_copies
 
-FLAG = "invalid_car_overture_road"
+FLAG = "invalid_car_reference_road"
 
 
 def copies(zone, case, overture_class):
@@ -39,7 +39,7 @@ def copies(zone, case, overture_class):
 
 def detect(zones, tmp_path, roads, **section):
     """Run ``detect`` on the train zone with only the second-source detectors
-    on, reading ``roads``, the invalid_car_overture_road section updated with
+    on, reading ``roads``, the invalid_car_reference_road section updated with
     ``section``. Returns the flags."""
     config = yaml.safe_load(DEFAULT_CONFIG.read_text())
     for value in config.values():
@@ -82,7 +82,7 @@ def test_an_other_road_lying_only_on_a_track_gets_one_flag_naming_its_rows(
 ):
     flags = detect(zones, tmp_path, crossing_on(shared_synthetic_zone, "track"))
 
-    # The track counts as a match, so no missing_overture_road flag.
+    # The track counts as a match, so no missing_reference_road flag.
     assert flags["type"].tolist() == [FLAG]
     flag = flags.iloc[0]
     assert flag.geometry.geom_type == "Polygon"
@@ -115,7 +115,7 @@ def test_each_default_non_car_class_flags_an_other_road_on_it(
 def test_an_other_road_on_a_car_class_gets_no_flag(
     overture_class, zones, tmp_path, shared_synthetic_zone
 ):
-    # Service and unknown count as matches for missing_overture_road too.
+    # Service and unknown count as matches for missing_reference_road too.
     roads = crossing_on(shared_synthetic_zone, overture_class)
     assert detect(zones, tmp_path, roads).empty
 

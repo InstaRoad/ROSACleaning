@@ -47,7 +47,6 @@ def load_zone_roads(sat_cog_path, roads_parquet_path) -> ZoneRoads:
     footprint_gdf = gpd.GeoDataFrame({"geometry": [footprint]}, crs=sat_crs)
     minx, miny, maxx, maxy = footprint_gdf.to_crs(WGS84).total_bounds
 
-    print("Filtering road parquet to COG footprint...")
     try:
         roads = gpd.read_parquet(roads_parquet_path, bbox=(minx, miny, maxx, maxy))
     except (ValueError, KeyError):
@@ -56,10 +55,8 @@ def load_zone_roads(sat_cog_path, roads_parquet_path) -> ZoneRoads:
         roads = roads.cx[minx:maxx, miny:maxy]
 
     if roads.empty:
-        print("Warning: no roads found in footprint.")
         return ZoneRoads(gpd.GeoDataFrame({"geometry": []}, crs=sat_crs), sat_meta)
 
-    print(f"Reprojecting and clipping {len(roads)} road segments...")
     roads = roads.to_crs(sat_crs)
     return ZoneRoads(gpd.clip(roads, footprint), sat_meta)
 
@@ -83,8 +80,6 @@ def exclude_road_classes(zone: ZoneRoads, classes) -> tuple[ZoneRoads, dict]:
     excluded = roads["road_class"].isin(classes)
     for cls, group in roads[excluded].groupby("road_class"):
         stats[cls] = {"segments": int(len(group)), "length_m": float(group.geometry.length.sum())}
-    if excluded.any():
-        print(f"Excluding {int(excluded.sum())} road segments of class {', '.join(classes)}")
     return ZoneRoads(roads[~excluded], zone.image_metadata), stats
 
 

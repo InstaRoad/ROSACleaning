@@ -37,16 +37,16 @@ from sentinel2data.cleaning.contract import (
 # the rows' reason.
 DELETING_FLAG_TYPES = (
     "stub",
-    "missing_overture_road",
-    "invalid_car_overture_road",
+    "missing_reference_road",
+    "invalid_car_reference_road",
     "duplicate",
 )
 assert set(DELETING_FLAG_TYPES) <= set(LABEL_REASONS["deleted"])
 # Deleting flag types that are areas: ``real`` deletes only the named rows
 # lying wholly inside the area.
-AREA_DELETING_FLAG_TYPES = ("missing_overture_road", "invalid_car_overture_road")
+AREA_DELETING_FLAG_TYPES = ("missing_reference_road", "invalid_car_reference_road")
 
-# Label statuses that count as the road an ``additional_overture_road`` flag
+# Label statuses that count as the road an ``additional_reference_road`` flag
 # asks for: one drawn by hand, or an existing road reshaped to cover it.
 DRAWN_STATUSES = ("added", "modified")
 
@@ -65,12 +65,12 @@ class FlagChangedSinceRead(Exception):
 
 
 class NoRoadDrawn(Exception):
-    """``real`` on an ``additional_overture_road`` flag with no road drawn inside it."""
+    """``real`` on an ``additional_reference_road`` flag with no road drawn inside it."""
 
     def __init__(self, fid):
         self.fid = fid
         super().__init__(
-            f"Flag {fid} is an additional_overture_road flag with no road drawn "
+            f"Flag {fid} is an additional_reference_road flag with no road drawn "
             "inside it, so real would close it with nothing fixed. Draw the road "
             "from the aerial imagery (L in the panel), then press R. Press N if "
             "there is no road."
@@ -471,7 +471,7 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     * ``duplicate``: every road row of the covered raw row, the one of the
       two named that the flag sits on (see ``_deleted_raw_ids``). The other
       stays.
-    * ``missing_overture_road`` and ``invalid_car_overture_road``: the named
+    * ``missing_reference_road`` and ``invalid_car_reference_road``: the named
       road rows that lie wholly inside the flag area.
       A named row that runs outside it stays, because part of it matched the
       second source. If named road rows exist but none lies inside, nothing
@@ -482,7 +482,7 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     had, unless it changed since. The same decision again changes nothing.
     Refuses a flag whose decision changed since it was read
     (``FlagChangedSinceRead``), and ``real`` on an
-    ``additional_overture_road`` flag with no proposal and no ``added`` or
+    ``additional_reference_road`` flag with no proposal and no ``added`` or
     ``modified`` label row inside its area (``NoRoadDrawn``), because nothing
     would fix it.
     """
@@ -499,7 +499,7 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     proposal = None if pd.isna(flag["proposal_fid"]) else int(flag["proposal_fid"])
     if (
         decision == "real"
-        and flag["type"] == "additional_overture_road"
+        and flag["type"] == "additional_reference_road"
         and proposal is None
     ):
         _check_road_drawn(gpkg, flag)
@@ -560,7 +560,7 @@ def fix_preview(gpkg, fid: int) -> FixPreview:
                 "real deletes nothing: the rows it names are already deleted.", ()
             )
         return FixPreview(f"real deletes {_road_rows(rows)} as {kind}.", rows)
-    if kind == "additional_overture_road" and not done:
+    if kind == "additional_reference_road" and not done:
         return FixPreview(
             "real needs a road drawn inside the area first. "
             "not_defect if there is no road.",
@@ -758,7 +758,7 @@ def _read_flag(gpkg, fid):
 
 
 def _check_road_drawn(gpkg, flag):
-    """Refuse ``real`` on ``additional_overture_road`` flag ``flag`` unless an
+    """Refuse ``real`` on ``additional_reference_road`` flag ``flag`` unless an
     ``added`` or ``modified`` label row meets its area: the road the flag asks
     for."""
     statuses = ", ".join(f"'{s}'" for s in DRAWN_STATUSES)

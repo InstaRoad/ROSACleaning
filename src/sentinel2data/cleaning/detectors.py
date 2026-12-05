@@ -55,7 +55,7 @@ class OvertureConfig:
     missing_min_length_m: float
     phantom_min_length_m: float
     # Overture road_class -> whether its roads produce
-    # ``additional_overture_road`` flags.
+    # ``additional_reference_road`` flags.
     missing_classes: dict[str, bool]
 
     @property
@@ -102,13 +102,13 @@ class DetectorConfig:
     crossing: CrossingConfig
     overture: OvertureConfig
     # Reads the Overture layer, tolerance and spacing of ``overture``.
-    invalid_car_overture_road: InvalidCarConfig
+    invalid_car_reference_road: InvalidCarConfig
 
     @classmethod
     def load(cls, path) -> "DetectorConfig":
         config = _parse(cls, yaml.safe_load(Path(path).read_text()), str(path))
         overture = config.overture
-        reads_overture = overture.enabled or config.invalid_car_overture_road.enabled
+        reads_overture = overture.enabled or config.invalid_car_reference_road.enabled
         if reads_overture and not overture.roads_path.is_file():
             raise ValueError(f"{path}: overture.path: no file at {overture.roads_path}")
         return config
@@ -467,19 +467,19 @@ def flag_key(detector, flag_type, raw_ids, point) -> str:
 
 
 def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
-    """``additional_overture_road`` and ``missing_overture_road`` flags where
+    """``additional_reference_road`` and ``missing_reference_road`` flags where
     the labels and Overture disagree.
 
     Both line sets are sampled every ``sample_spacing_m`` at most. A sample is
     matched when the other set has a line within ``match_tolerance_m``.
     Unmatched samples inside the kept tiles are grouped into stretches, and a
     stretch at least its type's minimum length long gets one flag:
-    ``additional_overture_road`` for Overture roads of a class switched on in
-    ``missing_classes``, ``missing_overture_road`` for labels, matched against
+    ``additional_reference_road`` for Overture roads of a class switched on in
+    ``missing_classes``, ``missing_reference_road`` for labels, matched against
     Overture roads of every class.
 
     A flag is an area: the stretch's bounding box grown by the tolerance and
-    rounded outwards to the metre. An ``additional_overture_road`` flag also
+    rounded outwards to the metre. An ``additional_reference_road`` flag also
     proposes the road (see ``_overture_proposals``), with ``data_source =
     overture`` on the proposed row, as ADR 0003 requires of copied Overture
     geometry.
@@ -499,14 +499,14 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     found = []
     for flag_type, lines, line_raw_ids, others, min_length in (
         (
-            "additional_overture_road",
+            "additional_reference_road",
             missing_lines,
             no_raw_ids,
             labels,
             settings.missing_min_length_m,
         ),
         (
-            "missing_overture_road",
+            "missing_reference_road",
             labels,
             label_raw_ids,
             overture_lines,
@@ -520,7 +520,7 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             min_length,
             lambda points, others=others: ~_near(points, others, tolerance),
         )
-        if flag_type == "additional_overture_road":
+        if flag_type == "additional_reference_road":
             found.append(_overture_proposals(zone, lines, stretches, settings))
             continue
         found.append(
@@ -537,7 +537,7 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
 
 
 def _overture_proposals(zone: Zone, lines, stretches, settings) -> gpd.GeoDataFrame:
-    """``additional_overture_road`` flags, each proposing the Overture road it
+    """``additional_reference_road`` flags, each proposing the Overture road it
     found missing.
 
     Per stretch, each Overture line it lies on gives the piece from its first
@@ -568,7 +568,7 @@ def _overture_proposals(zone: Zone, lines, stretches, settings) -> gpd.GeoDataFr
             proposals.append(proposal)
     flags = _flag_rows(
         "overture",
-        "additional_overture_road",
+        "additional_reference_road",
         "overture",
         areas,
         [[] for _ in areas],
@@ -607,7 +607,7 @@ def _joined_to_labels(line, labels, tolerance):
 
 
 def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
-    """An ``invalid_car_overture_road`` flag on each stretch of label where
+    """An ``invalid_car_reference_road`` flag on each stretch of label where
     every Overture road nearby is one no car drives on.
 
     Only labels of a class switched on in ``label_classes`` are checked. A
@@ -618,7 +618,7 @@ def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     ``overture`` section, and ``min_length_m`` as the stretch minimum. A label
     with no Overture road nearby at all is ``overture_flags``' case.
     """
-    cfg, settings = config.invalid_car_overture_road, config.overture
+    cfg, settings = config.invalid_car_reference_road, config.overture
     tolerance = settings.match_tolerance_m
     overture = _read_overture(settings.roads_path, zone, tolerance)
     lines = overture.geometry.to_numpy()
@@ -635,8 +635,8 @@ def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
         ),
     )
     return _overture_area_flags(
-        "invalid_car_overture_road",
-        "invalid_car_overture_road",
+        "invalid_car_reference_road",
+        "invalid_car_reference_road",
         stretches,
         zone.roads["raw_id"].to_numpy()[checked],
         tolerance,
@@ -753,5 +753,5 @@ DETECTORS: dict[str, Detector] = {
     "duplicate": duplicate_flags,
     "crossing": crossing_flags,
     "overture": overture_flags,
-    "invalid_car_overture_road": invalid_car_flags,
+    "invalid_car_reference_road": invalid_car_flags,
 }

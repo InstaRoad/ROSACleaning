@@ -22,6 +22,22 @@ If a `-wal` file is still there after QGIS crashed, start QGIS, open `<zone>.qgs
 
 `build-zones` also refuses a zone that has a `-wal` file, so a forgotten `-wal` file blocks kelviy too.
 
+## Check the zone
+
+Run `check-zones` from `<repo>` on the zone you are handing back:
+
+```sh
+.venv/bin/python -m sentinel2data.cli check-zones --zones-dir <zones-dir> --zone <zone>
+```
+
+It prints `<zone>: ready to hand back` when the zone passes. Otherwise it prints `Not ready <zone>: <problem>` for each problem and exits with code 1. A zone is not ready when:
+
+- QGIS still has it open, so a `-wal` file is next to it. Close QGIS as above.
+- The zone is of an older package version. Ask kelviy to migrate it.
+- A label row has a reason its status does not allow, or a status that does not exist. The QGIS form refuses most of these, and the check catches any that get past it. The message names the row's fid and a point on it in the zone CRS, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'; deleted allows stub, ... (at 370312.5, 6249300.0)`. Open the zone in QGIS, fix the row with the reasons in [Reason values](clean-by-hand.md#reason-values), save, quit QGIS and run the check again.
+
+`migrate-zones`, and the assembler once it is built, run the same reason check.
+
 ## Assembler
 
 The Assembler would use the cleaned zones to be turned into tiles again. As [Assemble and retile](assemble-and-retile.md) describes. That step is not built yet.

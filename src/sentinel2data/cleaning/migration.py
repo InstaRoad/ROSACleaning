@@ -180,8 +180,69 @@ def _v1_flag_key(key):
     return f"{detector}:{V1_FLAG_TYPES.get(flag_type, flag_type)}:{rest}"
 
 
+# v2 reasons, flag types and detector names that v3 renames. ``parallel_lines``
+# has no v3 reason: the reason check refuses a row that still has it.
+V2_RENAMES = {
+    "temporally_added": "identified_satellite_road",
+    "temporally_removed": "identified_satellite_no_road",
+    "additional_overture_road": "additional_reference_road",
+    "missing_overture_road": "missing_reference_road",
+    "invalid_car_overture_road": "invalid_car_reference_road",
+}
+
+
+def _v2_to_v3(package: OldPackage) -> StepResult:
+    """Rename the reasons in labels and the review logs, and the flag types
+    and the flag keys that embed them, listing each rename with its fids."""
+    translations = []
+    labels = package.labels
+    translations += _renamed("reason", labels["reason"], V2_RENAMES)
+    labels["reason"] = labels["reason"].replace(V2_RENAMES)
+
+    flags = package.flags
+    translations += _renamed("flag type", flags["type"], V2_RENAMES, "flag", "keys rewritten")
+    flags["type"] = flags["type"].replace(V2_RENAMES)
+    flags["flag_key"] = flags["flag_key"].map(_v2_flag_key)
+
+    deletions = package.logs.get(FLAG_DELETIONS_LAYER)
+    if deletions is not None:
+        translations += _renamed("flag_deletions reason", deletions["reason"], V2_RENAMES)
+        deletions["reason"] = deletions["reason"].replace(V2_RENAMES)
+    proposal_rows = package.logs.get(PROPOSAL_ROWS_LAYER)
+    if proposal_rows is not None:
+        rows = {fid: json.loads(str(before)) for fid, before in proposal_rows["before"].items()}
+        reasons = pd.Series({fid: row.get("reason") for fid, row in rows.items()}, dtype="object")
+        translations += _renamed("proposal_rows reason", reasons, V2_RENAMES)
+        for row in rows.values():
+            if row.get("reason") in V2_RENAMES:
+                row["reason"] = V2_RENAMES[row["reason"]]
+        proposal_rows["before"] = [json.dumps(rows[fid]) for fid in proposal_rows.index]
+    return StepResult(translations)
+
+
+def _renamed(what, values, renames, noun="row", note="") -> list[str]:
+    """One line per renamed value of ``values``, a Series indexed by fid: the
+    rename, how many there are and their fids."""
+    lines = []
+    for old, new in renames.items():
+        fids = sorted(int(fid) for fid, value in values.items() if isinstance(value, str) and value == old)
+        if fids:
+            count = f"{len(fids)} {noun}{'' if len(fids) == 1 else 's'}"
+            extra = f", {note}" if note else ""
+            lines.append(f"{what} {old} -> {new} ({count}{extra}: fid {', '.join(map(str, fids))})")
+    return lines
+
+
+def _v2_flag_key(key):
+    """A key ``<detector>:<type>:<raw_ids>@<x>,<y>`` with its detector and type renamed."""
+    if pd.isna(key):
+        return key
+    detector, flag_type, rest = str(key).split(":", 2)
+    return f"{V2_RENAMES.get(detector, detector)}:{V2_RENAMES.get(flag_type, flag_type)}:{rest}"
+
+
 # Package version -> the step that translates a package of that version to the next.
-VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2}
+VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3}
 assert set(VERSION_STEPS) == set(range(1, PACKAGE_VERSION)), "every old version needs a step"
 
 

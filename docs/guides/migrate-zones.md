@@ -35,7 +35,9 @@ The command builds every zone the allocation gives `--annotator`, the zones they
 For each zone with an old copy, the command:
 
 1. Builds the zone fresh into a temporary folder.
-2. Brings the old package up to the current package version. From version 1 it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
+2. Brings the old package up to the current package version, one version at a time:
+    - From version 1 to 2, it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
+    - From version 2 to 3, it renames `temporally_added` to `identified_satellite_road`, `temporally_removed` to `identified_satellite_no_road`, and each `*_overture_road` reason and flag type to its `*_reference_road` form. It rewrites the flag keys and the review logs to match.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
 4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no decided flag names.
 5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
@@ -57,26 +59,29 @@ B/Train/<zone>:
   split raw_id 3: deleted, kept
   translated defect phantom -> reason missing_overture_road (1 row)
   translated flag type phantom? -> missing_overture_road (2 flag(s), keys rewritten)
+  translated reason missing_overture_road -> missing_reference_road (1 row: fid 1)
+  translated flag type missing_overture_road -> missing_reference_road (2 flags, keys rewritten: fid 2, 5)
   carried over 1 decided flag(s)
-  dropped 1 decided flag(s): fid 2 missing_overture_road real
+  dropped 1 decided flag(s): fid 2 missing_reference_road real
 ```
 
 - `unchanged`, `deleted` and `modified` count the raw roads with one row, by that row's status. `unchanged` is a `kept` row.
 - `added` counts the rows with no `raw_id`.
 - `split` counts the raw roads with two or more rows. A line for each one lists its pieces' statuses in fid order.
-- `translated` lines list each change that the version steps made.
+- `translated` lines list each change that the version steps made. The version 2 to 3 lines also list the fid of every row or flag they renamed.
 - `warning` lines list what the command fixed or noticed but did not refuse.
 - `carried over` counts the decided flags that `detect` found again and that kept their decision.
 - `dropped` lists the decided flags that `detect` did not find again, by fid, type and decision.
 
 ## Confirm or fix
 
-If any zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <problem>` for each one, writes nothing and exits with code 1. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
+If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <problem>` for each one and does not write that zone. It still writes the other zones, then exits with code 1. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
 
 - **The raw labels differ.** The message names each `raw_id` whose geometry differs or that only one side has. The old zone was built from other roads or imagery. Run again with the inputs that built it.
 - **A value has no translation.** For example, `label fid 4: defect 'temporal' has no v2 reason`. Only `phantom`, `missing`, `stub` and `gap` have a v2 reason. Clear or fix the value on that fid.
 - **`illegal status`.** The status is not `kept`, `modified`, `added`, `deleted` or `proposed`.
-- **`illegal reason`** or **`illegal status/reason pair`.** The reason is not in the label layer standard, or its status does not allow it. `kept` and `proposed` rows have no reason. A changed row may have no reason.
+- **`illegal reason`** or **`illegal status/reason pair`.** The reason is not in the label layer standard, or its status does not allow it. `kept` and `proposed` rows have no reason. A changed row may have no reason. The message ends with a point on the row, `(at <x>, <y>)` in the zone CRS, so you can find it in QGIS.
+- **`parallel_lines`.** Package version 3 removed this reason and has nothing to translate it to. Every row that has it, whatever its status, is listed with its fid, status and location, for example `label fid 12: illegal reason: 'parallel_lines' on a modified row was removed in package version 3; give the row another reason or none (at 370312.5, 6249300.0)`. Give each listed row the reason that fits it, or none.
 - **`illegal raw_id`.** A `kept`, `modified` or `deleted` row has no `raw_id`, or one that `raw_labels` lacks.
 - **`removed raw road`.** A raw road has no row left in `labels`. Someone removed the row instead of marking it `deleted`. Restore the row, for example by copying it from `raw_labels`, and set its status to `deleted`.
 - **`bad geometry`.** The row has no geometry, an empty or invalid one, or one that is not a LineString, such as a MultiLineString.
@@ -89,6 +94,8 @@ This case is a warning. It is listed in the summary and does not stop the run:
 
 - **A changed row with no `annotator`.** A `modified`, `added` or `deleted` row, or a piece of a split, has no annotator. The row is carried as it is.
 
-With no problems, the command asks `Write N zone(s) to <out>?`. Answer `y` to write each zone folder to `<out>/<code>/<folder>/<zone>/`. Any other answer writes nothing. Pass `--yes` to skip the question in a script.
+For the zones with no problems, the command asks `Write N zone(s) to <out>?`. Answer `y` to write each zone folder to `<out>/<code>/<folder>/<zone>/`. Any other answer writes nothing. Pass `--yes` to skip the question in a script.
+
+After you fix a refused zone, run the same command again. The zones it wrote the first time are refused as already in `--out` and left as they are, and the fixed zone is written.
 
 You can run the migration again whenever the code changes. A rerun from the same `--old` into a fresh `--out` gives the same zones.

@@ -196,7 +196,9 @@ def migrate_zones(
     ] = None,
     yes: Annotated[bool, typer.Option("--yes", help="Write without asking")] = False,
 ):
-    """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old."""
+    """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
+
+    A zone with a problem is refused and not written; the other zones are."""
     import shutil
     import tempfile
     from collections import defaultdict
@@ -242,11 +244,13 @@ def migrate_zones(
                 typer.echo(f"  {line}")
 
         refused = {label: p for label, p in problems.items() if p}
+        for label, zone_problems in refused.items():
+            for problem in zone_problems:
+                typer.echo(f"Refused {label}: {problem}", err=True)
+            migrations.pop(label, None)
         if refused:
-            for label, zone_problems in refused.items():
-                for problem in zone_problems:
-                    typer.echo(f"Refused {label}: {problem}", err=True)
-            typer.echo(f"{len(refused)} zone(s) refused, so nothing was written to {out}", err=True)
+            typer.echo(f"{len(refused)} zone(s) refused and not written to {out}", err=True)
+        if not migrations:
             raise typer.Exit(1)
         if not yes and not typer.confirm(f"Write {len(migrations)} zone(s) to {out}?", default=False):
             typer.echo("Nothing written.")
@@ -264,6 +268,8 @@ def migrate_zones(
         for label, partial in pending.items():
             partial.rename(out / label)
             typer.echo(f"Wrote {out / label}")
+        if refused:
+            raise typer.Exit(1)
 
 
 ZONES_DIR_HELP = "Directory `build-zones` wrote, or any folder under it; zone folders are found at any depth"
@@ -424,6 +430,33 @@ def needs_qgis(
             typer.echo(f"{name}: flag {item.fid} {item.type} at {x:.1f}, {y:.1f}")
 
 
+@app.command("check-zones")
+def check_zones(
+    zones_dir: Annotated[
+        Path,
+        typer.Option(help=ZONES_DIR_HELP),
+    ],
+    zone: Annotated[
+        Optional[List[str]],
+        typer.Option(help=ZONE_HELP),
+    ] = None,
+):
+    """Check zones before hand-back: closed in QGIS, current package version, and every reason allowed for its row's status."""
+    from sentinel2data.cleaning.zone_check import check_zone
+
+    refused = 0
+    for name, gpkg in _packaged_zones(zones_dir, zone).items():
+        problems = check_zone(gpkg)
+        refused += bool(problems)
+        for problem in problems:
+            typer.echo(f"Not ready {name}: {problem}", err=True)
+        if not problems:
+            typer.echo(f"{name}: ready to hand back")
+    if refused:
+        typer.echo(f"{refused} zone(s) not ready to hand back", err=True)
+        raise typer.Exit(1)
+
+
 @app.command()
 def precision(
     zones_dir: Annotated[
@@ -519,7 +552,7 @@ def roads(
         bool,
         typer.Option(help="With --overture: keep every road class (service, unknown, track, path, "
                           "footway, ...) with Overture's class and subclass columns. Writes the "
-                          "full layer the invalid_car_overture_road detector reads"),
+                          "full layer the invalid_car_reference_road detector reads"),
     ] = False,
 ):
     """Converts road vector files from CDNGI, Overture or FRST into a cleaned roads parquet."""

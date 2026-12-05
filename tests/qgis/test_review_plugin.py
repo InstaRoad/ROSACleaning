@@ -168,7 +168,7 @@ def test_a_selected_area_flag_is_outlined_not_filled(project, zone):
     tile = next(project.mapLayer(TILES).getFeatures())
     area = QgsFeature(areas.fields())
     area.setGeometry(QgsGeometry.fromRect(tile.geometry().boundingBox().buffered(-100)))
-    area["type"], area["decision"] = "missing_overture_road", "pending"
+    area["type"], area["decision"] = "missing_reference_road", "pending"
     areas.dataProvider().addFeatures([area])
     view = tile.geometry().boundingBox()
     imagery = inside_pixel(view)
@@ -277,19 +277,15 @@ def test_the_road_tools_cut_with_one_click_then_delete_and_keep_a_piece(
         panel.delete_reason.itemData(i) for i in range(panel.delete_reason.count())
     ] == [
         "stub",
-        "missing_overture_road",
-        "invalid_car_overture_road",
+        "missing_reference_road",
+        "invalid_car_reference_road",
         "identified_satellite_no_road",
         "duplicate",
-        "temporally_removed",
-        "parallel_lines",
     ]
     assert [panel.add_reason.itemData(i) for i in range(panel.add_reason.count())] == [
         "gap",
-        "additional_overture_road",
+        "additional_reference_road",
         "identified_satellite_road",
-        "temporally_added",
-        "parallel_lines",
     ]
     panel.delete_reason.setCurrentText("stub")
     panel.road("D")
@@ -333,13 +329,13 @@ def test_a_road_drawn_from_the_panel_takes_the_panels_add_reason(
     # With no QGIS interface, as here, the Draw road button is off.
     assert not panel.road_buttons["L"].isEnabled()
     labels.startEditing()
-    panel.add_reason.setCurrentText("additional_overture_road")
+    panel.add_reason.setCurrentText("additional_reference_road")
     panel._drawing = True
     panel._draw_default()
     # The form refuses an added road with no reason, so it starts on one.
-    assert new_road_reason() == "additional_overture_road"
-    assert drawn() == "additional_overture_road"
-    assert drawn("temporally_added") == "temporally_added"
+    assert new_road_reason() == "additional_reference_road"
+    assert drawn() == "additional_reference_road"
+    assert drawn("identified_satellite_road") == "identified_satellite_road"
     panel._drawing = False
     panel._draw_default()
     assert new_road_reason() is None
