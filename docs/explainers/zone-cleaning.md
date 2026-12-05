@@ -78,7 +78,7 @@ Cleaning happens per zone, not per tile. For each zone, the packager writes one 
   - `buffer` and `scale_class` are read-only. A default expression that QGIS reapplies on every save recomputes both from `road_class`, using `CDNGI_ROAD_CLASSIFICATION`. Other Road gets 5 m, Main Road 8 m and Street 4 m.
   - A hard constraint makes a row with a `raw_id` keep its raw class. QGIS will not save a reclassified existing road.
   - `annotator` defaults to `@user_full_name` and updates on every save, in labels, tiles and flags.
-  - Splitting a road copies its `raw_id` to both pieces. That is QGIS default behaviour, and `qgis_inspect.split_road` tests it.
+  - Splitting a road copies its `raw_id` to both pieces. That is QGIS default behaviour, and `tests/qgis/test_zone_project.py` tests it.
   - The reference imagery is an XYZ layer from `aerial.openstreetmap.org.za`, up to zoom 20.
   - Every local path starts with `./`, so the folder works after it is copied to another machine.
 - **Layer ids start with `rosa_zone_`.** QGIS throws away a saved layer id of 10 characters or fewer. The tree node then points at nothing, and the layer is missing from the panel.
@@ -143,4 +143,4 @@ Cleaning happens per zone, not per tile. For each zone, the packager writes one 
 - `cleaning/packager.py`, `write_overture_roads`: writes the zone's copy of the second-source roads.
 - `cleaning/qgis_project.py`, `write_zone_project`: writes the `.qgs`. `_road_fields` and `_road_class_rule` hold the class and buffer rules, and `_reason_widget` and `_reason_rule` the reason list and its constraint.
 - `tests/sentinel2data/test_build_zones.py`: end-to-end tests on the synthetic zone, covering the layout, the allocation checks, the contract, `raw_id` stability, refusal, the RGB and the project. `test_detect.py`, `test_review.py` and `test_precision.py` cover finding a shared zone's three copies.
-- `tests/sentinel2data/qgis_inspect.py`: loads the project in a real QGIS 3 Python, outside the repo venv, and reports what an annotator would see. The tests skip it when no QGIS Python is found.
+- `tests/qgis/test_zone_project.py`: opens the project in QGIS's own Python, outside the repo venv, and tests what an annotator sees. It runs with pytest-qgis. `tests/sentinel2data/test_qgis_suite.py` runs it from the venv suite and skips when it finds no QGIS Python with pytest-qgis.
