@@ -137,9 +137,9 @@ def test_zone_geopackage_has_exactly_the_contract_layers_and_fields(packaged):
         assert list(pyogrio.read_info(path, layer=layer)["fields"]) == fields, layer
 
 
-def test_a_fresh_package_records_package_version_2(packaged):
+def test_a_fresh_package_records_package_version_3(packaged):
     metadata = pyogrio.read_dataframe(gpkg_path(packaged), layer="package_metadata")
-    assert metadata["package_version"].tolist() == [2]
+    assert metadata["package_version"].tolist() == [3]
 
 
 def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):
@@ -147,6 +147,13 @@ def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):
     assert {
         status: pairs.loc[pairs["status"] == status, "reason"].tolist() for status in pairs["status"].unique()
     } == LABEL_REASONS
+
+
+@pytest.mark.filterwarnings("error")
+def test_a_clean_build_prints_no_warnings(shared_synthetic_zone, baseline, overture, tmp_path):
+    result = run_build(shared_synthetic_zone, baseline, tmp_path / "out", "--overture", str(overture))
+
+    assert "warning" not in result.output.lower()
 
 
 def read_layer(out, layer, zone=TRAIN_ZONE):

@@ -14,7 +14,8 @@ import pandas as pd
 import shapely
 
 from sentinel2data.cleaning import gpkg_geometry
-from sentinel2data.cleaning.contract import LABEL_REASONS, LABEL_STATUSES
+from sentinel2data.cleaning.contract import LABEL_REASONS
+from sentinel2data.cleaning.zone_check import reason_problems
 
 # A split piece may be this far off its raw line, and the pieces may overlap
 # or leave a gap of this much along it, in metres.
@@ -22,7 +23,6 @@ SPLIT_TOLERANCE_M = 0.5
 # Statuses of rows that stand for a raw road, so need a raw_id that exists.
 # ``added`` rows are new roads and ``proposed`` rows are detector connectors.
 RAW_ROAD_STATUSES = ("kept", "modified", "deleted")
-ALL_REASONS = frozenset(r for reasons in LABEL_REASONS.values() for r in reasons)
 
 
 @dataclass
@@ -43,19 +43,19 @@ def check_carried(
     ``labels`` and ``raw`` hold GeoPackage geometry blobs in ``geometry``;
     ``labels`` and ``tiles`` are indexed by fid."""
     check = CarryCheck()
+    decoded = [None if _missing(blob) else gpkg_geometry.decode(blob) for blob in labels[geometry]]
+    check.problems += reason_problems(labels[["status", "reason"]].assign(geometry=decoded))
     raw_lines = {int(r): gpkg_geometry.decode(blob) for r, blob in zip(raw["raw_id"], raw[geometry])}
 
     lines: dict[int, shapely.LineString] = {}
     rows_of: dict[int, list[int]] = defaultdict(list)
     rows = labels.sort_index()
-    for fid, status, reason, raw_id, blob in zip(
+    for fid, status, raw_id, blob in zip(
         rows.index.tolist(),
         rows["status"].tolist(),
-        rows["reason"].tolist(),
         rows["raw_id"].tolist(),
         rows[geometry].tolist(),
     ):
-        check.problems += _status_reason_problems(fid, status, reason)
         if status in RAW_ROAD_STATUSES:
             if _missing(raw_id):
                 check.problems.append(
@@ -94,35 +94,6 @@ def check_carried(
 
     check.problems += _tile_problems(tiles, rebuilt_tiles)
     return check
-
-
-def _status_reason_problems(fid, status, reason) -> list[str]:
-    """A row's status is a label status, and its reason, if it has one, is
-    one the label layer standard allows with that status. A changed row may
-    have no reason: v1 had no legal value for most modified rows."""
-    if status not in LABEL_STATUSES:
-        return [
-            f"label fid {fid}: illegal status: {status!r}; the statuses are {', '.join(LABEL_STATUSES)}"
-        ]
-    if _missing(reason):
-        return []
-    if reason not in ALL_REASONS:
-        return [
-            f"label fid {fid}: illegal reason: {reason!r} is not in the label layer standard"
-        ]
-    allowed = LABEL_REASONS.get(status)
-    if allowed is None:
-        return [
-            f"label fid {fid}: illegal status/reason pair: {status} with reason {reason!r}; {status} rows have none"
-        ]
-    if reason not in allowed:
-        return [
-            (
-                f"label fid {fid}: illegal status/reason pair: {status} with reason {reason!r}; "
-                f"{status} allows {', '.join(allowed)}"
-            )
-        ]
-    return []
 
 
 def _line(blob) -> shapely.LineString | str:

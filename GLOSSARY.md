@@ -64,11 +64,19 @@ A disagreement between a label and the reference imagery that the cleaning spec 
 _Avoid_: Error, issue, problem
 
 **Reason**:
-Why a label row was added, deleted or modified, from the methodology's list for that status. For example `gap` for an added road and `stub` or `missing_overture_road` for a deleted one. A kept or proposed row has no reason. Before package version 2 the field was `defect`.
+Why a label row was added, deleted or modified, from the methodology's list for that status:
+
+| Status | Reasons |
+| -- | -- |
+| added | `gap`, `additional_reference_road`, `identified_satellite_road` |
+| deleted | `stub`, `missing_reference_road`, `invalid_car_reference_road`, `identified_satellite_no_road`, `duplicate` |
+| modified | `misalignment`, `crossing`, `moved` |
+
+`moved` means the road itself changed, for example it was extended or its curve redrawn. `misalignment` means the label lies off the road's position in the imagery. A kept or proposed row has no reason. Before package version 2 the field was `defect`. Package version 3 renamed the `*_overture_road` reasons to `*_reference_road`, folded `temporally_added` and `temporally_removed` into the `identified_satellite_*` reasons, and removed `parallel_lines`.
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the second-source flag types.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -76,7 +84,7 @@ The high-resolution aerial basemap used to decide whether a road exists and wher
 _Avoid_: Basemap, high-res, ground truth
 
 **Temporal mismatch**:
-A road that clearly exists in one of the 2020 Sentinel-2 imagery and the reference imagery and is clearly absent in the other, because the two were captured at different times. The 2020 Sentinel-2 imagery decides whether the road exists.
+A road that clearly exists in one of the 2020 Sentinel-2 imagery and the reference imagery and is clearly absent in the other, because the two were captured at different times. The 2020 Sentinel-2 imagery decides whether the road exists, confirmed with the reference imagery. It has no reason of its own. A road added this way gets `identified_satellite_road`, and one deleted gets `identified_satellite_no_road`.
 _Avoid_: Date conflict, outdated label
 
 **Detector**:
@@ -95,20 +103,20 @@ _Avoid_: Overlap, double
 A flag type: two roads that cross at a point that is not a vertex of both, so the road graph has no junction there. It is a flag only, because bridges and underpasses match it too.
 _Avoid_: Intersection, X-crossing
 
-**Additional Overture road**:
-The flag type `additional_overture_road`. It marks a stretch where Overture, the second source, has a road and the labels have none within the match tolerance, provisionally 100 m or longer. Overture may be wrong, so an annotator decides whether the road exists.
+**Additional reference road**:
+The flag type `additional_reference_road`. It marks a stretch where the second source, Overture, has a road and the labels have none within the match tolerance, provisionally 100 m or longer. Overture may be wrong, so an annotator decides whether the road exists.
 _Avoid_: Missing road (that is the defect, once an annotator confirms it)
 
-**Missing Overture road**:
-The flag type `missing_overture_road`. It marks a stretch of label with no Overture road within the match tolerance, provisionally 50 m or longer. It may be a phantom road or a misaligned one.
+**Missing reference road**:
+The flag type `missing_reference_road`. It marks a stretch of label with no second-source road within the match tolerance, provisionally 50 m or longer. It may be a phantom road or a misaligned one.
 _Avoid_: Phantom road (that is the defect, once an annotator confirms it)
 
-**Invalid car Overture road**:
-The flag type `invalid_car_overture_road`. It marks a stretch of `Other Road` label where every Overture road within the match tolerance is one no car drives on, such as a track or a footway, provisionally 100 m or longer. The label may be a tyre track, not a road.
+**Invalid car reference road**:
+The flag type `invalid_car_reference_road`. It marks a stretch of `Other Road` label where every second-source road within the match tolerance is one no car drives on, such as a track or a footway, provisionally 100 m or longer. The label may be a tyre track, not a road.
 _Avoid_: Track flag, not-a-road flag
 
 **Stretch**:
-A run of one source's roads with no road of the other source within the match tolerance. One `additional_overture_road`, `missing_overture_road` or `invalid_car_overture_road` flag marks each stretch long enough. For `invalid_car_overture_road`, the stretch is one where only non-car Overture roads lie within the tolerance. A stretch continues across junctions.
+A run of one source's roads with no road of the other source within the match tolerance. One `additional_reference_road`, `missing_reference_road` or `invalid_car_reference_road` flag marks each stretch long enough. For `invalid_car_reference_road`, the stretch is one where only non-car Overture roads lie within the tolerance. A stretch continues across junctions.
 _Avoid_: Segment, gap
 
 **Flag key**:
@@ -124,7 +132,7 @@ One run of the detectors over a zone, recorded in the zone GeoPackage with its t
 _Avoid_: Job, pass
 
 **Proposal**:
-A flag that also carries a suggested label revision, which an annotator accepts or rejects: a connector line closing a gap, or the Overture road an `additional_overture_road` flag finds missing.
+A flag that also carries a suggested label revision, which an annotator accepts or rejects: a connector line closing a gap, or the Overture road an `additional_reference_road` flag finds missing.
 _Avoid_: Suggestion, auto-fix
 
 **Connector**:

@@ -27,28 +27,22 @@ ROAD_STATUSES = ("kept", "modified", "added")
 # The methodology's label layer standard: each status a changed row can have,
 # and the reasons allowed with it. ``kept`` and ``proposed`` rows have no reason.
 LABEL_REASONS = {
-    "added": (
-        "gap",
-        "additional_overture_road",
-        "identified_satellite_road",
-        "temporally_added",
-        "parallel_lines",
-    ),
+    "added": ("gap", "additional_reference_road", "identified_satellite_road"),
     "deleted": (
         "stub",
-        "missing_overture_road",
-        "invalid_car_overture_road",
+        "missing_reference_road",
+        "invalid_car_reference_road",
         "identified_satellite_no_road",
         "duplicate",
-        "temporally_removed",
-        "parallel_lines",
     ),
-    "modified": ("misalignment", "crossing", "parallel_lines"),
+    # ``moved``: the road itself changed shape. ``misalignment``: the label is
+    # off the road's position in the imagery.
+    "modified": ("misalignment", "crossing", "moved"),
 }
 
 # The package format the code writes. A package with no package_metadata
 # table is version 1, which had ``defect`` where v2 has ``reason``.
-PACKAGE_VERSION = 2
+PACKAGE_VERSION = 3
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
 # rows; write single-part geometries).
@@ -57,9 +51,9 @@ FLAG_TYPES = (
     "stub",
     "duplicate",
     "crossing",
-    "additional_overture_road",
-    "missing_overture_road",
-    "invalid_car_overture_road",
+    "additional_reference_road",
+    "missing_reference_road",
+    "invalid_car_reference_road",
 )
 # Where a flag's evidence comes from: the labels alone, or the second source.
 FLAG_SOURCES = ("labels", "overture")

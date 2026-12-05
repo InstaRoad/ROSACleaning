@@ -19,21 +19,13 @@ PROJECT_LAYERS = [
 # The methodology's label layer standard: status -> the reasons allowed with it.
 # kept and proposed rows have no reason.
 LABEL_REASONS = {
-    "added": [
-        "gap",
-        "additional_overture_road",
-        "identified_satellite_road",
-        "temporally_added",
-        "parallel_lines",
-    ],
+    "added": ["gap", "additional_reference_road", "identified_satellite_road"],
     "deleted": [
         "stub",
-        "missing_overture_road",
-        "invalid_car_overture_road",
+        "missing_reference_road",
+        "invalid_car_reference_road",
         "identified_satellite_no_road",
         "duplicate",
-        "temporally_removed",
-        "parallel_lines",
     ],
-    "modified": ["misalignment", "crossing", "parallel_lines"],
+    "modified": ["misalignment", "crossing", "moved"],
 }

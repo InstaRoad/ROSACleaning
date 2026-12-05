@@ -54,8 +54,8 @@ def test_a_zones_counts_and_share_per_detector_and_flag_type(zones):
             ("stub", "stub", "needs_qgis"),
             ("stub", "stub", "pending"),
             ("stub", "stub", None),
-            ("overture", "missing_overture_road", "not_defect"),
-            ("overture", "additional_overture_road", "pending"),
+            ("overture", "missing_reference_road", "not_defect"),
+            ("overture", "additional_reference_road", "pending"),
         ],
     )
 
@@ -63,13 +63,13 @@ def test_a_zones_counts_and_share_per_detector_and_flag_type(zones):
 
     assert found == {
         ("stub", "stub"): counts(real=2, not_defect=1, needs_qgis=1, pending=2),
-        ("overture", "missing_overture_road"): counts(not_defect=1),
-        ("overture", "additional_overture_road"): counts(pending=1),
+        ("overture", "missing_reference_road"): counts(not_defect=1),
+        ("overture", "additional_reference_road"): counts(pending=1),
     }
     # needs_qgis and pending are outside the share: 2 real of 3 judged.
     assert found[("stub", "stub")].precision == pytest.approx(2 / 3)
-    assert found[("overture", "missing_overture_road")].precision == 0.0
-    assert found[("overture", "additional_overture_road")].precision is None
+    assert found[("overture", "missing_reference_road")].precision == 0.0
+    assert found[("overture", "additional_reference_road")].precision is None
 
 
 def test_accepted_and_rejected_proposals_count_as_real_and_not_defect(zones):

@@ -15,7 +15,7 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 | Layer | What it is | How it is drawn |
 | --- | --- | --- |
 | **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid, its type, then its decision once it has one, for example `#12 stub · real`. The fid is the number the review panel names the flag by. |
-| **Flags (areas)** | Area flags from the second source: `additional_overture_road`, `missing_overture_road` and `invalid_car_overture_road`. | `additional_overture_road` is a red box, `missing_overture_road` a purple box and `invalid_car_overture_road` a brown box, each with a light fill. |
+| **Flags (areas)** | Area flags from the second source: `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`. | `additional_reference_road` is a red box, `missing_reference_road` a purple box and `invalid_car_reference_road` a brown box, each with a light fill. |
 | **Labels** | The layer you edit. One row per road. | Coloured by `status`. `kept` is blue, `modified` orange and `added` green. `deleted` is a grey dashed line. `proposed` is a magenta dashed line. |
 | **Raw labels** | The frozen baseline. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
 | **Overture roads** | Roads from the second source, clipped to the zone. Read-only. Only present when the zone was packaged with Overture. | A line of white circles with a black outline. |
@@ -127,7 +127,7 @@ Modify a road when it exists in the reference imagery but its line is wrong. Exa
 2. Reshape the road with the [Vertex tool](#reshape-a-road-with-the-vertex-tool). Follow the centre of the road in the **NGI aerial** layer.
 3. Open the [attribute form](#open-the-attribute-form) for the road.
 4. Set `status` to `modified`.
-5. Set `reason`, usually `misalignment`. See [Reason values](#reason-values).
+5. Set `reason`: `misalignment` when the label lies off the road in the imagery, or `moved` when the road itself has changed, for example it was extended or its curve redrawn. See [Reason values](#reason-values).
 6. Click **OK**, then save layer edits.
 
 !!! warning "Moving a raw road does not set `modified` for you"
@@ -142,13 +142,13 @@ To change only part of a road, split it first with [Split Features](#cut-a-road-
 Add a road when the reference imagery shows a road that the labels do not have.
 
 !!! warning "Never copy an Overture road by hand"
-    Use **Overture roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace an Overture road into **Labels**. Overture roads enter the labels only through an `additional_overture_road` proposal in the review panel, which records `data_source = overture`. A hand copy carries no such mark. Snapping already ignores the Overture layer, but nothing stops a copy and paste.
+    Use **Overture roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace an Overture road into **Labels**. Overture roads enter the labels only through an `additional_reference_road` proposal in the review panel, which records `data_source = overture`. A hand copy carries no such mark. Snapping already ignores the Overture layer, but nothing stops a copy and paste.
 
 1. Turn editing on for **Labels**.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
 3. Click **Add Line Feature** and draw the road along its centre in the **NGI aerial** layer. Start and end on a vertex of the road it joins.
 4. Right-click to finish. The form opens with `status = added` and `road_class = Other Road` already set.
-5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_overture_road` for one an Overture flag pointed you to, `gap` for a short connector, or `temporally_added` for a road that only the 2020 Sentinel-2 image shows.
+5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_reference_road` for one an Overture flag pointed you to, or `gap` for a short connector. A road that only the 2020 Sentinel-2 image shows is also `identified_satellite_road`.
 6. If the road is clearly a main road or a street, change `road_class` to **Main Road** or **Street**. `buffer` follows `road_class` by itself.
 7. Click **OK**, then save layer edits.
 
@@ -172,7 +172,7 @@ Delete a road when the reference imagery shows no road there. Examples are a roa
 1. Turn editing on for **Labels**.
 2. Open the [attribute form](#open-the-attribute-form) for the road.
 3. Set `status` to `deleted`.
-4. Set `reason`, usually `identified_satellite_no_road`, `missing_overture_road`, `stub` or `temporally_removed`.
+4. Set `reason`, usually `identified_satellite_no_road`, `missing_reference_road` or `stub`.
 5. Click **OK**, then save layer edits. The road turns into a grey dashed line.
 
 To delete only part of a road, split it first with [Split Features](#cut-a-road-with-split-features). Set the unwanted piece to `deleted`. Leave the other piece `kept`. It still lies on its raw road, so it is not modified.
@@ -186,22 +186,20 @@ Every row you change gets one `reason`. Each status allows its own reasons, and 
 | `status` | `reason` | Use it when |
 | --- | --- | --- |
 | `added` | `gap` | A road stops short of a road it clearly joins. Add the short connecting road. |
-| `added` | `additional_overture_road` | Overture has a road that the labels do not, and the reference imagery shows it. Draw it from the imagery. |
-| `added` | `identified_satellite_road` | You found a road in the reference imagery that the labels do not have, with no flag pointing at it. |
-| `added` | `temporally_added` | The 2020 Sentinel-2 image clearly shows a road that the aerial does not. See [Check a temporal mismatch](#check-a-temporal-mismatch). |
-| `added` | `parallel_lines` | You add the one line a multi-lane road needs. See the note below the table. |
+| `added` | `additional_reference_road` | Overture has a road that the labels do not, and the reference imagery shows it. Draw it from the imagery. |
+| `added` | `identified_satellite_road` | You found a road in the imagery that the labels do not have, with no flag pointing at it. This includes a road that only the 2020 Sentinel-2 image shows. See [Check a temporal mismatch](#check-a-temporal-mismatch). |
 | `deleted` | `stub` | A short dead-end branch sticks out where the imagery shows no road. The detector looks at branches shorter than 30 m. |
-| `deleted` | `missing_overture_road` | Overture has no road where the label has one, and the reference imagery shows none either. |
-| `deleted` | `invalid_car_overture_road` | The label is a track or path that a car can't drive, which Overture marks as a non-car class. |
-| `deleted` | `identified_satellite_no_road` | You found a label where the reference imagery shows no road, with no flag pointing at it. |
+| `deleted` | `missing_reference_road` | Overture has no road where the label has one, and the reference imagery shows none either. |
+| `deleted` | `invalid_car_reference_road` | The label is a track or path that a car can't drive, which Overture marks as a non-car class. |
+| `deleted` | `identified_satellite_no_road` | You found a label where the imagery shows no road, with no flag pointing at it. This includes a road that the 2020 Sentinel-2 image clearly lacks. |
 | `deleted` | `duplicate` | Two labels lie on the same road. Delete the extra one. |
-| `deleted` | `temporally_removed` | The 2020 Sentinel-2 image clearly shows no road where the aerial shows one. |
-| `deleted` | `parallel_lines` | You delete the extra lines of a multi-lane road. |
 | `modified` | `misalignment` | The road exists but the line lies off its centre in the reference imagery. |
 | `modified` | `crossing` | Two roads cross without a shared vertex, and you add the junction vertex. |
-| `modified` | `parallel_lines` | You move a line of a multi-lane road to the middle. |
+| `modified` | `moved` | The road itself has changed, for example it was extended or its curve redrawn. |
 
 A multi-lane road, such as a highway, gets one line down its middle. That is how CDNGI labels it in Cape Town and Johannesburg. The methodology still has this standard as open, so check with kelviy before you clean many of them.
+
+Package version 3 removed `temporally_added`, `temporally_removed` and `parallel_lines`. `migrate-zones` turns the temporal reasons into the `identified_satellite_*` ones, and refuses a zone with a `parallel_lines` row until you give that row another reason.
 
 QGIS refuses to save a row whose status and reason do not go together. If **OK** stays greyed out in the form, check the `reason`.
 
@@ -215,8 +213,8 @@ The aerial imagery is not from 2020, but the labels must describe the 2020 Senti
 2. Look along the road. Vegetation is red. A road, bare ground and buildings are not red, so a road through vegetation shows as a thin line that is not red.
 3. Tick and untick the layer to compare it with the aerial. **Sentinel-2 RGB** gives a true-colour view of the same image.
 4. Decide as follows:
-    - If Sentinel-2 clearly shows no road where the aerial shows one, delete the label with `reason = temporally_removed`.
-    - If Sentinel-2 clearly shows a road that the aerial does not, add it with `reason = temporally_added`. Trace it from Sentinel-2, and do not correct it for misalignment.
+    - If Sentinel-2 clearly shows no road where the aerial shows one, delete the label with `reason = identified_satellite_no_road`.
+    - If Sentinel-2 clearly shows a road that the aerial does not, add it with `reason = identified_satellite_road`. Trace it from Sentinel-2, and do not correct it for misalignment.
     - If you are not sure, leave the road as the aerial shows it.
 5. Untick the Sentinel-2 layer to see the aerial again.
 

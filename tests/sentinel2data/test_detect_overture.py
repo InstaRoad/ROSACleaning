@@ -84,7 +84,7 @@ def detect_overture(zones, tmp_path, roads, **overture):
     return read_flags(zones)
 
 
-def test_an_overture_road_with_no_label_gets_one_additional_overture_road_flag(
+def test_an_overture_road_with_no_label_gets_one_additional_reference_road_flag(
     zones, tmp_path, shared_synthetic_zone
 ):
     flags = detect_overture(
@@ -92,9 +92,9 @@ def test_an_overture_road_with_no_label_gets_one_additional_overture_road_flag(
         tmp_path,
         [*label_copies(shared_synthetic_zone), ("residential", LONG_ROAD)],
     )
-    assert flags["type"].tolist() == ["additional_overture_road"]
+    assert flags["type"].tolist() == ["additional_reference_road"]
     flag = flags.iloc[0]
-    assert flag["flag_key"].startswith("overture:additional_overture_road:@")
+    assert flag["flag_key"].startswith("overture:additional_reference_road:@")
     assert flag.geometry.geom_type == "Polygon"
     assert flag.geometry.covers(LONG_ROAD)
     assert (flag["detector"], flag["source"], flag["decision"]) == (
@@ -110,7 +110,7 @@ def test_an_overture_road_shorter_than_the_minimum_gets_no_flag(
     roads = [*label_copies(shared_synthetic_zone), ("residential", SHORT_ROAD)]
     assert detect_overture(zones, tmp_path, roads).empty
     flags = detect_overture(zones, tmp_path, roads, missing_min_length_m=60.0)
-    assert flags["type"].tolist() == ["additional_overture_road"]
+    assert flags["type"].tolist() == ["additional_reference_road"]
 
 
 def test_an_overture_road_outside_the_kept_tiles_gets_no_flag(
@@ -135,8 +135,8 @@ def test_each_unmatched_stretch_of_a_road_gets_its_own_flag(
         [*label_copies(shared_synthetic_zone), ("residential", CROSSING_ROAD)],
     )
     assert flags["type"].tolist() == [
-        "additional_overture_road",
-        "additional_overture_road",
+        "additional_reference_road",
+        "additional_reference_road",
     ]
     north = shapely.Point(train_pixels([(190, 5), (190, 6)]).coords[0])
     south = shapely.Point(train_pixels([(190, 55), (190, 56)]).coords[0])
@@ -144,7 +144,7 @@ def test_each_unmatched_stretch_of_a_road_gets_its_own_flag(
     assert sorted(flags.geometry.covers(south)) == [False, True]
 
 
-def test_a_label_with_no_overture_road_nearby_gets_a_missing_overture_road_flag(
+def test_a_label_with_no_overture_road_nearby_gets_a_missing_reference_road_flag(
     zones, tmp_path, shared_synthetic_zone
 ):
     # A 720 m dead-end Street stored as two rows.
@@ -152,9 +152,9 @@ def test_a_label_with_no_overture_road_nearby_gets_a_missing_overture_road_flag(
     roads = label_copies(shared_synthetic_zone, skip={"split_dead_end"})
     flags = detect_overture(zones, tmp_path, roads)
 
-    assert flags["type"].tolist() == ["missing_overture_road"]
+    assert flags["type"].tolist() == ["missing_reference_road"]
     flag = flags.iloc[0]
-    assert flag["flag_key"].startswith("overture:missing_overture_road:")
+    assert flag["flag_key"].startswith("overture:missing_reference_road:")
     assert all(flag.geometry.covers(g) for g in case.geometries)
     ids = sorted(raw_id_of(zones, g) for g in case.geometries)
     assert flag["raw_ids"] == ",".join(map(str, ids))
@@ -163,7 +163,7 @@ def test_a_label_with_no_overture_road_nearby_gets_a_missing_overture_road_flag(
     assert detect_overture(zones, tmp_path, roads, phantom_min_length_m=800.0).empty
 
 
-def test_switching_a_class_off_removes_its_additional_overture_road_flags(
+def test_switching_a_class_off_removes_its_additional_reference_road_flags(
     zones, tmp_path, shared_synthetic_zone
 ):
     # The label copies are residential too: labels are still matched against them.
@@ -175,23 +175,23 @@ def test_switching_a_class_off_removes_its_additional_overture_road_flags(
     assert flags.empty
 
 
-def test_a_class_not_listed_gets_no_additional_overture_road_flag(
+def test_a_class_not_listed_gets_no_additional_reference_road_flag(
     zones, tmp_path, shared_synthetic_zone
 ):
     roads = [*label_copies(shared_synthetic_zone), ("service", LONG_ROAD)]
     assert detect_overture(zones, tmp_path, roads).empty
 
 
-def test_a_track_with_no_label_gets_an_additional_overture_road_flag_by_default(
+def test_a_track_with_no_label_gets_an_additional_reference_road_flag_by_default(
     zones, tmp_path, shared_synthetic_zone
 ):
     roads = [*label_copies(shared_synthetic_zone), ("track", LONG_ROAD)]
     assert detect_overture(zones, tmp_path, roads)["type"].tolist() == [
-        "additional_overture_road"
+        "additional_reference_road"
     ]
 
 
-def test_a_label_an_annotator_deleted_gets_no_additional_overture_road_flag(
+def test_a_label_an_annotator_deleted_gets_no_additional_reference_road_flag(
     zones, tmp_path, shared_synthetic_zone
 ):
     # Overture has the 720 m split_dead_end road, and the raw labels have it.
@@ -214,7 +214,7 @@ def test_flags_are_single_part_areas_holding_no_overture_vertex(
 ):
     roads = [("residential", g) for g in (LONG_ROAD, CROSSING_ROAD, SHORT_ROAD)]
     flags = detect_overture(zones, tmp_path, roads, missing_min_length_m=50.0)
-    assert set(flags["type"]) == {"additional_overture_road", "missing_overture_road"}
+    assert set(flags["type"]) == {"additional_reference_road", "missing_reference_road"}
     assert (flags.geom_type == "Polygon").all()
     assert (flags["source"] == "overture").all()
 
@@ -235,14 +235,14 @@ def test_rerunning_keeps_flags_and_keeps_decided_ones(
     detect_overture(zones, tmp_path, roads)
     first = read_flags_by_fid(zones)
     assert sorted(first["type"]) == [
-        "additional_overture_road",
-        "missing_overture_road",
+        "additional_reference_road",
+        "missing_reference_road",
     ]
 
     detect_overture(zones, tmp_path, roads)
     pd.testing.assert_frame_equal(read_flags_by_fid(zones), first)
 
-    decide(zones, first.index[first["type"] == "additional_overture_road"], "real")
+    decide(zones, first.index[first["type"] == "additional_reference_road"], "real")
     decided = read_flags_by_fid(zones)
     defaults = default_missing_classes()
     detect_overture(
@@ -251,13 +251,13 @@ def test_rerunning_keeps_flags_and_keeps_decided_ones(
     pd.testing.assert_frame_equal(read_flags_by_fid(zones), decided)
 
 
-def test_a_zone_with_no_overture_roads_gets_missing_overture_road_flags_for_its_labels(
+def test_a_zone_with_no_overture_roads_gets_missing_reference_road_flags_for_its_labels(
     zones, tmp_path, shared_synthetic_zone
 ):
     config = overture_config(tmp_path, label_copies(shared_synthetic_zone))
     run_detect(zones, "--detector-config", config)
     assert read_flags(zones).empty
-    assert read_flags(zones, VAL_ZONE)["type"].tolist() == ["missing_overture_road"]
+    assert read_flags(zones, VAL_ZONE)["type"].tolist() == ["missing_reference_road"]
 
 
 def test_a_missing_overture_file_is_rejected_before_any_zone_runs(zones, tmp_path):
@@ -278,11 +278,11 @@ def read_labels(zones):
 
 
 def proposal_of(zones, flag):
-    """The ``proposed`` labels row an ``additional_overture_road`` flag links to."""
+    """The ``proposed`` labels row an ``additional_reference_road`` flag links to."""
     return read_labels(zones).loc[int(flag["proposal_fid"])]
 
 
-def test_an_additional_overture_road_flag_proposes_the_overture_road(
+def test_an_additional_reference_road_flag_proposes_the_overture_road(
     zones, tmp_path, shared_synthetic_zone
 ):
     roads = [*label_copies(shared_synthetic_zone), ("residential", LONG_ROAD)]
@@ -335,7 +335,7 @@ def test_overture_roads_meeting_at_a_junction_get_one_flag_and_proposal_per_line
         + [("residential", g) for g in (west, east, south)],
         missing_min_length_m=60.0,
     )
-    assert flags["type"].tolist() == ["additional_overture_road"] * 3
+    assert flags["type"].tolist() == ["additional_reference_road"] * 3
     lines = [proposal_of(zones, f).geometry for _, f in flags.iterrows()]
     assert sorted(round(g.length) for g in lines) == [70, 500, 500]
     for line, (_, flag) in zip(lines, flags.iterrows()):

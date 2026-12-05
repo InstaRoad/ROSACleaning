@@ -421,7 +421,8 @@ def package_zone(
     folder.root.mkdir(parents=True, exist_ok=True)
     raw = raw_labels(zone.cog_path, roads_path, baseline_excluded_classes(dataset_dir))
     # Build next to the target, then swap in, so a failed run leaves no half file.
-    tmp = folder.gpkg.with_name(f".{folder.gpkg.name}.tmp")
+    # The name ends in .gpkg, or GDAL warns that the extension is not conformant.
+    tmp = folder.gpkg.with_name(f".{folder.gpkg.stem}.tmp.gpkg")
     write_zone_gpkg(tmp, raw, tile_grid(tile_status))
     tmp.replace(folder.gpkg)
     write_s2_imagery(zone.cog_path, folder.s2_imagery)

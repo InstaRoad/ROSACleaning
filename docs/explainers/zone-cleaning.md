@@ -15,7 +15,7 @@ Cleaning happens per zone, not per tile. For each zone, the packager writes one 
 3. **Place each copy.** `Allocation.copies` gives each zone's folders under `--output-dir`: `<owner>/<Train|Val|Test>/<zone>/` for an owned zone, and `A/Shared/<zone>/`, `B/Shared/<zone>/` and `C/Shared/<zone>/` for a shared zone. Steps 4 to 9 run once per copy, so a shared zone is built three times.
 4. **Check the existing package.** If `<zone>.gpkg` already exists, `package_zone` first looks for a `-wal` file next to it. A `-wal` file means QGIS has the file open, so the zone is refused even with `--overwrite`. Then `zone_cleaning_work` lists any cleaning work in the file, ignoring pending detector output. Any work refuses the zone unless `--overwrite` is given. With `--overwrite`, the old file is renamed to `<zone>.gpkg.<timestamp>.bak` first.
 5. **Rebuild the raw labels.** `raw_labels` reads the roads parquet inside the zone's bounding box, reprojects them and clips them to the zone. Then it drops the excluded classes. It reads the class list from the baseline's `generation_report.yaml`. It merges lines that the clip split at their own vertices and explodes multi-part lines into one row per piece. Then it sorts the rows by geometry and class and numbers them from 1 as `raw_id`.
-6. **Write the GeoPackage.** `write_zone_gpkg` writes the contract layers to a hidden `.tmp` file, which then replaces the real file:
+6. **Write the GeoPackage.** `write_zone_gpkg` writes the contract layers to a hidden `.<zone>.tmp.gpkg` file, which then replaces the real file. The name ends in `.gpkg` because GDAL warns about a GeoPackage with any other extension:
    - `raw_labels` holds the rows from step 5.
    - `labels` copies them with `status = kept`, and `reason` and `annotator` empty.
    - `tiles` is the zone's `tile_status` table from the baseline, with `reviewed = False` and empty `note` and `annotator` added.
@@ -32,20 +32,20 @@ Cleaning happens per zone, not per tile. For each zone, the packager writes one 
 
 - **The allocation file.** `src/sentinel2data/configs/allocation.csv` has one row per zone: `zone`, `split`, `owner` and `shared`. Owners are the codes `A`, `B` and `C`, never names, because the repo is public. Its rows come from the allocation tables in the cleaning methodology doc. Each annotator owns 20 zones. Three test zones are shared, one per urbanisation stratum, and each is owned by a different annotator, so each annotator cleans 22 copies. The owner of a shared zone owns the published copy. `--allocation` is required and has no default, so a run on other imagery, such as the synthetic test zones, cannot pick up the real file by mistake.
 - **A shared zone sits only under `Shared`.** Its owner gets no second copy under `Test`. Every copy of a shared zone is a whole zone folder, built from the same inputs, so the three copies start identical, `raw_id` included.
-- **Finding packages.** `find_packaged_zones` in `cleaning/detect.py` walks the zones folder at any depth. A zone folder is any `<zone>/` that holds `<zone>.gpkg`, so `<zone>_overture.gpkg`, `.bak` and `.tmp` files are skipped. Each package's key is its folder's path relative to the zones folder, such as `A/Shared/<zone>`, so the three copies of a shared zone never collide. `detect`, `rewrite-qgis-project`, `progress`, `needs-qgis` and `precision` all use it. So they work on the whole tree, on one annotator's folder, on one split folder or on an older flat folder of zones. Their `--zone` takes a zone filename, which picks every copy of it, or a key, which picks one.
+- **Finding packages.** `find_packaged_zones` in `cleaning/detect.py` walks the zones folder at any depth. A zone folder is any `<zone>/` that holds `<zone>.gpkg`, so `<zone>_overture.gpkg`, `.bak` and `.tmp.gpkg` files are skipped. Each package's key is its folder's path relative to the zones folder, such as `A/Shared/<zone>`, so the three copies of a shared zone never collide. `detect`, `rewrite-qgis-project`, `progress`, `needs-qgis` and `precision` all use it. So they work on the whole tree, on one annotator's folder, on one split folder or on an older flat folder of zones. Their `--zone` takes a zone filename, which picks every copy of it, or a key, which picks one.
 - **The annotator comes from the path.** `annotator_of` in `cleaning/allocation.py` reads `<code>/<Shared|Train|Val|Test>/<zone>` from the end of a zone folder's absolute path. So `precision --by-annotator` groups correctly even when run on one annotator's folder. A zone outside the layout counts as `No annotator`. The `All zones` lines still add up every copy, so a shared zone's flags count once per annotator who cleaned it.
 - **The contract.** `cleaning/contract.py` fixes the layer names and the allowed values. Label `status` is one of `kept`, `modified`, `added`, `deleted` or `proposed`. `LABEL_REASONS` holds the methodology's label layer standard, the reasons each changed status allows:
 
   | status | reasons |
   | -- | -- |
-  | added | gap, additional_overture_road, identified_satellite_road, temporally_added, parallel_lines |
-  | deleted | stub, missing_overture_road, invalid_car_overture_road, identified_satellite_no_road, duplicate, temporally_removed, parallel_lines |
-  | modified | misalignment, crossing, parallel_lines |
+  | added | gap, additional_reference_road, identified_satellite_road |
+  | deleted | stub, missing_reference_road, invalid_car_reference_road, identified_satellite_no_road, duplicate |
+  | modified | misalignment, crossing, moved |
 
-  `kept` and `proposed` rows have no reason. Flag `type` is one of `gap`, `stub`, `duplicate`, `crossing`, `additional_overture_road`, `missing_overture_road` or `invalid_car_overture_road`. Flag `decision` is one of `pending`, `real`, `not_defect` or `needs_qgis`.
+  `kept` and `proposed` rows have no reason. `reason_problems` in `cleaning/zone_check.py` checks a zone's rows against this table, for `migrate-zones` and `check-zones`. Flag `type` is one of `gap`, `stub`, `duplicate`, `crossing`, `additional_reference_road`, `missing_reference_road` or `invalid_car_reference_road`. Flag `decision` is one of `pending`, `real`, `not_defect` or `needs_qgis`.
 - **The flag schema.** `FLAG_FIELDS` in `contract.py` holds the flag field names, order and types: `flag_key`, `type`, `detector`, `source`, `raw_ids`, `proposal_fid`, `decision` and `annotator`. `empty_flags` builds the layer from it, and the QGIS project gives every field in it a config. Every field except `decision` and `annotator` is read-only in QGIS.
 - **The flag key.** `flag_key` is a string the detector sets. It must be the same for the same suspected defect on every run, so a re-run can match the flag it placed before and leave a decided flag alone. The contract fixes only the field. [detectors.md](detectors.md) describes how the key is built and how a re-run uses it.
-- **The package version.** `package_metadata` records `PACKAGE_VERSION`, now 2. A package with no such table is version 1, which had `defect` where version 2 has `reason`. Only `migrate-zones` reads a v1 package, as [zone-migration.md](zone-migration.md) describes. `rewrite-qgis-project` refuses one, because a v2 project's reason list needs the v2 column and table.
+- **The package version.** `package_metadata` records `PACKAGE_VERSION`, now 3. A package with no such table is version 1, which had `defect` where version 2 has `reason`. Version 3 revised the reasons and renamed the second-source flag types. Only `migrate-zones` reads an older package, as [zone-migration.md](zone-migration.md) describes. `rewrite-qgis-project` refuses one, because the project's reason list must match the package's version.
 - **The detector-run layer.** `detector_runs` gets one row per detector run: `run_at`, an ISO 8601 UTC time, and `config`, the run's full detector config as JSON. `DETECTOR_RUN_FIELDS` in `contract.py` holds the schema.
 - **`raw_id` depends only on the clipped geometry and the road class.** The sort key is the hex WKB of the line, then `road_class`. Shuffling the parquet rows gives the same `raw_id` values, and a test checks this. A road that leaves and re-enters the zone becomes one row per piece.
 - **What counts as cleaning work.** `zone_cleaning_work` reports any of the following:
@@ -82,7 +82,7 @@ Cleaning happens per zone, not per tile. For each zone, the packager writes one 
   - The reference imagery is an XYZ layer from `aerial.openstreetmap.org.za`, up to zoom 20.
   - Every local path starts with `./`, so the folder works after it is copied to another machine.
 - **Layer ids start with `rosa_zone_`.** QGIS throws away a saved layer id of 10 characters or fewer. The tree node then points at nothing, and the layer is missing from the panel.
-- **A failed run leaves no half-written GeoPackage.** The `.tmp` swap ensures this. The `.tif` and `.qgs` are written in place and are always overwritten on a repackage.
+- **A failed run leaves no half-written GeoPackage.** The `.tmp.gpkg` swap ensures this. The `.tif` and `.qgs` are written in place and are always overwritten on a repackage.
 
 ## Why it's like this
 
@@ -97,9 +97,9 @@ Cleaning happens per zone, not per tile. For each zone, the packager writes one 
 - **The name `build-zones`.** The command always builds fresh labels from the baseline. Carrying cleaning work into a rebuilt package is the job of `migrate-zones`. The cleaning-work refusal names it. KEL-89 user stories 21 and 48 set this split.
 - **The `.qgs` is hand-written XML, not built with PyQGIS.** Reason unknown, see KEL-24.
 - **Raw labels are rebuilt from the roads parquet, not read from the baseline dataset.** Reason unknown, see KEL-25.
-- **Flags carry only a location.** The labels-only detectors write a point. The `overture` detector writes a rounded bounding box. Overture geometry reaches the labels only as an `additional_overture_road` proposal, with `data_source = overture`, as [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md) allows. See [detectors.md](detectors.md).
+- **Flags carry only a location.** The labels-only detectors write a point. The `overture` detector writes a rounded bounding box. Overture geometry reaches the labels only as an `additional_reference_road` proposal, with `data_source = overture`, as [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md) allows. See [detectors.md](detectors.md).
 - **Overture roads sit in their own file, and snapping skips them.** The annotator sees Overture lines to know where to look, but draws every label from the imagery. Only the detector copies Overture into the zone GeoPackage, as proposals marked `data_source = overture`, so [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md) can tell copied rows from drawn ones. Turning snapping off for the layer stops a traced label from picking up Overture vertices by accident.
-- **The reference imagery decides position, and 2020 Sentinel-2 decides a clear temporal mismatch.** See [ADR 0001](../adr/0001-aerial-authority-with-temporal-override.md). This is why the project ships both the NGI aerial layer and the hidden Sentinel-2 RGB, and why `temporally_added` and `temporally_removed` are reasons.
+- **The reference imagery decides position, and 2020 Sentinel-2 decides a clear temporal mismatch.** See [ADR 0001](../adr/0001-aerial-authority-with-temporal-override.md). This is why the project ships both the NGI aerial layer and the hidden Sentinel-2 RGB, Since package version 3 there is no temporal reason. A road the 2020 Sentinel-2 image decides is recorded with `identified_satellite_road` or `identified_satellite_no_road`.
 
 ## How detectors fit in
 
@@ -134,7 +134,7 @@ Cleaning happens per zone, not per tile. For each zone, the packager writes one 
 - `cleaning/allocation.py`, `Allocation`: loads and checks the allocation file and gives each zone's copies. `annotator_of` reads the annotator from a zone folder's path.
 - `cleaning/detect.py`, `find_packaged_zones`: finds zone packages at any depth, keyed by relative path.
 - `cleaning/contract.py`: layer names, allowed values, `LABEL_REASONS`, `PACKAGE_VERSION`, `FLAG_FIELDS`, `DETECTOR_RUN_FIELDS`, the added road classes, and `ROAD_BUFFER` and `ROAD_SCALE` from `CDNGI_ROAD_CLASSIFICATION`.
-- `cleaning/packager.py`, `package_zone`: packages one zone, with the refusal check and the `.tmp` swap.
+- `cleaning/packager.py`, `package_zone`: packages one zone, with the refusal check and the `.tmp.gpkg` swap.
 - `cleaning/packager.py`, `raw_labels`: rebuilds the zone's raw labels and assigns `raw_id`.
 - `cleaning/packager.py`, `editable_labels`, `tile_grid`, `empty_flags` and `write_zone_gpkg`: build and write the layers and tables.
 - `cleaning/packager.py`, `package_version`: reads a package's version, 1 when it has no `package_metadata`.

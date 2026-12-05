@@ -194,13 +194,13 @@ def test_changing_a_real_duplicate_to_not_defect_restores_the_covered_row(zone):
 # Area flag types whose ``real`` deletes the named rows lying inside the area,
 # with the detector that places each.
 AREA_DELETING = {
-    "missing_overture_road": "overture",
-    "invalid_car_overture_road": "invalid_car_overture_road",
+    "missing_reference_road": "overture",
+    "invalid_car_reference_road": "invalid_car_reference_road",
 }
 
 
-def add_area_flag(zone, area, raw_ids, flag_type="missing_overture_road"):
-    """Append a pending ``missing_overture_road`` flag, or another type of
+def add_area_flag(zone, area, raw_ids, flag_type="missing_reference_road"):
+    """Append a pending ``missing_reference_road`` flag, or another type of
     ``AREA_DELETING``, over ``area`` naming ``raw_ids``, the way its detector
     writes one. Returns its fid."""
     detector = AREA_DELETING[flag_type]
@@ -218,13 +218,13 @@ def add_area_flag(zone, area, raw_ids, flag_type="missing_overture_road"):
     return int(read(zone, "flags").index.to_numpy().max())
 
 
-def add_additional_overture_road_flag(zone, area):
-    """Append a pending ``additional_overture_road`` flag over ``area``, the
+def add_additional_reference_road_flag(zone, area):
+    """Append a pending ``additional_reference_road`` flag over ``area``, the
     way the second-source detector writes one. Returns its fid."""
     flag = {name: None for name in FLAG_FIELDS}
     flag |= {
-        "flag_key": "overture:additional_overture_road:@test",
-        "type": "additional_overture_road",
+        "flag_key": "overture:additional_reference_road:@test",
+        "type": "additional_reference_road",
         "detector": "overture",
         "source": "overture",
         "decision": "pending",
@@ -234,10 +234,10 @@ def add_additional_overture_road_flag(zone, area):
     return int(read(zone, "flags").index.to_numpy().max())
 
 
-def test_real_on_an_additional_overture_road_flag_needs_a_road_drawn_inside_it(zone):
+def test_real_on_an_additional_reference_road_flag_needs_a_road_drawn_inside_it(zone):
     labels = read(zone, "labels")
     road = labels.index[0]
-    fid = add_additional_overture_road_flag(
+    fid = add_additional_reference_road_flag(
         zone, labels.geometry.iloc[0].buffer(15.0).envelope
     )
 
@@ -252,9 +252,9 @@ def test_real_on_an_additional_overture_road_flag_needs_a_road_drawn_inside_it(z
     assert read(zone, "flags").loc[fid, "decision"] == "real"
 
 
-def test_not_defect_on_an_additional_overture_road_flag_needs_no_road(zone):
+def test_not_defect_on_an_additional_reference_road_flag_needs_no_road(zone):
     labels = read(zone, "labels")
-    fid = add_additional_overture_road_flag(
+    fid = add_additional_reference_road_flag(
         zone, labels.geometry.iloc[0].buffer(15.0).envelope
     )
     review.decide_flag(zone, fid, "not_defect", annotator="Thandi")
@@ -326,7 +326,7 @@ def test_real_on_an_area_flag_with_no_named_row_inside_it_is_refused(
 
 
 @pytest.mark.parametrize("decision", ["not_defect", "needs_qgis"])
-@pytest.mark.parametrize("flag_type", ["stub", "missing_overture_road"])
+@pytest.mark.parametrize("flag_type", ["stub", "missing_reference_road"])
 def test_not_defect_and_needs_qgis_change_no_label(
     zone, zones, shared_synthetic_zone, decision, flag_type
 ):
@@ -503,7 +503,7 @@ def test_changing_real_to_not_defect_on_a_stub_restores_its_label_row(zone):
     assert (stored["decision"], stored["annotator"]) == ("not_defect", "Sipho")
 
 
-def test_changing_a_real_missing_overture_road_restores_its_rows_with_no_reason(
+def test_changing_a_real_missing_reference_road_restores_its_rows_with_no_reason(
     zone, zones, shared_synthetic_zone
 ):
     (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)

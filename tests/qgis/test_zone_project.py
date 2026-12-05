@@ -37,9 +37,9 @@ HARD = QgsFieldConstraints.ConstraintStrength.ConstraintStrengthHard
 FLAG_LAYER_TYPES = {
     "Flags (points)": ["gap", "stub", "duplicate", "crossing"],
     "Flags (areas)": [
-        "additional_overture_road",
-        "missing_overture_road",
-        "invalid_car_overture_road",
+        "additional_reference_road",
+        "missing_reference_road",
+        "invalid_car_reference_road",
     ],
 }
 
@@ -255,7 +255,7 @@ def test_the_reason_list_offers_only_the_reasons_the_rows_status_allows(
         offered[status] = [str(f[config["Key"]]) for f in reasons.getFeatures(request)]
     assert offered == {**LABEL_REASONS, "kept": [], "proposed": []}
     table = layer(project, "Label reasons")
-    assert table.isValid() and table.readOnly() and table.featureCount() == 15
+    assert table.isValid() and table.readOnly() and table.featureCount() == sum(map(len, LABEL_REASONS.values()))
 
 
 def test_the_labels_constraint_refuses_a_reason_the_status_does_not_allow(labels):
@@ -276,7 +276,7 @@ def test_the_labels_constraint_refuses_a_reason_the_status_does_not_allow(labels
             ("added", "stub"),
             ("added", None),
             ("deleted", "stub"),
-            ("deleted", "missing_overture_road"),
+            ("deleted", "missing_reference_road"),
             ("deleted", "gap"),
             ("modified", "misalignment"),
             ("modified", "gap"),
@@ -290,7 +290,7 @@ def test_the_labels_constraint_refuses_a_reason_the_status_does_not_allow(labels
         "added/stub": False,
         "added/None": False,
         "deleted/stub": True,
-        "deleted/missing_overture_road": True,
+        "deleted/missing_reference_road": True,
         "deleted/gap": False,
         "modified/misalignment": True,
         "modified/gap": False,
@@ -364,9 +364,9 @@ def test_flags_load_as_point_and_area_views_with_a_decision_list(project):
             "stub",
             "duplicate",
             "crossing",
-            "additional_overture_road",
-            "missing_overture_road",
-            "invalid_car_overture_road",
+            "additional_reference_road",
+            "missing_reference_road",
+            "invalid_car_reference_road",
         ]
         assert not any(
             fields[f]["editable"]

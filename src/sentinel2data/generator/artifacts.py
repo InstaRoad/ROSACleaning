@@ -13,7 +13,7 @@ def native_adjacency(roads, transform) -> dict:
             coords = np.asarray(line.coords, dtype="float64")
             if len(coords) < 2:
                 continue
-            xs, ys = inv * (coords[:, 0], coords[:, 1])
+            xs, ys = inv @ (coords[:, 0], coords[:, 1])
             px = np.stack([np.asarray(xs), np.asarray(ys)], axis=1)
             keys = [(round(float(x), 2), round(float(y), 2)) for x, y in px]
             for ka, kb in zip(keys[:-1], keys[1:]):

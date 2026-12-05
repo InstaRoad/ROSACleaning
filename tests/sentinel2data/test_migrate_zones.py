@@ -170,7 +170,7 @@ def read_labels(gpkg):
     return pyogrio.read_dataframe(gpkg, layer="labels", fid_as_index=True)
 
 
-def test_a_v1_package_comes_out_as_v2_with_the_same_rows_fids_and_translated_reasons(
+def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_reasons(
     shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
 ):
     old, fids = flat_old
@@ -181,7 +181,7 @@ def test_a_v1_package_comes_out_as_v2_with_the_same_rows_fids_and_translated_rea
 
     gpkg = gpkg_in(out / TRAIN_DIR)
     version = pyogrio.read_dataframe(gpkg, layer="package_metadata")
-    assert version["package_version"].tolist() == [2]
+    assert version["package_version"].tolist() == [3]
     after = read_labels(gpkg)
     carried = after.loc[after.index <= fids["proposal"]]
     # Every old row but the unsaved proposal, with its fid, raw_id and status.
@@ -190,7 +190,7 @@ def test_a_v1_package_comes_out_as_v2_with_the_same_rows_fids_and_translated_rea
     assert carried["status"].to_dict() == kept_before["status"].to_dict()
     assert carried["raw_id"].fillna(-1).to_dict() == kept_before["raw_id"].fillna(-1).to_dict()
     assert carried["reason"].dropna().to_dict() == {
-        1: "missing_overture_road", 3: "stub", fids["added"]: "additional_overture_road",
+        1: "missing_reference_road", 3: "stub", fids["added"]: "additional_reference_road",
     }
     for fid in carried.index:
         assert carried.geometry[fid].equals_exact(kept_before.geometry[fid], 0), fid
@@ -211,9 +211,15 @@ def test_a_v1_package_comes_out_as_v2_with_the_same_rows_fids_and_translated_rea
     # the translations, and the dropped decided flag.
     assert "split 1" in result.output and "raw_id 3: deleted, kept" in result.output
     assert "added 1" in result.output and "deleted 1" in result.output and "modified 1" in result.output
-    assert "defect phantom -> reason missing_overture_road" in result.output
+    # v1 -> v2, then v2 -> v3.
+    assert "defect phantom -> reason missing_overture_road (1 row)" in result.output
     assert "flag type phantom? -> missing_overture_road" in result.output
-    assert "dropped" in result.output and "missing_overture_road real" in result.output
+    assert "reason missing_overture_road -> missing_reference_road (1 row: fid 1)" in result.output
+    assert (
+        f"reason additional_overture_road -> additional_reference_road (1 row: fid {fids['added']})" in result.output
+    )
+    assert "flag type missing_overture_road -> missing_reference_road (1 flag, keys rewritten: fid" in result.output
+    assert "dropped" in result.output and "missing_reference_road real" in result.output
     # The shared zone had no old copy, so it is a fresh build.
     assert gpkg_in(out / SHARED_DIR).is_file()
     assert "fresh build" in result.output
@@ -253,7 +259,7 @@ REFUSALS = {
 
 
 @pytest.mark.parametrize("case", REFUSALS)
-def test_a_v1_package_with_a_problem_is_refused_and_nothing_is_written(
+def test_a_v1_package_with_a_problem_is_refused_and_not_written(
     case, shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
 ):
     old, _ = flat_old
@@ -266,7 +272,13 @@ def test_a_v1_package_with_a_problem_is_refused_and_nothing_is_written(
     assert result.exit_code == 1
     for message in messages:
         assert f"Refused {TRAIN_DIR.as_posix()}: {message}" in result.output
-    assert not out.exists()
+    assert_only_shared_zone_written(out)
+
+
+def assert_only_shared_zone_written(out):
+    """The train zone was refused, and the shared zone written all the same."""
+    assert not (out / TRAIN_DIR).exists()
+    assert gpkg_in(out / SHARED_DIR).is_file()
 
 
 @pytest.fixture
@@ -274,21 +286,25 @@ def layout_old(packaged, tmp_path) -> Path:
     """An old folder in the annotator layout: every annotator's v2 copies."""
     old = tmp_path / "old"
     shutil.copytree(packaged, old)
+    for gpkg in old.rglob("*.gpkg"):
+        if gpkg.stem == gpkg.parent.name:
+            set_version(gpkg, 2)
     return old
 
 
-def test_a_package_newer_than_the_code_is_refused_and_nothing_is_written(
+def test_a_package_newer_than_the_code_is_refused_and_not_written(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
-    set_version(gpkg_in(layout_old / SHARED_DIR), 3)
+    set_version(gpkg_in(layout_old / SHARED_DIR), 4)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes", expect_ok=False)
 
     assert result.exit_code == 1
     assert f"Refused {SHARED_DIR.as_posix()}:" in result.output
-    assert "package version 3, newer than this code's 2" in result.output
-    assert not out.exists()
+    assert "package version 4, newer than this code's 3" in result.output
+    assert not (out / SHARED_DIR).exists()
+    assert gpkg_in(out / TRAIN_DIR).is_file()
 
 
 def test_in_the_annotator_layout_each_zone_comes_from_the_annotators_own_copy(
@@ -496,7 +512,7 @@ VALIDATION_ERRORS = {
 
 
 @pytest.mark.parametrize("case", VALIDATION_ERRORS)
-def test_carried_work_that_breaks_a_rule_is_refused_and_nothing_is_written(
+def test_carried_work_that_breaks_a_rule_is_refused_and_not_written(
     case, shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
     edit, message = VALIDATION_ERRORS[case]
@@ -508,7 +524,7 @@ def test_carried_work_that_breaks_a_rule_is_refused_and_nothing_is_written(
     assert result.exit_code == 1
     refusals = [line for line in result.output.splitlines() if line.startswith(f"Refused {TRAIN_DIR.as_posix()}: ")]
     assert any(message in line for line in refusals), result.output
-    assert not out.exists()
+    assert_only_shared_zone_written(out)
 
 
 def test_a_valid_split_into_deleted_and_kept_pieces_is_carried(
@@ -550,6 +566,82 @@ def test_a_single_kept_row_that_moved_is_carried_as_it_is(
     assert "warning:" not in result.output
 
 
+def test_a_v2_package_has_its_reasons_and_flag_types_renamed_and_each_rename_listed(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    gpkg = train_gpkg(layout_old)
+    with connect(gpkg) as con, con:
+        set_label(con, 1, status="deleted", reason="temporally_removed", annotator="ann")
+        set_label(con, 2, status="deleted", reason="missing_overture_road", annotator="ann")
+        set_label(con, 4, status="deleted", reason="invalid_car_overture_road", annotator="ann")
+        temporal = insert_label(con, status="added", reason="temporally_added", annotator="ann",
+                                road_class="Street", buffer=4.0, geometry=DRAWN_ROAD)
+        overture = insert_label(con, status="added", reason="additional_overture_road", annotator="ann",
+                                road_class="Street", buffer=4.0,
+                                geometry=shapely.affinity.translate(DRAWN_ROAD, yoff=50.0))
+        add_flag(con, flag_key="invalid_car_overture_road:invalid_car_overture_road:4@370300,6249300",
+                 type="invalid_car_overture_road", detector="invalid_car_overture_road", source="overture",
+                 raw_ids="4", decision="real", annotator="ann")
+        (flag,) = con.execute("SELECT max(fid) FROM flags").fetchone()
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+
+    reasons = read_labels(gpkg_in(out / TRAIN_DIR))["reason"].dropna().to_dict()
+    assert reasons == {
+        1: "identified_satellite_no_road", 2: "missing_reference_road", 4: "invalid_car_reference_road",
+        temporal: "identified_satellite_road", overture: "additional_reference_road",
+    }
+    for line in (
+        "migrated from package version 2",
+        "translated reason temporally_removed -> identified_satellite_no_road (1 row: fid 1)",
+        "translated reason missing_overture_road -> missing_reference_road (1 row: fid 2)",
+        "translated reason invalid_car_overture_road -> invalid_car_reference_road (1 row: fid 4)",
+        f"translated reason temporally_added -> identified_satellite_road (1 row: fid {temporal})",
+        f"translated reason additional_overture_road -> additional_reference_road (1 row: fid {overture})",
+        (
+            "translated flag type invalid_car_overture_road -> invalid_car_reference_road "
+            f"(1 flag, keys rewritten: fid {flag})"
+        ),
+        # The base config runs no invalid_car detector, so the flag is not found again.
+        f"dropped 1 decided flag(s): fid {flag} invalid_car_reference_road real",
+    ):
+        assert line in result.output, result.output
+
+
+def test_a_zone_with_parallel_lines_rows_is_refused_with_each_row_listed_and_the_others_still_migrate(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    gpkg = train_gpkg(layout_old)
+    with connect(gpkg) as con, con:
+        set_label(con, 1, status="modified", reason="parallel_lines", annotator="ann")
+        set_label(con, 2, reason="parallel_lines", annotator="ann")
+        x, y = shapely.get_coordinates(label_geometry(con, 1).representative_point())[0]
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes", expect_ok=False)
+
+    assert result.exit_code == 1
+    refusals = [line for line in result.output.splitlines() if line.startswith(f"Refused {TRAIN_DIR.as_posix()}: ")]
+    assert [line for line in refusals if "parallel_lines" in line] == [
+        (
+            f"Refused {TRAIN_DIR.as_posix()}: label fid 1: illegal reason: 'parallel_lines' on a modified row was "
+            f"removed in package version 3; give the row another reason or none (at {x:.1f}, {y:.1f})"
+        ),
+        refusals[1],
+    ]
+    assert refusals[1].startswith(f"Refused {TRAIN_DIR.as_posix()}: label fid 2: illegal reason: "
+                                  "'parallel_lines' on a kept row was removed")
+    assert_only_shared_zone_written(out)
+
+
+@pytest.mark.filterwarnings("error")
+def test_a_clean_migration_prints_no_warnings(shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path):
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path / "out", "--yes")
+
+    assert "warning" not in result.output.lower()
+
+
 def test_a_changed_row_with_no_annotator_is_carried_with_a_warning(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
@@ -565,7 +657,7 @@ def test_a_changed_row_with_no_annotator_is_carried_with_a_warning(
 def overture_detector_config(tmp_path, zone) -> Path:
     """The base config with the overture detector on, reading a second source
     that matches every train zone label but the ``split_dead_end`` Street, so
-    detect gives that Street a ``missing_overture_road`` flag."""
+    detect gives that Street a ``missing_reference_road`` flag."""
     config = base_config()
     roads = label_copies(zone, skip={"split_dead_end"})
     config["overture"].update(enabled=True, path=str(write_overture(tmp_path / "overture.parquet", roads)))
@@ -579,12 +671,12 @@ def make_v1_flags(gpkg):
     flag types and their keys, and ``defect`` in the deletion log. Run after
     ``make_v1``."""
     with connect(gpkg) as con, con:
-        for v1_type, v2_type in (("phantom?", "missing_overture_road"), ("missing?", "additional_overture_road")):
+        for v1_type, v3_type in (("phantom?", "missing_reference_road"), ("missing?", "additional_reference_road")):
             con.execute(
                 "UPDATE flags SET type = ?, flag_key = replace(flag_key, ?, ?) WHERE type = ?",
-                (v1_type, f":{v2_type}:", f":{v1_type}:", v2_type),
+                (v1_type, f":{v3_type}:", f":{v1_type}:", v3_type),
             )
-        con.execute("UPDATE labels SET defect = 'phantom' WHERE defect = 'missing_overture_road'")
+        con.execute("UPDATE labels SET defect = 'phantom' WHERE defect = 'missing_reference_road'")
         con.execute("ALTER TABLE flag_deletions RENAME COLUMN reason TO defect")
 
 
@@ -603,7 +695,7 @@ def deletion_log(gpkg, flag_fid):
 @pytest.fixture
 def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
     """An old flat folder holding B's train zone as a v1 package in which the
-    annotator decided detect's ``missing_overture_road`` flag ``real``,
+    annotator decided detect's ``missing_reference_road`` flag ``real``,
     deleting the Street's rows. Returns the folder, the detector config, the
     flag's fid and v2 key, and the label fids the decision deleted."""
     config = overture_detector_config(tmp_path, shared_synthetic_zone)
@@ -613,7 +705,7 @@ def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
     shutil.copy(gpkg_in(zone_dir(packaged, TRAIN_ZONE)), gpkg)
     detect_zone(gpkg, DetectorConfig.load(config))
     flags = read_flags(gpkg)
-    (fid,) = flags.index[flags["type"] == "missing_overture_road"]
+    (fid,) = flags.index[flags["type"] == "missing_reference_road"]
     deleted = decide_flag(gpkg, int(fid), "real", annotator="ann")
     assert deleted
     make_v1(gpkg)
@@ -636,12 +728,12 @@ def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still
     flag = flags[flags["flag_key"] == key]
     assert flag.index.tolist() == [fid]
     assert (flag.at[fid, "type"], flag.at[fid, "decision"], flag.at[fid, "annotator"]) == (
-        "missing_overture_road", "real", "ann",
+        "missing_reference_road", "real", "ann",
     )
     assert log and deletion_log(gpkg, fid) == log
     labels = read_labels(gpkg)
     assert set(labels.loc[deleted, "status"]) == {"deleted"}
-    assert set(labels.loc[deleted, "reason"]) == {"missing_overture_road"}
+    assert set(labels.loc[deleted, "reason"]) == {"missing_reference_road"}
     assert "dropped" not in result.output
 
     # Undo in the review core puts the Street's rows back.

@@ -8,7 +8,7 @@
   CDNGI road layer that the ``roads`` command writes.
 
 ``write_overture(path, roads)`` writes a second-source road layer for the
-``overture`` and ``invalid_car_overture_road`` detectors, in the full Overture
+``overture`` and ``invalid_car_reference_road`` detectors, in the full Overture
 layer's schema. Tests build their own,
 in train zone pixels, next to the zone's labels.
 

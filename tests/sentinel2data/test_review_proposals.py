@@ -273,7 +273,7 @@ def test_accepting_an_overture_proposal_adds_it_with_overture_as_data_source(
         added["reason"],
         added["data_source"],
         added["annotator"],
-    ) == ("added", "additional_overture_road", "overture", "Thandi")
+    ) == ("added", "additional_reference_road", "overture", "Thandi")
     street = stored_roads(
         zones, shared_synthetic_zone.cases["near_duplicate"].geometries
     )
@@ -302,7 +302,7 @@ def test_the_fix_preview_of_an_overture_proposal_names_its_row_and_source(
     preview = review.fix_preview(gpkg(zones), item.fid)
 
     assert preview == review.FixPreview(
-        "real adds the proposed road as additional_overture_road, "
+        "real adds the proposed road as additional_reference_road, "
         "data source overture. not_defect removes it.",
         (row,),
     )

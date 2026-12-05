@@ -14,7 +14,7 @@ You need the full data, not only a zone package. The [Data Description](../guide
 - The pre-split imagery root that `generate` was run with. It holds `train/`, `val/` and `test/`, one zone COG per zone.
 - The baseline dataset directory that `generate` wrote. The packager reads its `tile_status/` tables and its `generation_report.yaml`.
 - The allocation, `src/sentinel2data/configs/allocation.csv` in the repo. It gives each zone's split, its owner (`A`, `B` or `C`) and whether it is shared.
-- The full Overture roads parquet, `<data-dir>/overture_full.parquet`. The packager needs it only with `--overture`. The `overture` and `invalid_car_overture_road` detectors need it unless you disable both. To build it from the raw Overture download, run `.venv/bin/python -m sentinel2data.cli roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet`.
+- The full Overture roads parquet, `<data-dir>/overture_full.parquet`. The packager needs it only with `--overture`. The `overture` and `invalid_car_reference_road` detectors need it unless you disable both. To build it from the raw Overture download, run `.venv/bin/python -m sentinel2data.cli roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet`.
 
 Use the same roads parquet and imagery root that `generate` used. The packager does not check this, and a different parquet gives raw labels that no longer match the tiles.
 
@@ -88,11 +88,11 @@ python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 
 Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone whose GeoPackage has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1.
 
-It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`, so its project can't be rewritten. [Migrate](migrate-zones.md) such zones to version 2 instead. The migration writes a new project.
+It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`. A zone packaged before KEL-100 is version 2, with the old reason list. Neither project can be rewritten. [Migrate](migrate-zones.md) such zones to version 3 instead. The migration writes a new project.
 
 ## Tune a detector
 
-Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.yaml`. The file has one section per detector, `gap`, `stub`, `duplicate`, `crossing`, `overture` and `invalid_car_overture_road`, plus two shared tolerances. `invalid_car_overture_road` reads the Overture file, tolerance and sample spacing from the `overture` section. Each section has `enabled` and `hidden`. `enabled` runs the detector. `hidden` still writes its flags, but leaves them out of the review queue.
+Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.yaml`. The file has one section per detector, `gap`, `stub`, `duplicate`, `crossing`, `overture` and `invalid_car_reference_road`, plus two shared tolerances. `invalid_car_reference_road` reads the Overture file, tolerance and sample spacing from the `overture` section. Each section has `enabled` and `hidden`. `enabled` runs the detector. `hidden` still writes its flags, but leaves them out of the review queue.
 
 1. Copy the default config, for example to `<data-dir>/detectors.yaml`.
 2. Set `overture.path` to your copy of `overture_full.parquet`. `~` is expanded.
@@ -111,7 +111,7 @@ Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.y
 
 6. Read the counts. `detect` prints the flags found per type for each zone, labelled by its path under `--zones-dir`, then a line of totals, for example `All zones: crossing 1, duplicate 1, stub 1`.
 
-The config must hold exactly the expected keys with the expected types. A missing, unknown or mistyped key stops `detect` before it runs on any zone. A missing Overture file stops it too, unless `overture.enabled` and `invalid_car_overture_road.enabled` are both `false`.
+The config must hold exactly the expected keys with the expected types. A missing, unknown or mistyped key stops `detect` before it runs on any zone. A missing Overture file stops it too, unless `overture.enabled` and `invalid_car_reference_road.enabled` are both `false`.
 
 `detect` refuses a zone that QGIS has open, and a zone packaged before the current flag contract. It runs the other zones and exits with code 1. Rebuild an outdated zone first.
 
