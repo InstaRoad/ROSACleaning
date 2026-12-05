@@ -36,18 +36,23 @@ class CdngiSource(RoadSource):
     data_source = "cdngi"
     gpkg_layer_name = "CDNGI_roads"
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, all_classes=False):
         """
         Args:
             path (str | Path): Path to the root directory containing CD:NGI GeoPackages.
+            all_classes: Keep the ``ignored`` classes (Footpath, Track, Slipway)
+                too. Detectors use them to tell car roads from tracks and paths.
         """
         self.path = Path(path)
-        self.scale_map, self.buffer_map, self.road_class = flatten_classification(CDNGI_ROAD_CLASSIFICATION)
+        self.scale_map, self.buffer_map, self.road_class = flatten_classification(
+            CDNGI_ROAD_CLASSIFICATION, exclude_class=() if all_classes else ("ignored",)
+        )
 
 
     def _gpkg_paths(self):
         """Scan for list of .gpkg files"""
-        gpkg_files = sorted(self.path.rglob("*.gpkg"))
+        # Skip the macOS "._*" sidecar files that copies onto non-Apple disks leave.
+        gpkg_files = sorted(p for p in self.path.rglob("*.gpkg") if not p.name.startswith("._"))
         print(f"Found {len(gpkg_files)} CD:NGI GeoPackage files in {self.path}")
         return gpkg_files
 
@@ -116,12 +121,11 @@ class OvertureSource(RoadSource):
         self.extra_columns = ("class", "subclass") if all_classes else ()
         kept = () if all_classes else ("ignored",)
 
-        self.road_class_filter = flatten_classification(
-            OVERTURE_ROAD_CLASSIFICATION, exclude_class=(*kept, "links")
-        )[2]
         self.scale_map, self.buffer_map, self.road_class = flatten_classification(
             OVERTURE_ROAD_CLASSIFICATION, exclude_class=kept
         )
+        # Overture names a link by its plain class and a "link" subclass.
+        self.road_class_filter = [c for c in self.road_class if not c.endswith("_link")]
 
     def load(self):
         print(f"Reading Overture {self.path.name}")
@@ -252,15 +256,15 @@ class RoadVectorExtractor:
         cdngi_path=None,
         overture_path=None,
         frst_path=None,
-        all_overture_classes=False,
+        all_classes=False,
     ):
         provided = [p for p in (cdngi_path, overture_path, frst_path) if p is not None]
         if len(provided) != 1:
             raise ValueError("Provide exactly one of cdngi_path, overture_path or frst_path.")
         if cdngi_path is not None:
-            source = CdngiSource(cdngi_path)
+            source = CdngiSource(cdngi_path, all_classes=all_classes)
         elif overture_path is not None:
-            source = OvertureSource(overture_path, all_classes=all_overture_classes)
+            source = OvertureSource(overture_path, all_classes=all_classes)
         elif frst_path is not None:
             source = FrstSource(frst_path)
         else:

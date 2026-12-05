@@ -20,12 +20,11 @@ OVERTURE_ROAD_CLASSIFICATION = {
         "primary": 8.0, 
         "secondary": 8.0
     },
+    # Links are Overture segments with subclass "link", named "<class>_link".
+    # They keep the buffer of the road they join (not certain about the buffers).
     "medium": {
         "tertiary": 6.0, 
-        "unclassified": 5.0, 
-        "residential": 5.0
-    },
-    "links": { # links (not certain about the buffers)
+        "unclassified": 5.0,
         "motorway_link": 8.0, 
         "trunk_link": 8.0, 
         "primary_link": 8.0, 
@@ -33,10 +32,11 @@ OVERTURE_ROAD_CLASSIFICATION = {
         "tertiary_link": 5.0,   
     },
     "small": {
-        "living_street": 4.0, 
-        "track": 3.0
+        "residential": 4.0
     },
     "ignored": {
+        "track": -1,
+        "living_street": -1,
         "pedestrian": -1, 
         "path": -1, 
         "footway": -1, 
