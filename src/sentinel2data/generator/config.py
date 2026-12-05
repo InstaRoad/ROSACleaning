@@ -37,6 +37,7 @@ OVERTURE_ROAD_CLASSIFICATION = {
     "ignored": {
         "track": -1,
         "living_street": -1,
+        
         "pedestrian": -1, 
         "path": -1, 
         "footway": -1, 

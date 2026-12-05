@@ -26,3 +26,4 @@ site/
 .claude/worktrees/
 /CLAUDE.md
 node_modules/
+skills/
