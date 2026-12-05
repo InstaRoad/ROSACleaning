@@ -553,7 +553,7 @@ def roads(
         typer.Option(help="With --cdngi or --overture: keep the ignored road classes too (CDNGI "
                           "Footpath, Track, Slipway; Overture service, track, path, footway, ...). "
                           "Overture also gets its class and subclass columns. Writes the full "
-                          "layer (cdngi_full, overture_full) the invalid_car detector reads"),
+                          "layer (cdngi_full or overture_full)"),
     ] = False,
 ):
     """Converts road vector files from CDNGI, Overture or FRST into a cleaned roads parquet."""

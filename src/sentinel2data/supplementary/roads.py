@@ -15,6 +15,11 @@ from sentinel2data.generator.config import (
 
 UNKNOWN_SURFACE = "unknown" # FRST has surface values
 
+
+def _excluded_scales(all_classes: bool) -> tuple[str, ...]:
+    """The scale classes a source drops: ``ignored``, unless it keeps all classes."""
+    return () if all_classes else ("ignored",)
+
 class RoadSource(ABC):
     """Interface for different road source implementations"""
 
@@ -36,7 +41,7 @@ class CdngiSource(RoadSource):
     data_source = "cdngi"
     gpkg_layer_name = "CDNGI_roads"
 
-    def __init__(self, path: str | Path, all_classes=False):
+    def __init__(self, path: str | Path, all_classes: bool = False):
         """
         Args:
             path (str | Path): Path to the root directory containing CD:NGI GeoPackages.
@@ -45,7 +50,7 @@ class CdngiSource(RoadSource):
         """
         self.path = Path(path)
         self.scale_map, self.buffer_map, self.road_class = flatten_classification(
-            CDNGI_ROAD_CLASSIFICATION, exclude_class=() if all_classes else ("ignored",)
+            CDNGI_ROAD_CLASSIFICATION, exclude_class=_excluded_scales(all_classes)
         )
 
 
@@ -119,10 +124,9 @@ class OvertureSource(RoadSource):
         self.path = Path(path)
         self.all_classes = all_classes
         self.extra_columns = ("class", "subclass") if all_classes else ()
-        kept = () if all_classes else ("ignored",)
 
         self.scale_map, self.buffer_map, self.road_class = flatten_classification(
-            OVERTURE_ROAD_CLASSIFICATION, exclude_class=kept
+            OVERTURE_ROAD_CLASSIFICATION, exclude_class=_excluded_scales(all_classes)
         )
         # Overture names a link by its plain class and a "link" subclass.
         self.road_class_filter = [c for c in self.road_class if not c.endswith("_link")]

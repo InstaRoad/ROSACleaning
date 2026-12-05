@@ -72,9 +72,9 @@ CDNGI_ROAD_CLASSIFICATION = {
 }
 
 # Road classes ``generate`` removes before any label is produced (raw-label
-# baseline): the CDNGI ignored section. The ``roads`` command already skips
-# them, but road parquets built before Track/Slipway moved there still hold
-# them. They never reach rasters, graphs, keypoints or the no-road drop check.
+# baseline): the CDNGI ignored section. The ``roads`` command skips them
+# unless ``--all-classes`` is given, and road parquets built before
+# Track/Slipway moved there still hold them. They never reach rasters, graphs, keypoints or the no-road drop check.
 EXCLUDED_ROAD_CLASSES = tuple(CDNGI_ROAD_CLASSIFICATION["ignored"])
 
 def flatten_classification(road_classification_config: dict, exclude_class: tuple = ("ignored",)) -> tuple[dict, dict, list]:

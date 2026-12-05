@@ -10,7 +10,7 @@ Each road source names its road classes in its own way. The `roads` command read
 
 1. **Pick one source.** The command takes exactly one of `--cdngi`, `--overture` or `--frst`, plus `--out`. Zero or two sources is an error.
 2. **Read and filter.** Each source class reads its own format and keeps the road classes in its table.
-   - CDNGI reads the `TRAN_ROADS_EXP` layer of every `*.gpkg` under a folder, one GeoPackage per province. It skips the macOS `._*` files that a copy can leave beside them. A SQL `where` on `FEAT_TYPE` keeps only the listed classes. With `--all-classes` it keeps the `ignored` classes too (Footpath, Track and Slipway). That is how `cdngi_full` is built.
+   - CDNGI reads the `TRAN_ROADS_EXP` layer of every `*.gpkg` under a folder, one GeoPackage per province. It skips the macOS `._*` files that a copy can leave beside them. A SQL `where` on `FEAT_TYPE` keeps only the listed classes. With `--all-classes` it also keeps the `ignored` classes, Footpath, Track and Slipway. That is how `cdngi_full` is built.
    - Overture reads a GeoParquet from the Overture CLI. It keeps rows with `subtype == "road"` and a `class` in the table. A row whose `subclass` is `link` gets the class name `<class>_link`, for example `motorway_link`. With `--all-classes` it keeps the `ignored` classes too, and writes Overture's `class` and `subclass` after `surface`. A link of a class with no `_link` entry then keeps its plain class. That is how `overture_full` is built.
    - FRST reads a shapefile and keeps every line. It reads only the `Surface` column.
 3. **Fill the columns.** `road_class` is the source's class name. `scale_class` and `buffer` come from the table. FRST has no classes, so its `road_class` and `scale_class` are `unknown` and its `buffer` is 10 m.
@@ -30,7 +30,7 @@ Each road source names its road classes in its own way. The `roads` command read
 | small | Street | residential | 4 m |
 | ignored | Footpath, Track, Slipway | track, living_street, pedestrian, path, footway, service, unknown, steps, bridleway, cycleway | dropped, kept by `--all-classes` |
 
-Both sources use the same three sizes, large, medium and small. An Overture link is medium but keeps the buffer of the road it joins.
+Both sources use the same three sizes: large, medium and small. An Overture link is medium but keeps the buffer of the road it joins.
 
 The buffer is a half-width. A comment in the config notes that 5 m gives a road one 10 m pixel wide.
 
@@ -47,17 +47,18 @@ The buffer is a half-width. A comment in the config notes that 5 m gives a road 
 ## Why it's like this
 
 - **CDNGI is the label source.** The KEL-5 spec builds the raw labels from the CDNGI layer. Overture and OSM are second sources. Overture geometry enters the labels only through an accepted `additional_reference_road` proposal, marked `data_source = overture`, as [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md) sets.
-- **Three sizes for both sources.** KEL-99 merged the Overture `links` group into medium, so that both sources share large, medium and small. Each link keeps its buffer. The same change moved Overture `residential` to small at 4 m, beside CDNGI Street.
+- **Three sizes for both sources.** KEL-101, part 2 of KEL-99, merged the Overture `links` group into medium, so that both sources share large, medium and small. Each link keeps its buffer. In the same PR, a config edit by the maintainer moved Overture `residential` to small at 4 m, beside CDNGI Street. Why 4 m is not recorded.
 - **Track and Slipway are ignored.** They are not roads under the ROSA definition in `GLOSSARY.md`. The config comment says Track is faint vehicle tracks and Slipway is boat ramps. Commit 3695d4e, for KEL-8, moved them into `ignored`. Before that they were `small` with a 3 m buffer. `generate` drops them a second time, because road parquets built before that commit still hold them.
 - **Per-class buffers.** Mask width follows road size. The config comment notes that 5 m gives a road one pixel wide at 10 m. The Overture link buffers carry the comment "not certain about the buffers".
 - **GeoPackage output.** The KEL-5 spec makes GeoPackage the editing format and GeoParquet the pipeline format.
 - **One source per run.** The command reads one source and writes one file. Reason unknown, see KEL-17.
 - **FRST gets a 10 m buffer.** The code comment says FRST has no buffer values, so the code uses a constant. Why 10 m, twice the CDNGI Other Road width, is not recorded. Reason unknown, see KEL-18.
-- **Overture ignores `track` and `living_street`.** KEL-99 moved them to `ignored`. Before that, `track` was small with a 3 m buffer while CDNGI Track was ignored (KEL-19), and `living_street` was small with a 4 m buffer.
-- **Full layers for the invalid_car check.** `--all-classes` keeps the ignored classes so that a detector can see where the reference source has only tracks or paths. Build `cdngi_full` from the raw provincial GeoPackages. The old cleaned CDNGI shapefile has no Footpath and the old, wider buffers.
+- **Overture ignores `track` and `living_street`.** KEL-101 moved them to `ignored`, as KEL-99 asks. Before that, `track` was small with a 3 m buffer while CDNGI Track was ignored, see KEL-19. `living_street` was small with a 4 m buffer.
+- **Full layers.** `--all-classes` keeps the ignored classes so that a detector can see where a source has only tracks or paths. `invalid_car_overture_road` reads `overture_full`. Nothing reads `cdngi_full` yet. KEL-99 plans the same check with CDNGI as the reference source. Build `cdngi_full` from the raw provincial GeoPackages. The old cleaned CDNGI shapefile has no Footpath and the old, wider buffers.
 
 ## Weak spots and ideas
 
+- **`ignored` means two things.** Observed. For CDNGI, `ignored` means "not a road". Overture `ignored` now holds `track`, `living_street`, `service` and `unknown` as well. In `detectors.yaml`, `missing_classes` still turns on `track` and `living_street`. `invalid_car_overture_road` still counts `living_street`, `service` and `unknown` as car roads, because they are not in its `non_car_classes`. The detectors read Overture's own `class`, so nothing breaks, but the two lists disagree.
 - **`generate` cannot exclude Overture or FRST classes by default.** Observed. The class names differ between sources, and FRST has only `unknown`. Excluding by `scale_class` or a shared class vocabulary would work across sources.
 - **`--cdngi` with a single file fails.** Observed. The help text says it takes a GeoPackage file or a folder. `CdngiSource._gpkg_paths` calls `rglob` on the path, which finds nothing for a file. The run then fails with "No road features extracted".
 - **The config pre-fill conflicts with the command line.** Observed from the code. `rosa.yaml` sets `overture` under `roads`. Running `--config rosa.yaml roads --cdngi <dir>` gets both sources and fails the exactly-one check.
