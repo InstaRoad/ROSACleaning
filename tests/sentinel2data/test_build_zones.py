@@ -9,11 +9,7 @@ import functools
 import tempfile
 import dataclasses
 import sqlite3
-import json
-import os
 import shutil
-import subprocess
-import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -39,6 +35,11 @@ from tests.sentinel2data.synthetic_zone import (
     write_overture,
 )
 from tests.sentinel2data.test_generate import run_generate
+from tests.sentinel2data.zone_expectations import (
+    LABEL_REASONS,
+    NGI_AERIAL_URL,
+    PROJECT_LAYERS,
+)
 
 # The zone GeoPackage contract (KEL-5): layer -> fields, in order.
 LABEL_ROAD_FIELDS = ["data_source", "road_class", "scale_class", "buffer", "surface"]
@@ -52,16 +53,6 @@ CONTRACT = {
     "package_metadata": ["package_version"],
 }
 
-# The methodology's label layer standard: status -> the reasons allowed with it.
-# kept and proposed rows have no reason.
-LABEL_REASONS = {
-    "added": ["gap", "additional_overture_road", "identified_satellite_road", "temporally_added", "parallel_lines"],
-    "deleted": [
-        "stub", "missing_overture_road", "invalid_car_overture_road", "identified_satellite_no_road",
-        "duplicate", "temporally_removed", "parallel_lines",
-    ],
-    "modified": ["misalignment", "crossing", "parallel_lines"],
-}
 
 
 @pytest.fixture(scope="module")
@@ -550,14 +541,6 @@ def test_packaging_without_overture_removes_the_overture_layer(packaged, shared_
 
 # --- QGIS project ---------------------------------------------------------
 
-NGI_AERIAL_URL = "https://aerial.openstreetmap.org.za/layer/ngi-aerial/{z}/{x}/{y}.png"
-LABEL_STATUSES = ["kept", "modified", "added", "deleted", "proposed"]
-ADDED_ROAD_BUFFERS = {"Other Road": 5.0, "Main Road": 8.0, "Street": 4.0}
-# Layer tree, top to bottom.
-PROJECT_LAYERS = [
-    "Flags (points)", "Flags (areas)", "Labels", "Raw labels", "Overture roads", "Tiles",
-    "Sentinel-2 RGB", "Sentinel-2 false colour", "NGI aerial",
-]
 
 
 def project_path(out, zone=TRAIN_ZONE):
@@ -575,223 +558,6 @@ def test_project_layers_use_paths_relative_to_the_zone_folder(packaged):
         else:
             assert source.startswith("./"), (name, source)
             assert str(packaged) not in source
-
-
-def _qgis_python():
-    """A Python that can import qgis.core, with its PYTHONPATH, or None."""
-    candidates = [os.environ.get("QGIS_PYTHON")]
-    if shutil.which("qgis"):
-        candidates.append(str(Path(shutil.which("qgis")).with_name("python")))
-    candidates += sorted(str(p) for p in Path.home().glob("*conda*/envs/qgis*/bin/python"))
-    for python in filter(None, candidates):
-        prefix = Path(python).resolve().parent.parent
-        env = {**os.environ, "PYTHONPATH": str(prefix / "share" / "qgis" / "python"), "QT_QPA_PLATFORM": "offscreen"}
-        try:
-            ok = subprocess.run([python, "-c", "import qgis.core"], env=env, capture_output=True, timeout=60).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
-        if ok:
-            return python, env
-    return None
-
-
-@pytest.fixture(scope="module")
-def qgis_report(packaged, tmp_path_factory):
-    """The project as QGIS 3 loads it, from a copy of the zone folder elsewhere."""
-    found = _qgis_python()
-    if found is None:
-        pytest.skip("QGIS not found (set QGIS_PYTHON to a Python that can import qgis.core)")
-    python, env = found
-    moved = tmp_path_factory.mktemp("annotator_machine") / TRAIN_ZONE
-    shutil.copytree(zone_dir(packaged), moved)
-    script = Path(__file__).with_name("qgis_inspect.py")
-    result = subprocess.run(
-        [python, str(script), str(moved / f"{TRAIN_ZONE}.qgs")],
-        env=env, capture_output=True, text=True, timeout=300,
-    )
-    assert result.returncode == 0, result.stderr
-    report = json.loads(result.stdout.strip().splitlines()[-1])
-    report["folder"] = str(moved)
-    return report
-
-
-def test_project_opens_in_qgis_with_every_layer_loading_from_the_moved_folder(qgis_report):
-    assert qgis_report["read"]
-    assert qgis_report["order"] == PROJECT_LAYERS
-    assert qgis_report["unresolved_tree_nodes"] == []
-    assert qgis_report["crs"] == "EPSG:32735"
-    for name, layer in qgis_report["layers"].items():
-        assert layer["valid"], name
-        if name != "NGI aerial":
-            assert layer["source"].startswith(qgis_report["folder"]), (name, layer["source"])
-    layers = qgis_report["layers"]
-    assert layers["Labels"]["feature_count"] == layers["Raw labels"]["feature_count"] == 14
-    assert layers["Tiles"]["feature_count"] == 9
-    assert layers["Sentinel-2 RGB"]["band_count"] == 4
-
-
-def test_reference_imagery_is_an_xyz_layer_of_the_ngi_aerial(qgis_report):
-    aerial = qgis_report["layers"]["NGI aerial"]
-    assert aerial["provider"] == "wms"
-    source = urllib.parse.unquote(aerial["source"])  # QGIS stores the URL percent-encoded
-    assert "type=xyz" in source and f"url={NGI_AERIAL_URL}" in source
-    assert qgis_report["visible"]["NGI aerial"]
-
-
-def test_raw_labels_are_read_only_and_labels_are_editable(qgis_report):
-    assert qgis_report["layers"]["Raw labels"]["read_only"]
-    assert not qgis_report["layers"]["Labels"]["read_only"]
-    assert not qgis_report["layers"]["Tiles"]["read_only"]
-
-
-def test_labels_value_lists_restrict_status_and_road_class(qgis_report):
-    fields = qgis_report["layers"]["Labels"]["fields"]
-    assert fields["status"]["widget"] == "ValueMap"
-    assert fields["status"]["values"] == LABEL_STATUSES
-    assert fields["road_class"]["widget"] == "ValueMap"
-    assert fields["road_class"]["values"] == list(ADDED_ROAD_BUFFERS)
-    assert not fields["raw_id"]["editable"]
-
-
-def test_the_reason_list_offers_only_the_reasons_the_rows_status_allows(qgis_report):
-    labels = qgis_report["layers"]["Labels"]
-    assert labels["fields"]["reason"]["widget"] == "ValueRelation"
-    assert labels["fields"]["reason"]["relation"]["AllowNull"] is True
-    assert labels["reasons_offered"] == {**LABEL_REASONS, "kept": [], "proposed": []}
-    reasons = qgis_report["layers"]["Label reasons"]
-    assert reasons["valid"] and reasons["read_only"] and reasons["feature_count"] == 15
-
-
-def test_the_labels_constraint_refuses_a_reason_the_status_does_not_allow(qgis_report):
-    assert qgis_report["layers"]["Labels"]["reason_allowed"] == {
-        "added/gap": True, "added/stub": False, "added/None": False,
-        "deleted/stub": True, "deleted/missing_overture_road": True, "deleted/gap": False,
-        "modified/misalignment": True, "modified/gap": False,
-        "kept/None": True, "kept/misalignment": False, "proposed/None": True, "proposed/gap": False,
-    }
-
-
-def test_choosing_an_added_roads_class_sets_its_buffer(qgis_report):
-    new_road = qgis_report["layers"]["Labels"]["new_road"]
-    for road_class, buffer in ADDED_ROAD_BUFFERS.items():
-        assert new_road[road_class]["buffer"] == buffer, road_class
-    default = new_road["default"]
-    assert (default["status"], default["road_class"], default["buffer"]) == ("added", "Other Road", 5.0)
-    assert default["raw_id"] is None
-
-
-def test_labels_are_styled_by_status(qgis_report):
-    renderer = qgis_report["layers"]["Labels"]["renderer"]
-    assert renderer["type"] == "categorizedSymbol" and renderer["field"] == "status"
-    assert sorted(renderer["categories"]) == sorted(LABEL_STATUSES)
-
-
-def test_tile_grid_outlines_kept_hatches_no_road_and_greys_out_the_rest(qgis_report):
-    tiles = qgis_report["layers"]["Tiles"]
-    renderer = tiles["renderer"]
-    assert renderer["type"] == "categorizedSymbol" and renderer["field"] == "status"
-    cats = renderer["categories"]
-    assert sorted(cats) == ["dropped_nan", "dropped_no_road", "kept", "untiled"]
-    assert cats["kept"]["symbol_layers"] == ["SimpleFill"] and cats["kept"]["fill_alpha"] == [0]
-    assert "LinePatternFill" in cats["dropped_no_road"]["symbol_layers"]
-    for status in ("dropped_nan", "untiled"):
-        assert cats[status]["symbol_layers"] == ["SimpleFill"] and cats[status]["fill_alpha"][0] > 0
-    fields = tiles["fields"]
-    assert fields["reviewed"]["widget"] == "CheckBox"
-    assert {f for f, v in fields.items() if v["editable"]} >= {"reviewed", "note", "annotator"}
-    assert not any(fields[f]["editable"] for f in ("tile_id", "row", "col", "status"))
-
-
-def test_flags_load_as_point_and_area_views_with_a_decision_list(qgis_report):
-    layers = qgis_report["layers"]
-    assert layers["Flags (points)"]["geometry_type"] in ("Point", 0)
-    assert layers["Flags (areas)"]["geometry_type"] in ("Polygon", 2)
-    for name in ("Flags (points)", "Flags (areas)"):
-        fields = layers[name]["fields"]
-        assert fields["decision"]["values"] == ["pending", "real", "not_defect", "needs_qgis"]
-        assert fields["type"]["values"] == [
-            "gap",
-            "stub",
-            "duplicate",
-            "crossing",
-            "additional_overture_road",
-            "missing_overture_road",
-            "invalid_car_overture_road",
-        ]
-        assert not any(fields[f]["editable"] for f in ("flag_key", "type", "detector", "raw_ids", "proposal_fid"))
-
-
-FLAG_LAYER_TYPES = {
-    "Flags (points)": ["gap", "stub", "duplicate", "crossing"],
-    "Flags (areas)": ["additional_overture_road", "missing_overture_road", "invalid_car_overture_road"],
-}
-
-
-def test_each_flag_type_draws_differently_and_says_its_type_on_the_map(qgis_report):
-    for name, types in FLAG_LAYER_TYPES.items():
-        flags = qgis_report["layers"][name]["flags"]
-        assert flags["labels_enabled"], name
-        looks = flags["looks"]
-        pending = [looks[f"{t}/pending"] for t in types]
-        assert [p["class"] for p in pending] == [[t] for t in types], name
-        assert len({(p["colour"], p["shape"]) for p in pending}) == len(types), name
-        for t in types:
-            pending_flag = looks[f"{t}/pending"]
-            assert pending_flag["label"] == f"#{pending_flag['fid']} {t}"
-
-
-def test_decided_flags_go_grey_but_needs_qgis_keeps_its_type_style(qgis_report):
-    for name, types in FLAG_LAYER_TYPES.items():
-        looks = qgis_report["layers"][name]["flags"]["looks"]
-        for t in types:
-            pending = looks[f"{t}/pending"]
-            for decision in ("real", "not_defect"):
-                done = looks[f"{t}/{decision}"]
-                assert done["class"] == ["decided"] and done["colour"] != pending["colour"], (name, t)
-                assert done["label"] == f"#{done['fid']} {t} · {decision}"
-            needs = looks[f"{t}/needs_qgis"]
-            assert (needs["class"], needs["colour"]) == (pending["class"], pending["colour"])
-            assert needs["label"] == f"#{needs['fid']} {t} · needs_qgis"
-
-
-def test_overture_roads_are_a_read_only_line_of_circles(qgis_report):
-    layer = qgis_report["layers"]["Overture roads"]
-    assert layer["read_only"] and layer["feature_count"] == 2
-    assert layer["renderer"]["symbol"] == [{"type": "MarkerLine", "marker": "Circle"}]
-    assert qgis_report["visible"]["Overture roads"]
-
-
-def test_snapping_never_uses_overture_roads(qgis_report):
-    snapping = qgis_report["snapping"]
-    assert not snapping["enabled"]  # off until the annotator turns it on
-    assert snapping["mode"] == "AdvancedConfiguration"
-    assert snapping["layers"]["Overture roads"] is False
-    assert snapping["layers"]["Labels"] is True
-
-
-def test_sentinel2_shows_as_true_colour_and_nir_false_colour(qgis_report):
-    layers = qgis_report["layers"]
-    assert layers["Sentinel-2 RGB"]["rgb_bands"] == [1, 2, 3]
-    assert layers["Sentinel-2 false colour"]["rgb_bands"] == [4, 1, 2]
-    assert layers["Sentinel-2 RGB"]["source"] == layers["Sentinel-2 false colour"]["source"]
-
-
-def test_splitting_a_label_keeps_its_raw_id_and_attributes_on_both_pieces(qgis_report):
-    split = qgis_report["layers"]["Labels"]["split"]
-    assert split["result"] == 0  # Qgis.GeometryOperationResult.Success
-    pieces = split["pieces"]
-    assert len(pieces) == 2
-    assert pieces[0] == pieces[1]
-    assert (pieces[0]["raw_id"], pieces[0]["status"]) == (1, "kept")
-
-
-def test_existing_roads_cannot_be_reclassified_and_added_roads_take_an_allowed_class(qgis_report):
-    assert qgis_report["layers"]["Labels"]["road_class_allowed"] == {
-        "existing_unchanged": True,
-        "existing_reclassified": False,
-        "added_allowed_class": True,
-        "added_other_class": False,
-    }
 
 
 @pytest.mark.parametrize("extra", [(), ("--overwrite",)], ids=["plain", "overwrite"])

@@ -159,7 +159,18 @@ Run each check from `<repo>`:
     .venv/bin/python -m pytest tests/sentinel2data
     ```
 
-    The QGIS tests run only when they find a Python that can import `qgis.core`. Set `QGIS_PYTHON` to that Python to run them. Otherwise they are skipped.
+    The tests that open a zone in QGIS live in `tests/qgis`. They run in QGIS's own Python with pytest-qgis. The command above runs them through `tests/sentinel2data/test_qgis_suite.py`, which skips them when it finds no QGIS Python with pytest-qgis. To set one up, install the test tools into QGIS's Python once:
+
+    ```sh
+    <qgis python> -m pip install -r tests/qgis/requirements.txt
+    ```
+
+    Set `QGIS_PYTHON` to that Python if the tests do not find it. To run only the QGIS tests and see each result, run them in QGIS's Python:
+
+    ```sh
+    QT_QPA_PLATFORM=offscreen PYTHONPATH=<qgis prefix>/share/qgis/python \
+        <qgis python> -m pytest tests/qgis
+    ```
 
 2. Run ruff, then pyright, on the files you changed:
 

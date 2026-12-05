@@ -37,6 +37,8 @@ environments = [
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests", "src"]
+# tests/qgis runs in QGIS's own Python; tests/sentinel2data/test_qgis_suite.py runs it.
+addopts = ["--ignore=tests/qgis"]
 python_files = ["test_*.py", "*_test.py", "*_tests.py"]
 
 [build-system]
