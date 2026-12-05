@@ -529,10 +529,9 @@ def test_a_valid_split_into_deleted_and_kept_pieces_is_carried(
     for fid in (3, kept):
         assert after.geometry[fid].equals_exact(before.geometry[fid], 0)
     assert "split raw_id 3: deleted, kept" in result.output
-    assert "reverted 0" in result.output
 
 
-def test_a_single_kept_row_that_moved_is_reverted_to_its_raw_road_with_a_warning(
+def test_a_single_kept_row_that_moved_is_carried_as_it_is(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
     # As fid 19 in SucculentKaroo: a kept row whose line shrank.
@@ -540,34 +539,15 @@ def test_a_single_kept_row_that_moved_is_reverted_to_its_raw_road_with_a_warning
     with connect(gpkg) as con, con:
         line = LineString(shapely.get_coordinates(label_geometry(con, 4)))
         set_label(con, 4, geometry=shapely.ops.substring(line, 0, 0.75 * line.length))
-    raw = pyogrio.read_dataframe(gpkg, layer="raw_labels")
+    before = read_labels(gpkg)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
 
     after = read_labels(gpkg_in(out / TRAIN_DIR))
-    assert after.geometry[4].equals_exact(raw.geometry[raw["raw_id"] == 4].iloc[0], 0)
-    assert "warning: label fid 4: kept row differs from raw_id 4" in result.output
-    assert "reverted to the raw geometry" in result.output
-    assert "reverted 1" in result.output
-
-
-def test_a_kept_row_with_a_connector_vertex_on_its_line_is_not_reverted(
-    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
-):
-    # Accepting a gap proposal adds a vertex to the road the connector ends
-    # on. The road keeps its shape, so it is still the raw road.
-    gpkg = train_gpkg(layout_old)
-    with connect(gpkg) as con, con:
-        line = LineString(shapely.get_coordinates(label_geometry(con, 4)))
-        (start, end), middle = line.coords, line.interpolate(0.3, normalized=True)
-        set_label(con, 4, geometry=LineString([start, (middle.x, middle.y), end]))
-    out = tmp_path / "out"
-
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
-
-    assert len(read_labels(gpkg_in(out / TRAIN_DIR)).geometry[4].coords) == 3
-    assert "reverted 0" in result.output and "warning:" not in result.output
+    assert after.at[4, "status"] == "kept"
+    assert after.geometry[4].equals_exact(before.geometry[4], 0)
+    assert "warning:" not in result.output
 
 
 def test_a_changed_row_with_no_annotator_is_carried_with_a_warning(

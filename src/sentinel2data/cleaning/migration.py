@@ -198,21 +198,19 @@ class LabelSummary:
     modified: int
     added: int
     splits: dict[int, list[str]]  # raw_id -> its piece statuses, in fid order
-    reverted: int = 0  # unchanged rows given their raw geometry back
 
     def lines(self) -> list[str]:
         counts = (
             f"unchanged {self.unchanged}, deleted {self.deleted}, modified {self.modified}, "
-            f"added {self.added}, split {len(self.splits)}, reverted {self.reverted}"
+            f"added {self.added}, split {len(self.splits)}"
         )
         return [counts] + [f"split raw_id {raw_id}: {', '.join(s)}" for raw_id, s in self.splits.items()]
 
 
-def summarise_labels(labels: pd.DataFrame, reverted: int = 0) -> LabelSummary:
+def summarise_labels(labels: pd.DataFrame) -> LabelSummary:
     """Classify carried labels: a row with no ``raw_id`` is added, a raw_id
     with one row is unchanged (``kept``), deleted or modified, and a raw_id
-    with several rows is split. ``reverted`` unchanged rows had their raw
-    geometry restored."""
+    with several rows is split."""
     added, pieces = 0, defaultdict(list)
     rows = labels.sort_index()
     for raw_id, status in zip(rows["raw_id"], rows["status"]):
@@ -227,7 +225,6 @@ def summarise_labels(labels: pd.DataFrame, reverted: int = 0) -> LabelSummary:
         modified=single["modified"],
         added=added,
         splits={raw_id: s for raw_id, s in sorted(pieces.items()) if len(s) > 1},
-        reverted=reverted,
     )
 
 
@@ -325,9 +322,7 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> Old
     migration.warnings += check.warnings
     if migration.problems:
         return None
-    for fid, blob in check.reverted.items():
-        labels.at[fid, GEOMETRY] = blob
-    migration.summary = summarise_labels(labels, reverted=len(check.reverted))
+    migration.summary = summarise_labels(labels)
     migration.problems += _write_rows(new_gpkg, LABELS_LAYER, labels, last_fid=package.last_label_fid)
     _write_tiles(new_gpkg, package.tiles)
     migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.decided_flags())
