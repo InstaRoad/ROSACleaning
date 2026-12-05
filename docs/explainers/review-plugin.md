@@ -66,4 +66,5 @@ The annotator opens a zone project, and a panel docked on the right shows one qu
 - `cleaning/qgis_plugin/rosa_review_queue/plugin.py`, `ReviewQueuePlugin`: the menu entry, the dock, and rebinding when a project opens or closes.
 - `cleaning/plugin_install.py`, `install`, and `cli.py`, `install_qgis_plugin`: copy the plugin into a QGIS profile.
 - `tests/sentinel2data/test_review_service.py`: the service's requests and refusals.
-- `tests/sentinel2data/test_review_plugin.py` and `qgis_review_plugin_check.py`: the client against a real service, installing, and the zone layer and panel keys in headless QGIS.
+- `tests/sentinel2data/test_review_plugin.py`: the client against a real service, and installing.
+- `tests/qgis/test_review_plugin.py`: the zone layer, the panel keys and the road tools in headless QGIS. It runs in QGIS's own Python with pytest-qgis.

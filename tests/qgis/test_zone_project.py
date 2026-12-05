@@ -1,0 +1,491 @@
+"""A packaged zone's project, opened in QGIS from a copy of its folder on
+another machine: what an annotator sees and what the forms let them do."""
+
+import urllib.parse
+
+import pytest
+from qgis.core import (
+    Qgis,
+    QgsExpression,
+    QgsExpressionContext,
+    QgsExpressionContextUtils,
+    QgsFeature,
+    QgsFeatureRequest,
+    QgsFieldConstraints,
+    QgsGeometry,
+    QgsMapLayerType,
+    QgsPointXY,
+    QgsProject,
+    QgsRenderContext,
+    QgsVectorLayerUtils,
+)
+
+from tests.qgis.conftest import only_dir, open_copy
+from tests.sentinel2data.zone_expectations import (
+    ADDED_ROAD_BUFFERS,
+    LABEL_REASONS,
+    LABEL_STATUSES,
+    NGI_AERIAL_URL,
+    PROJECT_LAYERS,
+)
+
+NULL_VALUE_MAP_KEY = (
+    "{2839923C-8B7D-419E-B84B-CA2FE9B80EC7}"  # QGIS ValueMap NULL entry
+)
+HARD = QgsFieldConstraints.ConstraintStrength.ConstraintStrengthHard
+
+FLAG_LAYER_TYPES = {
+    "Flags (points)": ["gap", "stub", "duplicate", "crossing"],
+    "Flags (areas)": [
+        "additional_overture_road",
+        "missing_overture_road",
+        "invalid_car_overture_road",
+    ],
+}
+
+
+@pytest.fixture(scope="module")
+def folder(built, tmp_path_factory):
+    zone = only_dir(built / "packaged")
+    return tmp_path_factory.mktemp("annotator_machine") / zone.name
+
+
+@pytest.fixture(scope="module")
+def project(built, folder) -> QgsProject:
+    return open_copy(only_dir(built / "packaged"), folder)
+
+
+def layer(project, name):
+    (found,) = project.mapLayersByName(name)
+    return found
+
+
+@pytest.fixture(scope="module")
+def labels(project):
+    return layer(project, "Labels")
+
+
+def plain(value):
+    return None if value is None or str(value) == "NULL" else value
+
+
+def symbol_layers(symbol):
+    return [sl.layerType() for sl in symbol.symbolLayers()] if symbol else []
+
+
+def symbol_info(symbol):
+    """Each symbol layer's type, and for a marker line the shape it repeats."""
+    layers = []
+    for sl in symbol.symbolLayers():
+        entry = {"type": sl.layerType()}
+        sub = sl.subSymbol()
+        if (
+            sub is not None
+            and sub.symbolLayerCount()
+            and hasattr(sub.symbolLayer(0), "shape")
+        ):
+            entry["marker"] = sub.symbolLayer(0).shape().name
+        layers.append(entry)
+    return layers
+
+
+def categories(renderer):
+    """A categorized renderer's categories: value -> symbol layers and fill alphas."""
+    return {
+        str(c.value()): {
+            "symbol_layers": symbol_layers(c.symbol()),
+            "fill_alpha": [sl.color().alpha() for sl in c.symbol().symbolLayers()],
+        }
+        for c in renderer.categories()
+    }
+
+
+def field_info(lyr):
+    fields = {}
+    cfg = lyr.editFormConfig()
+    for i, field in enumerate(lyr.fields()):
+        setup = lyr.editorWidgetSetup(i)
+        entry = {"widget": setup.type(), "editable": not cfg.readOnly(i)}
+        if setup.type() == "ValueRelation":
+            entry["relation"] = {
+                k: setup.config().get(k) for k in ("Layer", "Key", "Value", "AllowNull")
+            }
+        if setup.type() == "ValueMap":
+            values = []
+            for item in setup.config().get("map", []):
+                values.extend(item.values())
+            entry["values"] = [None if v == NULL_VALUE_MAP_KEY else v for v in values]
+        fields[field.name()] = entry
+    return fields
+
+
+def value_map(lyr, field):
+    return [
+        v
+        for d in lyr.editorWidgetSetup(lyr.fields().indexOf(field)).config()["map"]
+        for v in d.values()
+    ]
+
+
+def new_road(lyr, road_class=None):
+    """Digitise a road in an edit session, then pick ``road_class`` for it,
+    as an annotator does in the attribute form. Returns its saved attributes.
+    The edit is rolled back, so the GeoPackage is untouched."""
+    fields = lyr.fields()
+    lyr.startEditing()
+    feat = QgsVectorLayerUtils.createFeature(
+        lyr,
+        QgsGeometry.fromWkt("LINESTRING(370300 6249300, 370400 6249300)"),
+        context=lyr.createExpressionContext(),
+    )
+    lyr.addFeature(feat)
+    if road_class is not None:
+        lyr.changeAttributeValue(feat.id(), fields.indexOf("road_class"), road_class)
+    saved = lyr.getFeature(feat.id())
+    out = {f.name(): plain(saved.attribute(i)) for i, f in enumerate(fields)}
+    lyr.rollBack()
+    return out
+
+
+def flag_looks(lyr, types, decisions):
+    """For a flag of each type and decision, the legend class QGIS draws it
+    with, its symbol colour, and its label text."""
+    renderer, labeling = lyr.renderer(), lyr.labeling()
+    settings = labeling.settings() if labeling else None
+    label_expr = QgsExpression(settings.fieldName) if settings else None
+    context = QgsRenderContext()
+    context.setExpressionContext(lyr.createExpressionContext())
+    renderer.startRender(context, lyr.fields())
+    legend = {i.ruleKey(): i.label() for i in renderer.legendSymbolItems()}
+    looks = {}
+    fid = 0
+    for flag_type in types:
+        for decision in decisions:
+            fid += 1
+            feat = QgsFeature(lyr.fields())
+            # The label expression reads $id, so a probe needs a feature id.
+            feat.setId(fid)
+            feat.setAttribute("type", flag_type)
+            feat.setAttribute("decision", decision)
+            context.expressionContext().setFeature(feat)
+            symbol = renderer.symbolForFeature(feat, context)
+            keys = renderer.legendKeysForFeature(feat, context)
+            looks[f"{flag_type}/{decision}"] = {
+                "fid": fid,
+                "class": [legend[k] for k in keys],
+                "colour": symbol.color().name() if symbol else None,
+                "shape": symbol.symbolLayer(0).shape().name
+                if symbol and hasattr(symbol.symbolLayer(0), "shape")
+                else None,
+                "label": label_expr.evaluate(context.expressionContext())
+                if label_expr
+                else None,
+            }
+    renderer.stopRender(context)
+    return looks
+
+
+def all_flag_looks(lyr):
+    return flag_looks(lyr, value_map(lyr, "type"), value_map(lyr, "decision"))
+
+
+def test_project_opens_in_qgis_with_every_layer_loading_from_the_moved_folder(
+    project, folder
+):
+    root = project.layerTreeRoot()
+    assert [n.name() for n in root.findLayers()] == PROJECT_LAYERS
+    # A tree node whose layer id QGIS didn't keep shows no layer in the panel.
+    assert [n.name() for n in root.findLayers() if n.layer() is None] == []
+    assert project.crs().authid() == "EPSG:32735"
+    for lyr in project.mapLayers().values():
+        assert lyr.isValid(), lyr.name()
+        if lyr.name() != "NGI aerial":
+            assert lyr.source().startswith(str(folder)), (lyr.name(), lyr.source())
+    assert (
+        layer(project, "Labels").featureCount()
+        == layer(project, "Raw labels").featureCount()
+        == 14
+    )
+    assert layer(project, "Tiles").featureCount() == 9
+    assert layer(project, "Sentinel-2 RGB").bandCount() == 4
+
+
+def test_reference_imagery_is_an_xyz_layer_of_the_ngi_aerial(project):
+    aerial = layer(project, "NGI aerial")
+    assert aerial.providerType() == "wms"
+    source = urllib.parse.unquote(
+        aerial.source()
+    )  # QGIS stores the URL percent-encoded
+    assert "type=xyz" in source and f"url={NGI_AERIAL_URL}" in source
+    assert project.layerTreeRoot().findLayer(aerial.id()).isVisible()
+
+
+def test_raw_labels_are_read_only_and_labels_are_editable(project):
+    assert layer(project, "Raw labels").readOnly()
+    assert not layer(project, "Labels").readOnly()
+    assert not layer(project, "Tiles").readOnly()
+
+
+def test_labels_value_lists_restrict_status_and_road_class(labels):
+    fields = field_info(labels)
+    assert fields["status"]["widget"] == "ValueMap"
+    assert fields["status"]["values"] == LABEL_STATUSES
+    assert fields["road_class"]["widget"] == "ValueMap"
+    assert fields["road_class"]["values"] == list(ADDED_ROAD_BUFFERS)
+    assert not fields["raw_id"]["editable"]
+
+
+def test_the_reason_list_offers_only_the_reasons_the_rows_status_allows(
+    project, labels
+):
+    reason = field_info(labels)["reason"]
+    assert reason["widget"] == "ValueRelation"
+    assert reason["relation"]["AllowNull"] is True
+    # The widget's layer filtered by its expression, with the row in a form
+    # scope as the attribute form evaluates it.
+    config = labels.editorWidgetSetup(labels.fields().indexOf("reason")).config()
+    reasons = project.mapLayer(config["Layer"])
+    offered = {}
+    for status in LABEL_STATUSES:
+        feat = QgsFeature(labels.fields())
+        feat.setAttribute("status", status)
+        context = QgsExpressionContext()
+        context.appendScope(QgsExpressionContextUtils.formScope(feat))
+        request = QgsFeatureRequest(QgsExpression(config["FilterExpression"]), context)
+        offered[status] = [str(f[config["Key"]]) for f in reasons.getFeatures(request)]
+    assert offered == {**LABEL_REASONS, "kept": [], "proposed": []}
+    table = layer(project, "Label reasons")
+    assert table.isValid() and table.readOnly() and table.featureCount() == 15
+
+
+def test_the_labels_constraint_refuses_a_reason_the_status_does_not_allow(labels):
+    idx = labels.fields().indexOf("reason")
+
+    def allowed(status, reason):
+        feat = QgsVectorLayerUtils.createFeature(
+            labels, context=labels.createExpressionContext()
+        )
+        feat.setAttribute("status", status)
+        feat.setAttribute("reason", reason)
+        return QgsVectorLayerUtils.validateAttribute(labels, feat, idx, HARD)[0]
+
+    assert {
+        f"{s}/{r}": allowed(s, r)
+        for s, r in [
+            ("added", "gap"),
+            ("added", "stub"),
+            ("added", None),
+            ("deleted", "stub"),
+            ("deleted", "missing_overture_road"),
+            ("deleted", "gap"),
+            ("modified", "misalignment"),
+            ("modified", "gap"),
+            ("kept", None),
+            ("kept", "misalignment"),
+            ("proposed", None),
+            ("proposed", "gap"),
+        ]
+    } == {
+        "added/gap": True,
+        "added/stub": False,
+        "added/None": False,
+        "deleted/stub": True,
+        "deleted/missing_overture_road": True,
+        "deleted/gap": False,
+        "modified/misalignment": True,
+        "modified/gap": False,
+        "kept/None": True,
+        "kept/misalignment": False,
+        "proposed/None": True,
+        "proposed/gap": False,
+    }
+
+
+def test_choosing_an_added_roads_class_sets_its_buffer(labels):
+    for road_class, buffer in ADDED_ROAD_BUFFERS.items():
+        assert new_road(labels, road_class)["buffer"] == buffer, road_class
+    default = new_road(labels)
+    assert (default["status"], default["road_class"], default["buffer"]) == (
+        "added",
+        "Other Road",
+        5.0,
+    )
+    assert default["raw_id"] is None
+
+
+def test_labels_are_styled_by_status(labels):
+    renderer = labels.renderer()
+    assert (
+        renderer.type() == "categorizedSymbol" and renderer.classAttribute() == "status"
+    )
+    assert sorted(categories(renderer)) == sorted(LABEL_STATUSES)
+
+
+def test_tile_grid_outlines_kept_hatches_no_road_and_greys_out_the_rest(project):
+    tiles = layer(project, "Tiles")
+    renderer = tiles.renderer()
+    assert (
+        renderer.type() == "categorizedSymbol" and renderer.classAttribute() == "status"
+    )
+    cats = categories(renderer)
+    assert sorted(cats) == ["dropped_nan", "dropped_no_road", "kept", "untiled"]
+    assert cats["kept"]["symbol_layers"] == ["SimpleFill"] and cats["kept"][
+        "fill_alpha"
+    ] == [0]
+    assert "LinePatternFill" in cats["dropped_no_road"]["symbol_layers"]
+    for status in ("dropped_nan", "untiled"):
+        assert (
+            cats[status]["symbol_layers"] == ["SimpleFill"]
+            and cats[status]["fill_alpha"][0] > 0
+        )
+    fields = field_info(tiles)
+    assert fields["reviewed"]["widget"] == "CheckBox"
+    assert {f for f, v in fields.items() if v["editable"]} >= {
+        "reviewed",
+        "note",
+        "annotator",
+    }
+    assert not any(fields[f]["editable"] for f in ("tile_id", "row", "col", "status"))
+
+
+def test_flags_load_as_point_and_area_views_with_a_decision_list(project):
+    assert layer(project, "Flags (points)").geometryType() == Qgis.GeometryType.Point
+    assert layer(project, "Flags (areas)").geometryType() == Qgis.GeometryType.Polygon
+    for name in FLAG_LAYER_TYPES:
+        fields = field_info(layer(project, name))
+        assert fields["decision"]["values"] == [
+            "pending",
+            "real",
+            "not_defect",
+            "needs_qgis",
+        ]
+        assert fields["type"]["values"] == [
+            "gap",
+            "stub",
+            "duplicate",
+            "crossing",
+            "additional_overture_road",
+            "missing_overture_road",
+            "invalid_car_overture_road",
+        ]
+        assert not any(
+            fields[f]["editable"]
+            for f in ("flag_key", "type", "detector", "raw_ids", "proposal_fid")
+        )
+
+
+def test_each_flag_type_draws_differently_and_says_its_type_on_the_map(project):
+    for name, types in FLAG_LAYER_TYPES.items():
+        flags = layer(project, name)
+        assert flags.labelsEnabled(), name
+        looks = all_flag_looks(flags)
+        pending = [looks[f"{t}/pending"] for t in types]
+        assert [p["class"] for p in pending] == [[t] for t in types], name
+        assert len({(p["colour"], p["shape"]) for p in pending}) == len(types), name
+        for t in types:
+            pending_flag = looks[f"{t}/pending"]
+            assert pending_flag["label"] == f"#{pending_flag['fid']} {t}"
+
+
+def test_decided_flags_go_grey_but_needs_qgis_keeps_its_type_style(project):
+    for name, types in FLAG_LAYER_TYPES.items():
+        looks = all_flag_looks(layer(project, name))
+        for t in types:
+            pending = looks[f"{t}/pending"]
+            for decision in ("real", "not_defect"):
+                done = looks[f"{t}/{decision}"]
+                assert (
+                    done["class"] == ["decided"] and done["colour"] != pending["colour"]
+                ), (name, t)
+                assert done["label"] == f"#{done['fid']} {t} · {decision}"
+            needs = looks[f"{t}/needs_qgis"]
+            assert (needs["class"], needs["colour"]) == (
+                pending["class"],
+                pending["colour"],
+            )
+            assert needs["label"] == f"#{needs['fid']} {t} · needs_qgis"
+
+
+def test_overture_roads_are_a_read_only_line_of_circles(project):
+    overture = layer(project, "Overture roads")
+    assert overture.readOnly() and overture.featureCount() == 2
+    assert overture.renderer().type() == "singleSymbol"
+    assert symbol_info(overture.renderer().symbol()) == [
+        {"type": "MarkerLine", "marker": "Circle"}
+    ]
+    assert project.layerTreeRoot().findLayer(overture.id()).isVisible()
+
+
+def test_snapping_never_uses_overture_roads(project):
+    snapping = project.snappingConfig()
+    assert not snapping.enabled()  # off until the annotator turns it on
+    assert snapping.mode().name == "AdvancedConfiguration"
+    per_layer = {
+        lyr.name(): s.enabled() for lyr, s in snapping.individualLayerSettings().items()
+    }
+    assert per_layer["Overture roads"] is False
+    assert per_layer["Labels"] is True
+
+
+def test_sentinel2_shows_as_true_colour_and_nir_false_colour(project):
+    def rgb_bands(lyr):
+        r = lyr.renderer()
+        assert r.type() == "multibandcolor"
+        return [r.redBand(), r.greenBand(), r.blueBand()]
+
+    rgb, false_colour = (
+        layer(project, "Sentinel-2 RGB"),
+        layer(project, "Sentinel-2 false colour"),
+    )
+    assert rgb.type() == false_colour.type() == QgsMapLayerType.RasterLayer
+    assert rgb_bands(rgb) == [1, 2, 3]
+    assert rgb_bands(false_colour) == [4, 1, 2]
+    assert rgb.source() == false_colour.source()
+
+
+def test_splitting_a_label_keeps_its_raw_id_and_attributes_on_both_pieces(labels):
+    # Split road raw_id 1 across its midpoint, as the Split Features tool does.
+    feat = next(f for f in labels.getFeatures() if f["raw_id"] == 1)
+    mid = feat.geometry().interpolate(feat.geometry().length() / 2).asPoint()
+    labels.startEditing()
+    labels.selectByIds([feat.id()])
+    cut = [
+        QgsPointXY(mid.x() - 50, mid.y() - 50),
+        QgsPointXY(mid.x() + 50, mid.y() + 50),
+    ]
+    result = labels.splitFeatures(cut, True)
+    pieces = [
+        {
+            f.name(): plain(p.attribute(i))
+            for i, f in enumerate(labels.fields())
+            if f.name() != "fid"
+        }
+        for p in labels.getFeatures()
+        if p["raw_id"] == 1
+    ]
+    labels.rollBack()
+    labels.removeSelection()
+    assert result == Qgis.GeometryOperationResult.Success
+    assert len(pieces) == 2
+    assert pieces[0] == pieces[1]
+    assert (pieces[0]["raw_id"], pieces[0]["status"]) == (1, "kept")
+
+
+def test_existing_roads_cannot_be_reclassified_and_added_roads_take_an_allowed_class(
+    labels,
+):
+    idx = labels.fields().indexOf("road_class")
+
+    def ok(feat, value):
+        feat = QgsFeature(feat)
+        feat.setAttribute(idx, value)
+        return QgsVectorLayerUtils.validateAttribute(labels, feat, idx, HARD)[0]
+
+    existing = next(f for f in labels.getFeatures() if f["road_class"] == "Other Road")
+    added = QgsVectorLayerUtils.createFeature(
+        labels, context=labels.createExpressionContext()
+    )
+    assert ok(existing, "Other Road")
+    assert not ok(existing, "Street")
+    assert ok(added, "Main Road")
+    assert not ok(added, "National Road")
