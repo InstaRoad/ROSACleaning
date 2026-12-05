@@ -550,20 +550,21 @@ def roads(
     ] = None,
     all_classes: Annotated[
         bool,
-        typer.Option(help="With --overture: keep every road class (service, unknown, track, path, "
-                          "footway, ...) with Overture's class and subclass columns. Writes the "
-                          "full layer the invalid_car_reference_road detector reads"),
+        typer.Option(help="With --cdngi or --overture: keep the ignored road classes too (CDNGI "
+                          "Footpath, Track, Slipway; Overture service, track, path, footway, ...). "
+                          "Overture also gets its class and subclass columns. Writes the full "
+                          "layer (cdngi_full or overture_full)"),
     ] = False,
 ):
     """Converts road vector files from CDNGI, Overture or FRST into a cleaned roads parquet."""
     if sum(p is not None for p in (cdngi, overture, frst)) != 1:
         raise typer.BadParameter("Provide exactly one of --cdngi, --overture or --frst.")
-    if all_classes and overture is None:
-        raise typer.BadParameter("--all-classes needs --overture.", param_hint="--all-classes")
+    if all_classes and frst is not None:
+        raise typer.BadParameter("--all-classes needs --cdngi or --overture.", param_hint="--all-classes")
 
     RoadVectorExtractor.from_paths(
         out_path=out, cdngi_path=cdngi, overture_path=overture, frst_path=frst,
-        all_overture_classes=all_classes,
+        all_classes=all_classes,
     ).build()
 
 

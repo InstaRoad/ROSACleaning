@@ -20,12 +20,11 @@ OVERTURE_ROAD_CLASSIFICATION = {
         "primary": 8.0, 
         "secondary": 8.0
     },
+    # Links are Overture segments with subclass "link", named "<class>_link".
+    # They keep the buffer of the road they join (not certain about the buffers).
     "medium": {
         "tertiary": 6.0, 
-        "unclassified": 5.0, 
-        "residential": 5.0
-    },
-    "links": { # links (not certain about the buffers)
+        "unclassified": 5.0,
         "motorway_link": 8.0, 
         "trunk_link": 8.0, 
         "primary_link": 8.0, 
@@ -33,10 +32,11 @@ OVERTURE_ROAD_CLASSIFICATION = {
         "tertiary_link": 5.0,   
     },
     "small": {
-        "living_street": 4.0, 
-        "track": 3.0
+        "residential": 4.0
     },
     "ignored": {
+        "track": -1,
+        "living_street": -1,
         "pedestrian": -1, 
         "path": -1, 
         "footway": -1, 
@@ -72,9 +72,10 @@ CDNGI_ROAD_CLASSIFICATION = {
 }
 
 # Road classes ``generate`` removes before any label is produced (raw-label
-# baseline): the CDNGI ignored section. The ``roads`` command already skips
-# them, but road parquets built before Track/Slipway moved there still hold
-# them. They never reach rasters, graphs, keypoints or the no-road drop check.
+# baseline): the CDNGI ignored section. The ``roads`` command skips them
+# unless ``--all-classes`` is given, and road parquets built before
+# Track/Slipway moved there still hold them. They never reach rasters,
+# graphs, keypoints or the no-road drop check.
 EXCLUDED_ROAD_CLASSES = tuple(CDNGI_ROAD_CLASSIFICATION["ignored"])
 
 def flatten_classification(road_classification_config: dict, exclude_class: tuple = ("ignored",)) -> tuple[dict, dict, list]:
