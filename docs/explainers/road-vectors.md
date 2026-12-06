@@ -46,7 +46,7 @@ The buffer is a half-width. A comment in the config notes that 5 m gives a road 
 
 ## Why it's like this
 
-- **CDNGI is the label source.** The KEL-5 spec builds the raw labels from the CDNGI layer. Overture and OSM are second sources. Overture geometry enters the labels only through an accepted `additional_reference_road` proposal, marked `data_source = overture`, as [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md) sets.
+- **CDNGI or Overture is the basemap.** The KEL-5 spec built the raw labels from the CDNGI layer. KEL-102 gives each zone a CDNGI and an Overture version, built from `cdngi_dense` and `overture_dense`, and the other source of each is its reference. The other source's geometry enters the labels only through an accepted `additional_reference_road` proposal, marked with its `data_source`, as [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md) sets. OSM is neither.
 - **Three sizes for both sources.** KEL-101, part 2 of KEL-99, merged the Overture `links` group into medium, so that both sources share large, medium and small. Each link keeps its buffer. In the same PR, a config edit by the maintainer moved Overture `residential` to small at 4 m, beside CDNGI Street. Why 4 m is not recorded.
 - **Track and Slipway are ignored.** They are not roads under the ROSA definition in `GLOSSARY.md`. The config comment says Track is faint vehicle tracks and Slipway is boat ramps. Commit 3695d4e, for KEL-8, moved them into `ignored`. Before that they were `small` with a 3 m buffer. `generate` drops them a second time, because road parquets built before that commit still hold them.
 - **Per-class buffers.** Mask width follows road size. The config comment notes that 5 m gives a road one pixel wide at 10 m. The Overture link buffers carry the comment "not certain about the buffers".
@@ -54,7 +54,7 @@ The buffer is a half-width. A comment in the config notes that 5 m gives a road 
 - **One source per run.** The command reads one source and writes one file. Reason unknown, see KEL-17.
 - **FRST gets a 10 m buffer.** The code comment says FRST has no buffer values, so the code uses a constant. Why 10 m, twice the CDNGI Other Road width, is not recorded. Reason unknown, see KEL-18.
 - **Overture ignores `track` and `living_street`.** KEL-101 moved them to `ignored`, as KEL-99 asks. Before that, `track` was small with a 3 m buffer while CDNGI Track was ignored, see KEL-19. `living_street` was small with a 4 m buffer.
-- **Full layers.** `--all-classes` keeps the ignored classes so that a detector can see where a source has only tracks or paths. `invalid_car_reference_road` reads `overture_full`. Nothing reads `cdngi_full` yet. KEL-99 plans the same check with CDNGI as the reference source. Build `cdngi_full` from the raw provincial GeoPackages. The old cleaned CDNGI shapefile has no Footpath and the old, wider buffers.
+- **Full layers.** `--all-classes` keeps the ignored classes so that a detector can see where a source has only tracks or paths. `invalid_car_reference_road` reads the reference's full layer: `overture_full` for a CDNGI version, `cdngi_full` for an Overture one. Build `cdngi_full` from the raw provincial GeoPackages. The old cleaned CDNGI shapefile has no Footpath and the old, wider buffers.
 
 ## Weak spots and ideas
 

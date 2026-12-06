@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import TEST_ZONE, TRAIN_ZONE, VAL_ZONE
-from tests.sentinel2data.test_build_zones import run_build, zone_dir
+from tests.sentinel2data.test_build_zones import run_build, version_gpkg, zone_dir
 
 DEFAULT_CONFIG = (
     Path(__file__).parents[2] / "src" / "sentinel2data" / "configs" / "detectors.yaml"
@@ -29,15 +29,15 @@ DEFAULT_CONFIG = (
 ALL_ZONES = (TRAIN_ZONE, VAL_ZONE, TEST_ZONE)
 
 
-def gpkg(zones, zone=TRAIN_ZONE, annotator=None):
-    return zone_dir(zones, zone, annotator) / f"{zone}.gpkg"
+def gpkg(zones, zone=TRAIN_ZONE, annotator=None, basemap="cdngi"):
+    return version_gpkg(zone_dir(zones, zone, annotator), basemap)
 
 
 def base_config():
-    """The default detector config with the second-source detectors off: these
-    tests cover the labels-only detectors and the runner."""
+    """The default detector config with the reference-source detectors off:
+    these tests cover the labels-only detectors and the runner."""
     config = yaml.safe_load(DEFAULT_CONFIG.read_text())
-    config["overture"]["enabled"] = False
+    config["reference"]["enabled"] = False
     config["invalid_car_reference_road"]["enabled"] = False
     return config
 
@@ -199,8 +199,8 @@ def test_detect_runs_every_zone_by_default_and_prints_counts_per_zone_and_type(z
     for zone in ALL_ZONES:
         assert len(read_runs(zones, zone)) == 1
     # Gaps: the gap case, and each end of the parallel carriageways.
-    assert f"{TRAIN_ZONE}: crossing 1, duplicate 1, gap 3, stub 1" in result.output
-    assert f"{VAL_ZONE}: no flags" in result.output
+    assert f"{TRAIN_ZONE}/cdngi: crossing 1, duplicate 1, gap 3, stub 1;" in result.output
+    assert f"{VAL_ZONE}/cdngi: no flags;" in result.output
     assert "All zones: crossing 1, duplicate 1, gap 3, stub 1" in result.output
 
 
@@ -405,7 +405,7 @@ def test_a_long_dead_end_road_stored_as_several_rows_is_not_a_stub(
         assert flags_near(read_flags(zones), road).empty
 
 
-SHARED_COPIES = [f"{code}/Shared/{TEST_ZONE}" for code in "ABC"]
+SHARED_COPIES = [f"{code}/Shared/{TEST_ZONE}/cdngi" for code in "ABC"]
 
 
 def zone_lines(result) -> list[str]:
@@ -415,20 +415,22 @@ def zone_lines(result) -> list[str]:
 def test_detect_finds_every_copy_of_a_shared_zone_by_its_path(tree):
     result = run_detect(tree)
 
-    assert zone_lines(result) == sorted([*SHARED_COPIES, f"B/Train/{TRAIN_ZONE}", f"C/Val/{VAL_ZONE}"])
+    assert zone_lines(result) == sorted(
+        [*SHARED_COPIES, f"B/Train/{TRAIN_ZONE}/cdngi", f"C/Val/{VAL_ZONE}/cdngi"]
+    )
     for code in "ABC":
         assert len(read_runs(tree, TEST_ZONE, code)) == 1
 
 
 def test_a_zone_name_selects_every_copy_and_a_path_selects_one(tree):
     assert zone_lines(run_detect(tree, "--zone", TEST_ZONE)) == SHARED_COPIES
-    assert zone_lines(run_detect(tree, "--zone", f"B/Shared/{TEST_ZONE}")) == [f"B/Shared/{TEST_ZONE}"]
+    assert zone_lines(run_detect(tree, "--zone", f"B/Shared/{TEST_ZONE}")) == [f"B/Shared/{TEST_ZONE}/cdngi"]
 
 
 def test_detect_on_one_annotators_folder_keys_zones_under_it(tree):
     result = run_detect(tree / "B")
 
-    assert zone_lines(result) == [f"Shared/{TEST_ZONE}", f"Train/{TRAIN_ZONE}"]
+    assert zone_lines(result) == [f"Shared/{TEST_ZONE}/cdngi", f"Train/{TRAIN_ZONE}/cdngi"]
     assert len(read_runs(tree, TEST_ZONE, "A")) == 0
 
 
@@ -437,4 +439,43 @@ def test_detect_on_a_flat_folder_of_zones_still_works(packaged, tmp_path):
     flat.mkdir()
     shutil.copytree(zone_dir(packaged), flat / TRAIN_ZONE)
 
-    assert zone_lines(run_detect(flat)) == [TRAIN_ZONE]
+    assert zone_lines(run_detect(flat)) == [f"{TRAIN_ZONE}/cdngi", f"{TRAIN_ZONE}/overture"]
+
+
+def test_detect_on_a_zone_folder_runs_both_versions_and_a_version_folder_one(packaged, tmp_path):
+    folder = shutil.copytree(zone_dir(packaged), tmp_path / TRAIN_ZONE)
+
+    assert zone_lines(run_detect(folder)) == [f"{TRAIN_ZONE}/cdngi", f"{TRAIN_ZONE}/overture"]
+    assert zone_lines(run_detect(folder / "overture")) == [f"{TRAIN_ZONE}/overture"]
+
+
+def test_the_summary_reports_each_versions_reference_to_basemap_length_ratio(packaged, tmp_path):
+    folder = shutil.copytree(zone_dir(packaged), tmp_path / TRAIN_ZONE)
+    raw = gpd.read_file(version_gpkg(folder, "overture"), layer="raw_labels")
+    # Half the Overture version's reference (CDNGI) roads go.
+    reference = folder / "overture" / f"{TRAIN_ZONE}_reference.gpkg"
+    roads = gpd.read_file(reference, layer="reference_roads")
+    kept = roads.iloc[: len(roads) // 2]
+    kept.to_file(reference, layer="reference_roads", driver="GPKG")
+
+    result = run_detect(folder)
+
+    ratio = kept.length.sum() / raw.length.sum()
+    assert f"{TRAIN_ZONE}/cdngi: crossing 1, duplicate 1, gap 3, stub 1; overture/cdngi road length ratio 1.00" in (
+        result.output
+    )
+    assert f"{TRAIN_ZONE}/overture: crossing 1, duplicate 1, gap 3, stub 1; cdngi/overture road length ratio {ratio:.2f}" in (
+        result.output
+    )
+    assert f"{ratio:.2f}" != "1.00"
+
+
+def test_a_package_from_before_the_basemap_choice_is_refused(zones):
+    with closing(sqlite3.connect(gpkg(zones))) as con, con:
+        con.execute("ALTER TABLE package_metadata DROP COLUMN basemap")
+
+    result = run_detect(zones, expect_ok=False)
+
+    assert result.exit_code == 1 and "migrate-zones" in result.output
+    assert len(read_runs(zones)) == 0
+    assert len(read_runs(zones, VAL_ZONE)) == 1

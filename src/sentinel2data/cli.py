@@ -84,8 +84,8 @@ def _build_inputs(imagery_dir, allocation, overture):
     from sentinel2data.cleaning.allocation import Allocation, AllocationError
     from sentinel2data.cleaning.packager import find_zones
 
-    if overture is not None and not overture.expanduser().is_file():
-        raise typer.BadParameter(f"No second-source roads file at {overture}", param_hint="--overture")
+    if not overture.expanduser().is_file():
+        raise typer.BadParameter(f"No Overture roads file at {overture}", param_hint="--overture")
     zones = find_zones(imagery_dir)
     try:
         plan = Allocation.load(allocation)
@@ -99,7 +99,12 @@ def _build_inputs(imagery_dir, allocation, overture):
 def build_zones(
     roads: Annotated[
         Path,
-        typer.Option(help="The baseline roads parquet that `generate` was run with"),
+        typer.Option(help="The baseline (dense CDNGI) roads parquet that `generate` was run with"),
+    ],
+    overture: Annotated[
+        Path,
+        typer.Option(help="The dense Overture roads parquet (`roads --overture`): the raw labels of "
+                          "each zone's Overture version, and the reference roads of its CDNGI version"),
     ],
     imagery_dir: Annotated[
         Path,
@@ -127,13 +132,10 @@ def build_zones(
         typer.Option(help="Rebuild zones whose GeoPackage already holds cleaning work, losing it "
                           "(old file kept as .bak)"),
     ] = False,
-    overture: Annotated[
-        Optional[Path],
-        typer.Option(help="Second-source roads parquet (the `overture.path` that `detect` compares with). "
-                          "Each zone gets a read-only Overture roads layer clipped to it"),
-    ] = None,
 ):
-    """Build fresh zone packages into one folder per annotator: a zone GeoPackage and a QGIS project per copy."""
+    """Build fresh zone packages into one folder per annotator: per copy, a CDNGI and an Overture
+    version of the zone and one QGIS project. The basemap starts as Overture for _Urban zones and
+    CDNGI otherwise."""
     from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, package_zone
 
     zones, plan = _build_inputs(imagery_dir, allocation, overture)
@@ -148,15 +150,15 @@ def build_zones(
             label = copy.relative_dir.as_posix()
             try:
                 folder = package_zone(
-                    zones[name], roads_path=roads, dataset_dir=dataset_dir,
-                    output_dir=output_dir / copy.relative_dir.parent, overwrite=overwrite,
-                    overture_path=overture.expanduser() if overture else None,
+                    zones[name], roads_path=roads, overture_path=overture.expanduser(),
+                    dataset_dir=dataset_dir, output_dir=output_dir / copy.relative_dir.parent,
+                    overwrite=overwrite,
                 )
             except (ZoneHasCleaningWork, ZoneIsOpen) as exc:
                 refused.append(label)
                 typer.echo(f"Refused {label}: {exc}", err=True)
                 continue
-            typer.echo(f"Built {label} -> {folder.root}")
+            typer.echo(f"Built {label} -> {folder.root} (basemap {folder.read_basemap()})")
 
     if refused:
         typer.echo(f"{len(refused)} zone(s) not rebuilt (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
@@ -173,6 +175,10 @@ def migrate_zones(
     ],
     out: Annotated[Path, typer.Option(help="Directory to write <code>/<Shared|Train|Val|Test>/<zone>/ into")],
     roads: Annotated[Path, typer.Option(help="The baseline roads parquet that `generate` was run with")],
+    overture: Annotated[
+        Path,
+        typer.Option(help="The dense Overture roads parquet (`roads --overture`), as for `build-zones`"),
+    ],
     imagery_dir: Annotated[
         Path,
         typer.Option(help="Pre-split imagery root (train, val, test) that `generate` was run with"),
@@ -186,10 +192,6 @@ def migrate_zones(
         typer.Option(help="Allocation CSV: zone, split, owner code and shared marker per zone "
                           "(src/sentinel2data/configs/allocation.csv)"),
     ],
-    overture: Annotated[
-        Optional[Path],
-        typer.Option(help="Second-source roads parquet; each zone gets a read-only Overture roads layer"),
-    ] = None,
     detector_config: Annotated[
         Optional[Path],
         typer.Option(help="Detector thresholds and toggles (default src/sentinel2data/configs/detectors.yaml)"),
@@ -198,7 +200,9 @@ def migrate_zones(
 ):
     """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
 
-    A zone with a problem is refused and not written; the other zones are."""
+    A package from before the basemap choice has its work carried into the CDNGI version, with the
+    basemap left as CDNGI, and gets a fresh Overture version. A zone with a problem is refused and not
+    written; the other zones are."""
     import shutil
     import tempfile
     from collections import defaultdict
@@ -229,13 +233,17 @@ def migrate_zones(
             if len(found) > 1:
                 problems[label].append(f"several old copies: {', '.join(key for key, _ in found)}")
                 continue
+            if found and isinstance(found[0][1], str):
+                problems[label].append(found[0][1])
+                continue
             if (out / copy.relative_dir).exists():
                 problems[label].append(f"{out / copy.relative_dir} already exists; pick a fresh --out")
                 continue
+            old_zone = found[0][1] if found else None
+            assert not isinstance(old_zone, str)
             migration = migrate_zone(
-                zones[copy.zone], found[0][1] if found else None, Path(staging) / copy.relative_dir.parent,
-                config, roads_path=roads, dataset_dir=dataset_dir,
-                overture_path=overture.expanduser() if overture else None,
+                zones[copy.zone], old_zone, Path(staging) / copy.relative_dir.parent,
+                config, roads_path=roads, dataset_dir=dataset_dir, overture_path=overture.expanduser(),
             )
             problems[label] += migration.problems
             migrations[label] = migration
@@ -277,23 +285,40 @@ ZONE_HELP = "Zone filename stem (every copy of it) or zone path under --zones-di
 
 
 def _packaged_zones(zones_dir, names) -> dict:
-    """zone path under ``zones_dir`` -> zone GeoPackage, for ``names`` or every
-    zone when none are given. A name matches a zone path, or the last part of
-    one, so a zone filename picks every copy of a shared zone. A name that
-    matches nothing stops the command."""
+    """zone package key under ``zones_dir`` -> zone GeoPackage, for ``names``
+    or every zone when none are given. Each version of a zone is a package,
+    keyed ``<zone path>/<basemap>``. A name matches a package key, a zone
+    path, or a zone filename, so a zone filename picks both versions of
+    every copy of a shared zone. A name that matches nothing stops the
+    command."""
     from sentinel2data.cleaning.detect import find_packaged_zones
+    from sentinel2data.cleaning.packager import zone_folder_of
 
-    def matches(key, name):
-        return name in (key, key.rsplit("/", 1)[-1])
+    def matches(key, gpkg, name):
+        zone_path = key if zone_folder_of(gpkg).flat_gpkg == gpkg else key.rsplit("/", 1)[0]
+        return name in (key, zone_path, gpkg.stem)
 
     zones = find_packaged_zones(zones_dir)
     if not names:
         return zones
-    picked = {key: gpkg for key, gpkg in zones.items() if any(matches(key, n) for n in names)}
-    unknown = [n for n in names if not any(matches(key, n) for key in picked)]
+    picked = {key: gpkg for key, gpkg in zones.items() if any(matches(key, gpkg, n) for n in names)}
+    unknown = [n for n in names if not any(matches(key, gpkg, n) for key, gpkg in picked.items())]
     if unknown:
         raise typer.BadParameter(f"No zone GeoPackage under {zones_dir} for: {', '.join(unknown)}")
     return picked
+
+
+def _zone_folders(zones_dir, names) -> dict:
+    """zone path under ``zones_dir`` -> ZoneFolder, for every zone with any
+    package that ``_packaged_zones`` picks for ``names``. A package from
+    before the basemap choice is a zone folder too, with no versions."""
+    from sentinel2data.cleaning.packager import zone_folder_of
+
+    folders = {}
+    for key, gpkg in _packaged_zones(zones_dir, names).items():
+        folder = zone_folder_of(gpkg)
+        folders.setdefault(key if folder.flat_gpkg == gpkg else key.rsplit("/", 1)[0], folder)
+    return folders
 
 
 @app.command()
@@ -314,6 +339,7 @@ def detect(
     """Run the detectors on zone packages and write their flags into each zone GeoPackage."""
     from collections import Counter
 
+    from sentinel2data.cleaning.contract import reference_of
     from sentinel2data.cleaning.detect import ZoneSchemaOutdated, detect_zone
     from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
     from sentinel2data.cleaning.packager import ZoneIsOpen
@@ -327,16 +353,21 @@ def detect(
     def counts(found):
         return ", ".join(f"{t} {n}" for t, n in sorted(found.items())) or "no flags"
 
+    def ratio(run):
+        if run.length_ratio is None:
+            return "no reference length ratio (no reference layer or no basemap roads)"
+        return f"{reference_of(run.basemap)}/{run.basemap} road length ratio {run.length_ratio:.2f}"
+
     total, refused = Counter(), []
     for name, gpkg in zones.items():
         try:
-            zone_counts = detect_zone(gpkg, config).counts
+            run = detect_zone(gpkg, config)
         except (ZoneIsOpen, ZoneSchemaOutdated) as exc:
             refused.append(name)
             typer.echo(f"Refused {name}: {exc}", err=True)
             continue
-        total.update(zone_counts)
-        typer.echo(f"{name}: {counts(zone_counts)}")
+        total.update(run.counts)
+        typer.echo(f"{name}: {counts(run.counts)}; {ratio(run)}")
     typer.echo(f"All zones: {counts(total)}")
 
     if refused:
@@ -357,20 +388,18 @@ def rewrite_qgis_project(
 ):
     """Write each zone's QGIS project again with the current styling. Close the zone in QGIS first."""
     from sentinel2data.cleaning.packager import (
-        ZoneFolder,
+        BasemapUnset,
         ZoneIsOpen,
         ZoneProjectIncomplete,
         ZoneVersionMismatch,
         rewrite_zone_project,
     )
 
-    zones = _packaged_zones(zones_dir, zone)
-
     refused = []
-    for name, gpkg in zones.items():
+    for name, folder in _zone_folders(zones_dir, zone).items():
         try:
-            project = rewrite_zone_project(ZoneFolder(gpkg.parent, gpkg.stem))
-        except (ZoneIsOpen, ZoneProjectIncomplete, ZoneVersionMismatch) as exc:
+            project = rewrite_zone_project(folder)
+        except (ZoneIsOpen, ZoneProjectIncomplete, ZoneVersionMismatch, BasemapUnset) as exc:
             refused.append(name)
             typer.echo(f"Refused {name}: {exc}", err=True)
             continue
@@ -379,7 +408,7 @@ def rewrite_qgis_project(
     if refused:
         typer.echo(
             f"{len(refused)} project(s) not rewritten (open elsewhere, another package version, "
-            "or missing a file): "
+            "no basemap, or missing a file): "
             f"{', '.join(refused)}",
             err=True,
         )
@@ -441,17 +470,18 @@ def check_zones(
         typer.Option(help=ZONE_HELP),
     ] = None,
 ):
-    """Check zones before hand-back: closed in QGIS, current package version, and every reason allowed for its row's status."""
-    from sentinel2data.cleaning.zone_check import check_zone
+    """Check zones before hand-back: a basemap chosen, and in both versions closed in QGIS, current
+    package version, and every reason allowed for its row's status. Hand back the whole zone folder."""
+    from sentinel2data.cleaning.zone_check import check_zone_folder
 
     refused = 0
-    for name, gpkg in _packaged_zones(zones_dir, zone).items():
-        problems = check_zone(gpkg)
+    for name, folder in _zone_folders(zones_dir, zone).items():
+        problems = check_zone_folder(folder)
         refused += bool(problems)
         for problem in problems:
             typer.echo(f"Not ready {name}: {problem}", err=True)
         if not problems:
-            typer.echo(f"{name}: ready to hand back")
+            typer.echo(f"{name}: ready to hand back (basemap {folder.read_basemap()})")
     if refused:
         typer.echo(f"{refused} zone(s) not ready to hand back", err=True)
         raise typer.Exit(1)
@@ -473,18 +503,23 @@ def precision(
                           "the zone path <code>/<Shared|Train|Val|Test>/<zone>"),
     ] = False,
 ):
-    """Print detector precision, the share of decided flags marked real, per zone and over all of them."""
+    """Print detector precision, the share of decided flags marked real, by basemap, per zone version
+    and over all of them."""
     from sentinel2data.cleaning import precision as prec
     from sentinel2data.cleaning.allocation import annotator_of
+    from sentinel2data.cleaning.packager import zone_folder_of
 
     def line(label, group, c):
-        detector, flag_type = group
+        basemap, detector, flag_type = group
         share = (
             f"{c.precision:.1%} ({c.real} real / {c.judged} judged)"
             if c.precision is not None
             else "no decisions"
         )
-        return f"{label}: {detector}:{flag_type} {share}, needs_qgis {c.needs_qgis}, pending {c.pending}"
+        return (
+            f"{label}: basemap {basemap} {detector}:{flag_type} {share}, "
+            f"needs_qgis {c.needs_qgis}, pending {c.pending}"
+        )
 
     def report(label, groups):
         if not groups:
@@ -507,7 +542,7 @@ def precision(
     for name, groups in per_zone.items():
         report(name, groups)
     if by_annotator:
-        owners = {name: annotator_of(gpkg.parent) for name, gpkg in zones.items()}
+        owners = {name: annotator_of(zone_folder_of(gpkg).root) for name, gpkg in zones.items()}
         # Annotators by code, then the zones outside the layout.
         for code in sorted(set(owners.values()), key=lambda c: (c is None, c or "")):
             label = f"Annotator {code}" if code else "No annotator"

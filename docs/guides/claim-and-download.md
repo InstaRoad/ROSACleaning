@@ -9,7 +9,7 @@ Each zone package is a folder named after its zone in the shared Drive. Ask kelv
 1. In the shared Drive, open the folder with your annotator code, `A`, `B` or `C`. It holds `Shared/`, with your own copy of each shared zone, and `Train/`, `Val/` and `Test/`, with the zones you own. Find the folder of the zone you claimed.
 2. Download the whole folder. Drive downloads a folder as a zip file.
 3. Unzip it into `<zones-dir>`, a folder you choose for zone packages. You get `<zones-dir>/<zone>/`.
-4. Check that `<zone>.gpkg` and `<zone>.qgs` are in that folder.
+4. Check that `<zone>.qgs`, `basemap`, `cdngi/` and `overture/` are in that folder.
 5. Start QGIS.
 6. Select **Project > Open**, then select `<zone>.qgs`.
 
@@ -19,14 +19,17 @@ The review queue panel docks on the right and goes to the first item that is not
 
 ## What is in a zone package
 
-Kelviy built the package with `build-zones` and then ran the detectors on it with `detect`. The GeoPackage already holds the detectors' flags and proposals when you download it.
+Kelviy built the package with `build-zones` and then ran the detectors on it with `detect`. The GeoPackages already hold the detectors' flags and proposals when you download them.
+
+The package holds two versions of the zone, one per basemap: in `cdngi/` the raw labels come from CDNGI, in `overture/` from Overture. You clean one of them, the one the `basemap` file names. [Review with the plugin](review-with-plugin.md#choose-the-basemap) explains how to switch.
 
 | File | What it is |
 | --- | --- |
-| `<zone>.gpkg` | The zone GeoPackage. It holds the layers `raw_labels`, `labels`, `tiles`, `flags` and `detector_runs`. The review queue adds `flag_deletions`, `review_position`, `proposal_rows` and `connector_vertices` the first time it writes. |
 | `<zone>.qgs` | The QGIS project. Open this file. |
+| `basemap` | `cdngi` or `overture`, the version you clean and the one that is published. |
 | `<zone>_s2_rgbnir.tif` | The zone's Sentinel-2 red, green, blue and near-infrared bands, each contrast-enhanced for viewing. |
-| `<zone>_overture.gpkg` | The Overture roads clipped to the zone, with `road_class`. It is there only if the zone was packaged with `--overture`. |
+| `<basemap>/<zone>.gpkg` | The version's zone GeoPackage. It holds the layers `raw_labels`, `labels`, `tiles`, `flags` and `detector_runs`, and the tables `label_reasons`, `added_road_classes` and `package_metadata`. The review queue adds `flag_deletions`, `review_position`, `proposal_rows` and `connector_vertices` the first time it writes. |
+| `<basemap>/<zone>_reference.gpkg` | The reference source's roads clipped to the zone, with `road_class`: Overture in `cdngi/`, CDNGI in `overture/`. |
 
 All paths in the project are relative, so you can put the folder anywhere. Move or copy the folder as a whole.
 
@@ -35,7 +38,7 @@ The project shows these layers, from top to bottom:
 - **Flags (points)** and **Flags (areas)**: the detectors' flags.
 - **Labels**: the layer you edit, coloured by `status`.
 - **Raw labels**: the frozen raw labels, read-only, drawn as a yellow casing under the labels.
-- **Overture roads**: the second source, read-only.
+- **Reference roads**: the reference source, the one that is not your basemap, read-only.
 - **Tiles**: kept tiles outlined in cyan. You edit only inside kept tiles.
 - **Sentinel-2 RGB** and **Sentinel-2 false colour**: hidden when the project opens.
 - **NGI aerial**: the reference imagery, loaded from the web.

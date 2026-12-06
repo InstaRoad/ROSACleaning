@@ -8,7 +8,7 @@ Before you start, install the plugin and set your full name, as [Setup](setup.md
 
 The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you to each item in turn, and one key decides it:
 
-- **A proposal.** `A` accepts the proposed road, a gap connector or a missing Overture road, and makes it a road. `X` rejects it and removes it.
+- **A proposal.** `A` accepts the proposed road, a gap connector or a road the reference source has and the labels lack, and makes it a road. `X` rejects it and removes it.
 - **A `stub`, `missing_reference_road` or `invalid_car_reference_road` flag.** `R` confirms the defect and deletes the roads the flag names.
 - **Any other flag.** `R` or `N` records whether the defect is real.
 - **A kept tile.** `T` marks it reviewed after you have looked over the whole tile.
@@ -23,13 +23,15 @@ Every decision recorded on plugin is recorded into the zone GeoPackage and tagge
 2. The **ROSA review queue** panel docks on the right.
 3. Click inside the panel so that it has focus. The keys work only while the panel has focus.
 
+The project opens on the basemap that the zone's `basemap` file names. See [Choose the basemap](#choose-the-basemap).
+
 If you closed the panel, select **Plugins > ROSA review queue > Review queue panel** to show it again. When the panel is closed as you open a zone, the map keeps the project's saved view.
 
 A project that is not a zone project leaves the panel idle. It shows "Open a zone project (`<zone>.qgs`)."
 
 The panel shows, from top to bottom:
 
-- the zone name and your name as the annotator
+- the zone name, the **Basemap** list, and your name as the annotator
 - the current item, for example "Flag: stub from stub (labels), flag 12, pending". That number is the
   flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on
 - the item's place in the queue, for example "Item 4 of 37"
@@ -42,13 +44,25 @@ For each item, the map zooms to it and selects it. A flag gets a 50 m margin on 
 !!! note "Screenshot: QGIS with a zone project open and the review queue panel docked on the right"
 
 
+## Choose the basemap
+
+Every zone comes in two versions. In one, the raw labels come from CDNGI. In the other, they come from Overture. The version you work on is the basemap. The other source is the reference source, shown in the **Reference roads** layer and used by the reference-source flags. A zone starts on Overture if its name ends in `_Urban`, where Overture usually maps the roads better, and on CDNGI otherwise.
+
+Before you start cleaning a zone, compare the **Labels** with the aerial imagery and the **Reference roads**. If the reference source fits the imagery much better, switch:
+
+1. Select the other basemap in the **Basemap** list.
+2. The panel saves your open edits into the version you made them in, and points every layer at the other version. The layers keep their styles. The queue, its progress and the **Add reason** and road class lists are now the other version's.
+3. Save the project when QGIS asks, so it opens on the new basemap next time. With the plugin it opens there anyway.
+
+Your work in each version stays where you made it, so switching back costs nothing. Only the version the **Basemap** list shows when you hand back is published. Clean one version. Don't split the zone's work between the two.
+
 ## Filters and display
 
 The three filters narrow the queue. Their values come from the zone.
 
 - **Kind:** `proposal`, `flag` or `tile`. Kind `flag` means flags that are not proposals.
 - **Flag type:** one of `gap`, `stub`, `duplicate`, `crossing`, `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`.
-- **Source:** `labels` or `overture`.
+- **Source:** `labels` or `reference`.
 
 The filtered queue keeps the usual order. A flag type or a source filter leaves out every tile. To see the whole queue again, set each filter back to its "Any" value.
 
@@ -80,11 +94,11 @@ If the fix is wrong, do not press `R`. Press `N` when there is no defect, or `Q`
 A proposal is a flag that comes with a road, drawn as a dashed magenta line in the labels layer. There are two kinds:
 
 - **`gap`**: a pink diamond at a road end that dangles within 30 m of another road. The connector runs from the dangling end to the other road.
-- **`additional_reference_road`**: a red area where Overture has a road and the labels have none within 15 m. The proposed road is the Overture road's missing stretch, joined to the label road at each end that lies near one.
+- **`additional_reference_road`**: a red area where the reference source has a road and the labels have none within 15 m. The proposed road is the reference road's missing stretch, joined to the label road at each end that lies near one.
 
 Look at the aerial imagery under the dashed line. Decide whether the road is there.
 
-- **The road is there.** Press `A`. The dashed line becomes a road with `status = added` and the flag type as its reason. An Overture road keeps `data_source = overture`, which records where it came from. Where the road ends in the middle of another road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
+- **The road is there.** Press `A`. The dashed line becomes a road with `status = added` and the flag type as its reason. A reference road keeps its source as `data_source`, `overture` or `cdngi`, which records where it came from. It takes the basemap's default road class. Where the road ends in the middle of another road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
 - **No road is there, or it is a faint vehicle track.** Press `X`. The dashed line is removed from the labels layer.
 - **The road is there, but not along the line.** Press `Q` to mark it `needs_qgis`. The line stays as a proposal, and you draw the right road later in QGIS.
 
@@ -124,18 +138,18 @@ A brown triangle where two roads cross at a point that is not a vertex of both.
 
 ### `additional_reference_road`
 
-A red area where Overture has a road and the labels have none within 15 m.
+A red area where the reference source has a road and the labels have none within 15 m.
 
 Most of these flags are proposals: see [Proposals](#proposals). A flag placed before the detector proposed roads has no dashed line:
 
-- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_reference_road`, from the **Add reason** list. Then press `R`. Never copy or trace the Overture geometry by hand.
+- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_reference_road`, from the **Add reason** list. Then press `R`. Never copy or trace the reference geometry by hand.
 
     `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `N`.
 
 ### `missing_reference_road`
 
-A purple area over a stretch of label with no Overture road within 15 m.
+A purple area over a stretch of label with no reference road within 15 m.
 
 - **No road is there.** Press `R`. The named rows that lie wholly inside the area get `status = deleted` and `reason = missing_reference_road`. A row that runs outside the area stays. Check what is left.
 - **The road is there, but the label is off to one side.** That is a misalignment. Press `Q`, then move the road in QGIS. Do not press `R`, because it deletes the road.
@@ -147,7 +161,7 @@ If none of the named rows lies wholly inside the area, `R` writes nothing. The p
 
 ### `invalid_car_reference_road`
 
-A brown area over a stretch of `Other Road` label where the only Overture roads within 15 m are ones no car drives on, such as a track or a footway.
+A brown area over a stretch of label where the only reference roads within 15 m are ones no car drives on, such as a track or a footway. On CDNGI the checked labels are `Other Road`. On Overture they are `unclassified` and `residential`, and the CDNGI roads no car drives on are `Footpath`, `Track` and `Slipway`.
 
 - **It is a faint vehicle track or a footpath, not a road.** Press `R`. The named rows that lie wholly inside the area get `status = deleted` and `reason = invalid_car_reference_road`. A row that runs outside the area stays. Check what is left.
 - **A car can drive it.** Many gravel roads in rural zones are tagged as tracks. Press `N`.

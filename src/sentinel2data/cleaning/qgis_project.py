@@ -2,28 +2,33 @@
 
 The project opens ready to edit in plain QGIS 3 (no plugin): every local
 layer is referenced relative to the zone folder, so the folder can be copied
-between annotators' machines. Layers, top to bottom:
+between annotators' machines. The zone layers read one version of the zone,
+``<basemap>/``. Nothing in the project depends on which: the review plugin
+switches basemap by pointing the same layers at the other version, styles
+kept. Layers, top to bottom:
 
 * Flags (points), Flags (areas): two views of the one ``flags`` table.
 * Labels: editable, styled by ``status``, with value lists for ``status``,
   ``reason`` and ``road_class``. The ``reason`` list offers only the reasons
   the row's status allows, and a constraint refuses any other pair. A new road
-  defaults to ``added`` / ``Other Road``, and its ``buffer`` follows its
-  ``road_class``.
+  defaults to ``added`` and the basemap's first added road class, and its
+  ``scale_class`` and ``buffer`` follow its ``road_class``.
 * Raw labels: read-only.
-* Overture roads: read-only, drawn as a line of circles, when the zone was
-  packaged with a second source. Snapping never uses it, so an annotator
-  can't copy its geometry into a label by accident.
+* Reference roads: the reference source's roads, read-only, drawn as a line
+  of circles. Snapping never uses it, so an annotator can't copy its geometry
+  into a label by accident.
 * Tiles: kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
 * Sentinel-2 RGB and Sentinel-2 false colour (NIR, red, green), two views of
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
 
-The ``label_reasons`` table is in the project for the ``reason`` list but not
-in the layer tree.
+The ``label_reasons`` and ``added_road_classes`` tables are in the project
+for the ``reason`` and ``road_class`` lists but not in the layer tree. Both
+are read from the version's GeoPackage, so the lists follow the basemap.
 
 QGIS fills every element left out here with its defaults.
 """
+import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -31,7 +36,7 @@ from pyproj import CRS
 from rosa_contract import TILE_STATUSES
 
 from sentinel2data.cleaning.contract import (
-    ADDED_ROAD_CLASSES,
+    ADDED_ROAD_CLASSES_LAYER,
     FLAG_DECISIONS,
     FLAG_FIELDS,
     FLAG_TYPES,
@@ -40,11 +45,9 @@ from sentinel2data.cleaning.contract import (
     LABEL_REASONS_LAYER,
     LABEL_STATUSES,
     LABELS_LAYER,
-    OVERTURE_LAYER,
     PENDING,
     RAW_LABELS_LAYER,
-    ROAD_BUFFER,
-    ROAD_SCALE,
+    REFERENCE_LAYER,
     TILES_LAYER,
 )
 
@@ -260,14 +263,6 @@ def _field_config(layer, fields: dict):
             _el(constraint_exprs, "constraint", field=name, exp=expr, desc=desc)
 
 
-def _case(column, mapping, fallback, quote=False):
-    def lit(v):
-        return "'" + str(v).replace("'", "''") + "'" if quote else repr(float(v))
-    # QGIS expressions only have the searched form (CASE WHEN <condition>).
-    whens = " ".join(f"WHEN \"{column}\" = '{k}' THEN {lit(v)}" for k, v in mapping.items())
-    return f'CASE {whens} ELSE "{fallback}" END'
-
-
 def _reason_rule():
     """A row's reason is one its status allows; kept and proposed rows have none."""
     def listed(values):
@@ -296,30 +291,58 @@ def _reason_widget(gpkg_src):
     })
 
 
+def _added_class(attribute):
+    """``attribute`` of the row's ``road_class`` in ``added_road_classes``, NULL
+    for a class an added road may not take."""
+    return (f"attribute(get_feature('{_layer_id('added_road_classes')}', 'road_class', \"road_class\"), "
+            f"'{attribute}')")
+
+
 def _road_class_rule():
     """Existing roads are never reclassified: a row with a raw_id keeps its raw
-    label's class. A road added by an annotator takes one of the allowed classes."""
-    allowed = ", ".join(f"'{c}'" for c in ADDED_ROAD_CLASSES)
+    label's class. A road added by an annotator takes one of the basemap's
+    added road classes."""
     raw_class = f"attribute(get_feature('{_layer_id('raw_labels')}', 'raw_id', \"raw_id\"), 'road_class')"
-    return f'if("raw_id" IS NULL, "road_class" IN ({allowed}), "road_class" = {raw_class})'
+    return f'if("raw_id" IS NULL, {_added_class("road_class")} IS NOT NULL, "road_class" = {raw_class})'
 
 
-def _road_fields(columns):
+def _road_class_widget(gpkg_src):
+    """The classes ``added_road_classes`` lists, in its order."""
+    return ("ValueRelation", {
+        "Layer": _layer_id("added_road_classes"),
+        "LayerName": "Added road classes",
+        "LayerSource": f"{gpkg_src}|layername={ADDED_ROAD_CLASSES_LAYER}",
+        "LayerProviderName": "ogr",
+        "Key": "road_class",
+        "Value": "road_class",
+        "AllowNull": False,
+        "AllowMulti": False,
+        "OrderByValue": False,
+        "UseCompleter": False,
+    })
+
+
+def _first_added_class():
+    """The first class of ``added_road_classes``, the default of a new road."""
+    return (f"array_first(aggregate('{_layer_id('added_road_classes')}', 'array_agg', "
+            "\"road_class\", order_by:=$id))")
+
+
+def _road_fields(columns, gpkg_src):
     """Field config for the road attribute columns of the labels layers."""
     spec = {}
     for col in columns:
         if col == "road_class":
             spec[col] = {
-                "widget": _value_map(ADDED_ROAD_CLASSES),
-                "default": (f"'{ADDED_ROAD_CLASSES[0]}'", False),
+                "widget": _road_class_widget(gpkg_src),
+                "default": (_first_added_class(), False),
                 "constraint": (_road_class_rule(), "Existing roads keep their raw class; "
-                               f"added roads are {', '.join(ADDED_ROAD_CLASSES)}"),
+                               "added roads take one of the basemap's added road classes"),
             }
-        elif col == "buffer":
-            # Follows road_class on every save, so choosing a class sets the buffer.
-            spec[col] = {"default": (_case("road_class", ROAD_BUFFER, "buffer"), True), "readonly": True}
-        elif col == "scale_class":
-            spec[col] = {"default": (_case("road_class", ROAD_SCALE, "scale_class", quote=True), True), "readonly": True}
+        elif col in ("buffer", "scale_class"):
+            # Follows road_class on every save, so choosing a class sets it.
+            # A class an added road may not take, a raw road's, keeps its own.
+            spec[col] = {"default": (f'coalesce({_added_class(col)}, "{col}")', True), "readonly": True}
         else:
             spec[col] = {}
     return spec
@@ -369,17 +392,22 @@ def _snapping(root, snap_layers, never_snap):
         _el(layers, "layer-setting", id=_layer_id(key), enabled=enabled, type=1, tolerance=12, units=1)
 
 
-def write_zone_project(path, *, gpkg, s2_imagery, crs, extent, road_columns, overture=None):
+def _relative(path, folder) -> str:
+    return "./" + Path(os.path.relpath(path, folder)).as_posix()
+
+
+def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_columns):
     """Write the zone's QGIS project at ``path``.
 
-    ``gpkg``, ``s2_imagery`` and ``overture``, the second-source roads
-    GeoPackage or None, must sit in the project's folder. ``extent`` is
-    (xmin, ymin, xmax, ymax) in ``crs``, the view the project opens on.
-    ``road_columns`` are the road attribute columns of the labels layers.
+    ``gpkg`` is the zone GeoPackage of the version the project opens on and
+    ``reference`` its reference roads GeoPackage; they and ``s2_imagery`` must
+    sit in or under the project's folder. ``extent`` is (xmin, ymin, xmax,
+    ymax) in ``crs``, the view the project opens on. ``road_columns`` are the
+    road attribute columns of the labels layers.
     """
     path = Path(path)
     crs = CRS.from_user_input(crs)
-    gpkg_src = f"./{Path(gpkg).name}"
+    gpkg_src = _relative(gpkg, path.parent)
 
     root = ET.Element("qgis", version=QGIS_VERSION, projectname=path.stem)
     _el(root, "homePath", path="")
@@ -436,13 +464,17 @@ def write_zone_project(path, *, gpkg, s2_imagery, crs, extent, road_columns, ove
                                             "kept and proposed rows have none")),
         },
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
-        **_road_fields(road_columns),
+        **_road_fields(road_columns, gpkg_src),
     })
     add(ml)
 
-    # The allowed (status, reason) pairs, for the reason list. Not in the tree.
+    # The allowed (status, reason) pairs, for the reason list, and the classes
+    # an added road may take, for the road_class list. Not in the tree.
     _vector_layer(layers, layer_id="label_reasons", name="Label reasons", crs=crs, geometry="No geometry",
                   wkb_type="NoGeometry", source=f"{gpkg_src}|layername={LABEL_REASONS_LAYER}", read_only=True)
+    _vector_layer(layers, layer_id="added_road_classes", name="Added road classes", crs=crs,
+                  geometry="No geometry", wkb_type="NoGeometry", read_only=True,
+                  source=f"{gpkg_src}|layername={ADDED_ROAD_CLASSES_LAYER}")
 
     # Raw labels: read-only reference
     ml = _vector_layer(layers, layer_id="raw_labels", name="Raw labels", crs=crs, geometry="Line",
@@ -450,13 +482,12 @@ def write_zone_project(path, *, gpkg, s2_imagery, crs, extent, road_columns, ove
     _single(ml, lambda s, n: _line_symbol(s, n, "255,255,0,220", 1.6))
     add(ml)
 
-    # Second-source roads: read-only reference, never snapped to.
-    if overture is not None:
-        ml = _vector_layer(layers, layer_id="overture", name="Overture roads", crs=crs, geometry="Line",
-                           wkb_type="LineString", read_only=True,
-                           source=f"./{Path(overture).name}|layername={OVERTURE_LAYER}")
-        _single(ml, lambda s, n: _circle_line_symbol(s, n, "0,0,0,255"))
-        add(ml)
+    # Reference source roads: read-only, never snapped to.
+    ml = _vector_layer(layers, layer_id="reference", name="Reference roads", crs=crs, geometry="Line",
+                       wkb_type="LineString", read_only=True,
+                       source=f"{_relative(reference, path.parent)}|layername={REFERENCE_LAYER}")
+    _single(ml, lambda s, n: _circle_line_symbol(s, n, "0,0,0,255"))
+    add(ml)
 
     # Tiles
     ml = _vector_layer(layers, layer_id="tiles", name="Tiles", crs=crs, geometry="Polygon",
@@ -481,7 +512,7 @@ def write_zone_project(path, *, gpkg, s2_imagery, crs, extent, road_columns, ove
     add(ml)
 
     # Imagery
-    s2_source = f"./{Path(s2_imagery).name}"
+    s2_source = _relative(s2_imagery, path.parent)
     for layer_id, name, bands in (
         ("s2_rgb", "Sentinel-2 RGB", (1, 2, 3)),
         ("s2_false_colour", "Sentinel-2 false colour", (4, 1, 2)),  # NIR, red, green
@@ -492,7 +523,7 @@ def write_zone_project(path, *, gpkg, s2_imagery, crs, extent, road_columns, ove
     add(_raster_layer(layers, layer_id="ngi_aerial", name="NGI aerial", source=xyz,
                       provider="wms", crs=CRS.from_epsg(3857)))
 
-    _snapping(root, ["labels", "raw_labels"], ["overture"] if overture is not None else [])
+    _snapping(root, ["labels", "raw_labels"], ["reference"])
 
     lo = _el(root, "layerorder")
     for layer_id in order:

@@ -1,5 +1,9 @@
 """Detector precision: the share of judged flags (``real`` or ``not_defect``) marked ``real``,
-per detector and flag type, read from the decisions in zone GeoPackages.
+per basemap, detector and flag type, read from the decisions in zone GeoPackages.
+
+A detector can do better in one direction than the other (CDNGI labels against
+Overture, or Overture labels against CDNGI), so the basemap of each zone
+version is part of the group.
 
 Precision is ``real / (real + not_defect)``. ``needs_qgis`` and pending flags
 are left out of it and counted apart: ``needs_qgis`` sends a flag to plain
@@ -16,9 +20,10 @@ from dataclasses import dataclass
 import pyogrio
 
 from sentinel2data.cleaning.contract import FLAG_DECISIONS, FLAGS_LAYER, PENDING
+from sentinel2data.cleaning.packager import package_basemap
 
-# (detector, flag type)
-FlagGroup = tuple[str, str]
+# (basemap, detector, flag type)
+FlagGroup = tuple[str, str, str]
 
 
 @dataclass(frozen=True)
@@ -49,9 +54,11 @@ class DecisionCounts:
 
 
 def zone_counts(gpkg) -> dict[FlagGroup, DecisionCounts]:
-    """Decision counts per (detector, flag type) over every flag in the zone,
-    hidden detectors included. A NULL decision is pending; any value outside
+    """Decision counts per (basemap, detector, flag type) over every flag in
+    the zone version, hidden detectors included. A package from before the
+    basemap choice is CDNGI. A NULL decision is pending; any value outside
     ``FLAG_DECISIONS`` raises ``ValueError``."""
+    basemap = package_basemap(gpkg) or "cdngi"
     flags = pyogrio.read_dataframe(
         gpkg,
         layer=FLAGS_LAYER,
@@ -71,7 +78,7 @@ def zone_counts(gpkg) -> dict[FlagGroup, DecisionCounts]:
     tally = Counter(zip(flags["detector"], flags["type"], decisions))
     groups = sorted({(str(d), str(t)) for d, t, _ in tally})
     return {
-        (d, t): DecisionCounts(
+        (basemap, d, t): DecisionCounts(
             real=tally[d, t, "real"],
             not_defect=tally[d, t, "not_defect"],
             needs_qgis=tally[d, t, "needs_qgis"],

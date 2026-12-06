@@ -40,22 +40,32 @@ def packaged(shared_synthetic_zone, baseline, tmp_path_factory):
 
 @pytest.fixture
 def zones(packaged, tmp_path):
-    """A zones folder in the annotator layout holding only each zone's owner
-    GeoPackage, so the shared test zone appears once."""
+    """A zones folder in the annotator layout holding only each zone owner
+    copy's CDNGI version, ``<zone>/cdngi/`` (the zone GeoPackage and its
+    reference roads), so the shared test zone appears once and each zone is
+    one package."""
     out = tmp_path / "zones"
     for zone in (TRAIN_ZONE, VAL_ZONE, TEST_ZONE):
-        zone_dir(out, zone).mkdir(parents=True)
-        shutil.copy(zone_dir(packaged, zone) / f"{zone}.gpkg", zone_dir(out, zone))
+        shutil.copytree(zone_dir(packaged, zone) / "cdngi", zone_dir(out, zone) / "cdngi")
+    return out
+
+
+@pytest.fixture
+def overture_version(packaged, tmp_path):
+    """The train zone's Overture version, alone in a zones folder. Its raw
+    labels are the synthetic Overture copies of the CDNGI roads."""
+    out = tmp_path / "overture-zones"
+    shutil.copytree(zone_dir(packaged) / "overture", zone_dir(out) / "overture")
     return out
 
 
 @pytest.fixture
 def tree(packaged, tmp_path):
-    """The whole annotator layout holding only the GeoPackages, so the shared
-    test zone appears three times: under A, B and C."""
+    """The whole annotator layout holding only the CDNGI zone GeoPackages, so
+    the shared test zone appears three times: under A, B and C."""
     out = tmp_path / "tree"
-    for gpkg in packaged.rglob("*.gpkg"):
-        if gpkg.stem == gpkg.parent.name:
+    for gpkg in packaged.rglob("cdngi/*.gpkg"):
+        if gpkg.stem == gpkg.parent.parent.name:
             target = out / gpkg.parent.relative_to(packaged)
             target.mkdir(parents=True)
             shutil.copy(gpkg, target)

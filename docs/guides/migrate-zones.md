@@ -6,8 +6,8 @@ Follow this page when a detector, the packager or the package format has changed
 
 ## What you need
 
-- The five build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the imagery root, the baseline dataset, the allocation and, if you use it, the Overture roads parquet. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
-- The annotator's old zones, for example the folder they handed back. It can be in today's flat layout, `<old>/<zone>/<zone>.gpkg`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
+- The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
+- The annotator's old zones, for example the folder they handed back. A zone can be a package from before the basemap choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `basemap` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
 - A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file.
 - A folder for the result that does not hold any of the annotator's zones yet.
 
@@ -26,22 +26,28 @@ Run `migrate-zones` from `<repo>`:
   --imagery-dir <data-dir>/<imagery root> \
   --dataset-dir <data-dir>/<baseline dataset> \
   --allocation src/sentinel2data/configs/allocation.csv \
-  --overture <data-dir>/overture_full.parquet \
+  --overture <data-dir>/overture_dense.parquet \
   --detector-config <data-dir>/detectors.yaml
 ```
 
-The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build.
+The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default basemap.
 
-For each zone with an old copy, the command:
+The old copy's work goes into the new zone version by version:
 
-1. Builds the zone fresh into a temporary folder.
+- **A flat package** holds CDNGI raw labels. Its work goes into the new `cdngi/` version, and `overture/` is built fresh. The `basemap` file says `cdngi`, even for an `_Urban` zone, so the annotator's work stays in front of them. They can switch to Overture in the review panel.
+- **A zone folder** carries each version into the new version of the same basemap, and keeps its `basemap` file. A zone folder with no `basemap` file is refused.
+
+For each version with old work, the command:
+
+1. Builds the zone fresh, both versions, into a temporary folder.
 2. Brings the old package up to the current package version, one version at a time:
     - From version 1 to 2, it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
     - From version 2 to 3, it renames `temporally_added` to `identified_satellite_road`, `temporally_removed` to `identified_satellite_no_road`, and each `*_overture_road` reason and flag type to its `*_reference_road` form. It rewrites the flag keys and the review logs to match.
+    - From a flat package of any version, it renames the `overture` detector and flag source to `reference`, and rewrites the flag keys to match.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
 4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no decided flag names.
 5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
-6. Runs `detect`, so new proposals get new fids.
+6. Runs `detect` on both versions, so new proposals get new fids.
 7. Keeps each decided flag that `detect` found again, with its decision, annotator and the log that lets the review panel undo it. It drops the other decided flags and lists them in the summary.
 
 It never changes `--old`. Pending flags are not carried over, because `detect` writes them again.
@@ -54,16 +60,22 @@ The command prints a summary for each zone, for example:
 
 ```text
 B/Train/<zone>:
-  migrated from package version 1
-  unchanged 11, deleted 1, modified 1, added 1, split 1
-  split raw_id 3: deleted, kept
-  translated defect phantom -> reason missing_overture_road (1 row)
-  translated flag type phantom? -> missing_overture_road (2 flag(s), keys rewritten)
-  translated reason missing_overture_road -> missing_reference_road (1 row: fid 1)
-  translated flag type missing_overture_road -> missing_reference_road (2 flags, keys rewritten: fid 2, 5)
-  carried over 1 decided flag(s)
-  dropped 1 decided flag(s): fid 2 missing_reference_road real
+  basemap cdngi
+  cdngi: migrated from package version 1
+  cdngi: unchanged 11, deleted 1, modified 1, added 1, split 1
+  cdngi: split raw_id 3: deleted, kept
+  cdngi: translated defect phantom -> reason missing_overture_road (1 row)
+  cdngi: translated flag type phantom? -> missing_overture_road (2 flag(s), keys rewritten)
+  cdngi: translated reason missing_overture_road -> missing_reference_road (1 row: fid 1)
+  cdngi: translated flag type missing_overture_road -> missing_reference_road (2 flags, keys rewritten: fid 2, 5)
+  cdngi: translated flag detector overture -> reference (2 flags, keys rewritten: fid 2, 5)
+  cdngi: translated flag source overture -> reference (2 flags: fid 2, 5)
+  cdngi: carried over 1 decided flag(s)
+  cdngi: dropped 1 decided flag(s): fid 2 missing_reference_road real
+  overture: fresh build (no old work)
 ```
+
+`basemap` is the basemap the zone opens on. Each other line names the version it is about.
 
 - `unchanged`, `deleted` and `modified` count the raw roads with one row, by that row's status. `unchanged` is a `kept` row.
 - `added` counts the rows with no `raw_id`.
@@ -75,7 +87,7 @@ B/Train/<zone>:
 
 ## Confirm or fix
 
-If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <problem>` for each one and does not write that zone. It still writes the other zones, then exits with code 1. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
+If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <basemap>: <problem>` for each one and does not write that zone. It still writes the other zones, then exits with code 1. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
 
 - **The raw labels differ.** The message names each `raw_id` whose geometry differs or that only one side has. The old zone was built from other roads or imagery. Run again with the inputs that built it.
 - **A value has no translation.** For example, `label fid 4: defect 'temporal' has no v2 reason`. Only `phantom`, `missing`, `stub` and `gap` have a v2 reason. Clear or fix the value on that fid.

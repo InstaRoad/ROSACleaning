@@ -6,11 +6,17 @@
   (EPSG:32735) at 10 m. This is the pre-split layout ``generate`` expects.
 * ``roads.parquet``: a WGS84 GeoParquet with the same columns as the cleaned
   CDNGI road layer that the ``roads`` command writes.
+* ``overture_dense.parquet``: the same roads as Overture would map them, in
+  the dense Overture layer's schema: every road of a kept CDNGI class, on the
+  same line, with its Overture class (``OVERTURE_CLASSES``). The roads of
+  excluded classes have no Overture copy. It is the ``--overture`` that zones
+  are built with: the raw labels of the Overture version, and the reference
+  roads of the CDNGI version.
 
-``write_overture(path, roads)`` writes a second-source road layer for the
-``overture`` and ``invalid_car_reference_road`` detectors, in the full Overture
-layer's schema. Tests build their own,
-in train zone pixels, next to the zone's labels.
+``write_overture(path, roads)`` and ``write_cdngi_full(path, roads)`` write a
+full road layer for the ``reference`` and ``invalid_car_reference_road``
+detectors, in the schema of the full layer ``roads --all-classes`` writes.
+Tests build their own, in train zone pixels, next to the zone's labels.
 
 The train zone is ``TILE_SIZE`` px tiles in a 2x2 grid, plus a partial
 ``EDGE_STRIP`` px strip on the east and south edges that the tiler drops. In
@@ -66,6 +72,7 @@ from shapely.geometry import LineString
 
 from sentinel2data.generator.config import (
     CDNGI_ROAD_CLASSIFICATION,
+    OVERTURE_ROAD_CLASSIFICATION,
     WGS84,
     flatten_classification,
 )
@@ -89,6 +96,19 @@ VAL_ORIGIN = (375_000.0, 6_250_000.0)
 TEST_ORIGIN = (380_000.0, 6_250_000.0)
 
 _SCALE, _BUFFER, _ = flatten_classification(CDNGI_ROAD_CLASSIFICATION)
+_OVERTURE_SCALE, _OVERTURE_BUFFER, _ = flatten_classification(OVERTURE_ROAD_CLASSIFICATION)
+# track is in the ignored section now, so ``roads --overture`` no longer
+# writes it. Give it the values a dense layer built before that change holds,
+# since the packager must still leave it out of such files.
+_OVERTURE_SCALE.update(track="small")
+_OVERTURE_BUFFER.update(track=4.0)
+# The Overture class each kept CDNGI class of the cases maps to.
+OVERTURE_CLASSES = {
+    "National Freeway": "motorway",
+    "Secondary Road": "tertiary",
+    "Other Road": "unclassified",
+    "Street": "residential",
+}
 # Track and Slipway are now in the ignored section, so the ``roads`` command
 # no longer writes them. Give them the values a road parquet built before that
 # change holds, since ``generate`` must still exclude them from such files.
@@ -159,6 +179,7 @@ class SyntheticZone:
     root: Path
     imagery_dir: Path
     roads_path: Path
+    overture_path: Path
     zone_stem: str  # train zone filename stem; tile stems are f"{zone_stem}_r{r}_c{c}"
     zone_path: Path
     crs: str
@@ -233,11 +254,16 @@ def build_synthetic_zone(root) -> SyntheticZone:
     roads = gpd.GeoDataFrame(rows, geometry="geometry", crs=CRS).to_crs(WGS84)
     roads_path = root / "roads.parquet"
     roads.to_parquet(roads_path, write_covering_bbox=True)
+    overture_path = write_overture_dense(
+        root / "overture_dense.parquet",
+        [(OVERTURE_CLASSES[r["road_class"]], r["geometry"]) for r in rows if r["road_class"] in OVERTURE_CLASSES],
+    )
 
     return SyntheticZone(
         root=root,
         imagery_dir=imagery_dir,
         roads_path=roads_path,
+        overture_path=overture_path,
         zone_stem=TRAIN_ZONE,
         zone_path=zone_path,
         crs=CRS,
@@ -264,6 +290,49 @@ def write_overture(path, roads):
         )
         for road_class, g in roads
     ]
+    frame = gpd.GeoDataFrame(rows, columns=columns, geometry="geometry", crs=CRS)
+    frame.to_crs(WGS84).to_parquet(path, write_covering_bbox=True)
+    return path
+
+
+def write_overture_dense(path, roads):
+    """Write ``roads``, ``[(overture road_class, LineString in zone CRS metres)]``,
+    as a WGS84 GeoParquet with the columns of the dense Overture layer that
+    ``roads --overture`` writes."""
+    rows = [
+        {
+            "data_source": "overture",
+            "road_class": road_class,
+            "scale_class": _OVERTURE_SCALE[road_class],
+            "buffer": _OVERTURE_BUFFER[road_class],
+            "surface": "unknown",
+            "geometry": g,
+        }
+        for road_class, g in roads
+    ]
+    columns = ["data_source", "road_class", "scale_class", "buffer", "surface", "geometry"]
+    frame = gpd.GeoDataFrame(rows, columns=columns, geometry="geometry", crs=CRS)
+    frame.to_crs(WGS84).to_parquet(path, write_covering_bbox=True)
+    return path
+
+
+def write_cdngi_full(path, roads):
+    """Write ``roads``, ``[(CDNGI road_class, LineString in zone CRS metres)]``,
+    as a WGS84 GeoParquet with the columns of the full CDNGI layer that
+    ``roads --cdngi --all-classes`` writes. Footpath, Track and Slipway are
+    in it, as ``ignored``."""
+    rows = [
+        {
+            "data_source": "cdngi",
+            "road_class": road_class,
+            "scale_class": _SCALE.get(road_class, "ignored") if road_class not in ("Track", "Slipway") else "ignored",
+            "buffer": _BUFFER.get(road_class, -1.0) if road_class not in ("Track", "Slipway") else -1.0,
+            "surface": "unknown",
+            "geometry": g,
+        }
+        for road_class, g in roads
+    ]
+    columns = ["data_source", "road_class", "scale_class", "buffer", "surface", "geometry"]
     frame = gpd.GeoDataFrame(rows, columns=columns, geometry="geometry", crs=CRS)
     frame.to_crs(WGS84).to_parquet(path, write_covering_bbox=True)
     return path

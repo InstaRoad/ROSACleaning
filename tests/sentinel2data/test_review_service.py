@@ -173,7 +173,7 @@ def test_state_lists_the_filter_choices_hidden_detectors_and_needs_qgis_count(
             "missing_reference_road",
             "invalid_car_reference_road",
         ],
-        "source": ["labels", "overture"],
+        "source": ["labels", "reference"],
     }
 
 

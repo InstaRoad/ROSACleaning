@@ -194,7 +194,7 @@ def test_changing_a_real_duplicate_to_not_defect_restores_the_covered_row(zone):
 # Area flag types whose ``real`` deletes the named rows lying inside the area,
 # with the detector that places each.
 AREA_DELETING = {
-    "missing_reference_road": "overture",
+    "missing_reference_road": "reference",
     "invalid_car_reference_road": "invalid_car_reference_road",
 }
 
@@ -209,7 +209,7 @@ def add_area_flag(zone, area, raw_ids, flag_type="missing_reference_road"):
         "flag_key": (f"{detector}:{flag_type}:{','.join(map(str, raw_ids))}@test"),
         "type": flag_type,
         "detector": detector,
-        "source": "overture",
+        "source": "reference",
         "raw_ids": ",".join(map(str, sorted(raw_ids))),
         "decision": "pending",
     }
@@ -223,10 +223,10 @@ def add_additional_reference_road_flag(zone, area):
     way the second-source detector writes one. Returns its fid."""
     flag = {name: None for name in FLAG_FIELDS}
     flag |= {
-        "flag_key": "overture:additional_reference_road:@test",
+        "flag_key": "reference:additional_reference_road:@test",
         "type": "additional_reference_road",
-        "detector": "overture",
-        "source": "overture",
+        "detector": "reference",
+        "source": "reference",
         "decision": "pending",
     }
     row = gpd.GeoDataFrame([flag], geometry=[area], crs=read(zone, "labels").crs)
@@ -457,7 +457,7 @@ def test_the_progress_command_prints_each_zones_progress(zones):
 
     assert result.exit_code == 0, result.output
     expected = (
-        f"B/Train/{TRAIN_ZONE}: 2/{n_flags + 2} done, {n_flags} remaining "
+        f"B/Train/{TRAIN_ZONE}/cdngi: 2/{n_flags + 2} done, {n_flags} remaining "
         f"(flags 1/{n_flags} decided, kept tiles 1/2 reviewed)"
     )
     assert result.output.splitlines() == [expected]
@@ -573,7 +573,7 @@ def test_undo_keeps_a_row_changed_in_qgis_after_the_deletion(zone, zones):
         (review.QueueFilter(kind="proposal"), lambda f: f["proposal_fid"].notna()),
         (review.QueueFilter(kind="flag"), lambda f: f["proposal_fid"].isna()),
         (review.QueueFilter(flag_type="stub"), lambda f: f["type"] == "stub"),
-        (review.QueueFilter(source="overture"), lambda f: f["source"] == "overture"),
+        (review.QueueFilter(source="reference"), lambda f: f["source"] == "reference"),
         (
             review.QueueFilter(kind="flag", source="labels"),
             lambda f: f["proposal_fid"].isna() & (f["source"] == "labels"),
@@ -743,7 +743,7 @@ def test_the_needs_qgis_command_lists_each_zones_flags(zone, zones):
     result = CliRunner().invoke(app, ["needs-qgis", "--zones-dir", str(zones)])
 
     assert result.exit_code == 0, result.output
-    assert f"B/Train/{TRAIN_ZONE}: flag {flag.fid} {flag.type} at {x:.1f}, {y:.1f}" in (
+    assert f"B/Train/{TRAIN_ZONE}/cdngi: flag {flag.fid} {flag.type} at {x:.1f}, {y:.1f}" in (
         result.output.splitlines()
     )
 
@@ -773,13 +773,13 @@ def test_progress_reports_every_copy_of_a_shared_zone_under_any_folder(tree):
         app, ["progress", "--zones-dir", str(tree), "--zone", TEST_ZONE]
     )
     assert result.exit_code == 0, result.output
-    assert zones_in(result.output) == [f"{code}/Shared/{TEST_ZONE}" for code in "ABC"]
+    assert zones_in(result.output) == [f"{code}/Shared/{TEST_ZONE}/cdngi" for code in "ABC"]
 
     result = CliRunner().invoke(
         app, ["progress", "--zones-dir", str(tree / "C" / "Shared")]
     )
     assert result.exit_code == 0, result.output
-    assert zones_in(result.output) == [TEST_ZONE]
+    assert zones_in(result.output) == [f"{TEST_ZONE}/cdngi"]
 
 
 def test_the_fix_preview_names_the_rows_real_would_delete_then_did_delete(

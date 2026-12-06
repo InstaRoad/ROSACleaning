@@ -9,7 +9,7 @@ from qgis.PyQt.QtWidgets import QAction
 
 from .client import ReviewClient, ServiceError, service_python
 from .panel import ReviewPanel
-from .zone import Zone
+from .zone import HandEditsNotSaved, Zone
 
 MENU = "&ROSA review queue"
 
@@ -55,8 +55,14 @@ class ReviewQueuePlugin:
             self.client.close()
 
     def _project_opened(self, *_):
-        if self.panel is not None:
-            self.panel.bind(Zone.of(QgsProject.instance()))
+        if self.panel is None:
+            return
+        zone = Zone.of(QgsProject.instance())
+        try:
+            zone = zone.follow_basemap_file() if zone is not None else None
+        except HandEditsNotSaved as exc:  # a project just opened has no edits
+            self.iface.messageBar().pushCritical("ROSA review queue", str(exc))
+        self.panel.bind(zone)
 
     def _project_closed(self):
         if self.panel is not None:

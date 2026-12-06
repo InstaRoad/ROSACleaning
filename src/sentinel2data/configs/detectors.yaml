@@ -30,18 +30,16 @@ stub:
   hidden: false
   max_length_m: 30.0
 
-# Second source: compare the labels with Overture roads.
-#   additional_reference_road  a stretch where Overture has a road and the
-#                             labels don't.
-#   missing_reference_road     a stretch of label with no Overture road nearby.
-# Flags are areas only, never Overture geometry (Overture is ODbL).
-overture:
+# Reference source: compare the labels with the source that is not the
+# zone's basemap (Overture for a CDNGI version, CDNGI for an Overture one).
+#   additional_reference_road  a stretch where the reference has a road and
+#                              the labels don't.
+#   missing_reference_road     a stretch of label with no reference road nearby.
+# Flags are areas. An additional_reference_road flag proposes the reference
+# road, with the reference as its data_source.
+reference:
   enabled: true
   hidden: false
-  # GeoParquet with a road_class column; `~` is expanded. The full layer from
-  # `roads --overture <raw> --all-classes` keeps every class, so labels on
-  # service, unknown and non-car roads count as matched.
-  path: ~/Documents/RoadVectorData/clean_road_data/overture_full.parquet
   # A sample within this distance of a line of the other source is matched.
   match_tolerance_m: 15.0
   # Both line sets are sampled at most this far apart.
@@ -50,63 +48,102 @@ overture:
   # additional_reference_road, phantom_min_length_m for missing_reference_road.
   missing_min_length_m: 100.0
   phantom_min_length_m: 50.0
-  # Overture road classes whose unmatched roads get additional_reference_road
-  # flags. Labels are matched against every class in the layer. A class not
-  # listed here is off, which leaves out path, footway and the other non-car
-  # classes.
-  missing_classes:
-    motorway: true
-    motorway_link: true
-    trunk: true
-    trunk_link: true
-    primary: true
-    primary_link: true
-    secondary: true
-    secondary_link: true
-    tertiary: true
-    tertiary_link: true
-    residential: true
-    living_street: true
-    unclassified: true
-    # Overture (OSM) tags many real gravel roads in rural zones as track. The
-    # annotator rejects a faint vehicle track (N), which is not a road under
-    # the ROSA definition.
-    track: true
-    # Off by default (KEL-89). Labels on them still count as matched.
-    service: false
-    unknown: false
+  # Per source, its full layer: a GeoParquet with a road_class column, from
+  # `roads --cdngi|--overture <raw> --all-classes`; `~` is expanded. It keeps
+  # every class, so labels on service, unknown and non-car roads count as
+  # matched. missing_classes: the reference classes whose unmatched roads get
+  # additional_reference_road flags. Labels are matched against every class
+  # in the layer. A class not listed is off.
+  cdngi:
+    path: ~/Documents/RoadVectorData/clean_road_data/cdngi_full.parquet
+    missing_classes:
+      National Freeway: true
+      National Road: true
+      Arterial Road: true
+      Main Road: true
+      On/OffRamp: true
+      Secondary Road: true
+      Other Road: true
+      Street: true
+      # Non-car classes.
+      Footpath: false
+      Track: false
+      Slipway: false
+  overture:
+    path: ~/Documents/RoadVectorData/clean_road_data/overture_full.parquet
+    missing_classes:
+      motorway: true
+      motorway_link: true
+      trunk: true
+      trunk_link: true
+      primary: true
+      primary_link: true
+      secondary: true
+      secondary_link: true
+      tertiary: true
+      tertiary_link: true
+      residential: true
+      living_street: true
+      unclassified: true
+      # Overture (OSM) tags many real gravel roads in rural zones as track. The
+      # annotator rejects a faint vehicle track (N), which is not a road under
+      # the ROSA definition.
+      track: true
+      # Off by default (KEL-89). Labels on them still count as matched.
+      service: false
+      unknown: false
 
-# Not a car road: a stretch of label of a class in label_classes where every
-# Overture road within overture.match_tolerance_m is of a class in
-# non_car_classes. Reads the Overture layer, tolerance and spacing of the
-# overture section. A label with no Overture road nearby at all is a
-# missing_reference_road. Flags are areas, like the overture flags.
+# Not a car road: a stretch of label of a class in the basemap's
+# label_classes where every reference road within reference.match_tolerance_m
+# is of a class in the reference's non_car_classes. Reads the reference's
+# full layer, tolerance and spacing of the reference section. A label with no
+# reference road nearby at all is a missing_reference_road. Flags are areas,
+# like the reference flags.
 invalid_car_reference_road:
   enabled: true
   hidden: false
   # Shorter stretches get no flag. Longer than phantom_min_length_m: where a
   # track meets a car road, the label lies on the track alone for a short way.
   min_length_m: 100.0
-  # CDNGI label classes checked. In the KEL-90 spike, 88% of the label length
-  # matched only by non-car classes was Other Road on track.
-  label_classes:
-    National Freeway: false
-    National Road: false
-    Arterial Road: false
-    Main Road: false
-    On/OffRamp: false
-    Secondary Road: false
-    Other Road: true
-    Street: false
-  # Overture classes no car drives on. Every other class counts as a car road.
-  non_car_classes:
-    track: true
-    path: true
-    footway: true
-    bridleway: true
-    cycleway: true
-    steps: true
-    pedestrian: true
+  # Per source: label_classes, its classes checked when it is the basemap;
+  # non_car_classes, its classes no car drives on, when it is the reference.
+  # Every other class counts as a car road.
+  cdngi:
+    # In the KEL-90 spike, 88% of the label length matched only by non-car
+    # classes was Other Road on track.
+    label_classes:
+      National Freeway: false
+      National Road: false
+      Arterial Road: false
+      Main Road: false
+      On/OffRamp: false
+      Secondary Road: false
+      Other Road: true
+      Street: false
+    # In the Western Cape, raw CDNGI has 67,863 Footpath rows but only 26
+    # Track and 9 Slipway, so this rests mostly on footpaths.
+    non_car_classes:
+      Footpath: true
+      Track: true
+      Slipway: true
+  overture:
+    # Provisional: the Overture classes closest to CDNGI's Other Road.
+    label_classes:
+      motorway: false
+      trunk: false
+      primary: false
+      secondary: false
+      tertiary: false
+      unclassified: true
+      residential: true
+    non_car_classes:
+      track: true
+      path: true
+      footway: true
+      bridleway: true
+      cycleway: true
+      steps: true
+      pedestrian: true
 
 # Duplicate, flag only: a road row with at least min_overlap_share of its
 # length within max_distance_m of one other row. Rows shorter than

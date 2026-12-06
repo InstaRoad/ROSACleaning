@@ -34,8 +34,16 @@ A path that a car can drive along, paved or unpaved. Hiking trails and footpaths
 _Avoid_: Track, trail, path
 
 **Raw label**:
-The road label as generated automatically from the source road layer (with the excluded classes, track and slipway, removed), before any human edit. It is frozen as the baseline for cleaning and is never modified.
+The road label as generated automatically from a zone version's basemap (with the excluded classes removed), before any human edit. It records its `data_source` and its `scale_class`, large, medium or small, next to the source's own road class. It is frozen as the snapshot for cleaning and is never modified.
 _Avoid_: Original label, ground truth
+
+**Basemap**:
+The road source a zone's raw labels come from: CDNGI or Overture. Each zone package holds one version of the zone per basemap, and its `basemap` file names the one that is active: the one the QGIS project opens, the annotator cleans and the assembler publishes. A zone starts on Overture if it is `_Urban` and on CDNGI otherwise. The annotator can switch it in the review queue panel, and work in either version is kept.
+_Avoid_: Label source, base layer, reference imagery (that is the aerial image)
+
+**Reference source**:
+The road source that is not a zone version's basemap: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal, with its `data_source`.
+_Avoid_: Second source (its old name), alternative labels
 
 **Cleaned label**:
 The road label after the raw label has been reviewed and corrected under the cleaning spec.
@@ -76,12 +84,12 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the second-source flag types.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its basemap; one that doesn't is from before the basemap choice, when each zone held one flat GeoPackage of CDNGI raw labels.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
-The high-resolution aerial basemap used to decide whether a road exists and where it lies. It is used for review only and is not part of the dataset.
-_Avoid_: Basemap, high-res, ground truth
+The high-resolution aerial image used to confirm whether a road exists and where it lies. It is used for review only and is not part of the dataset.
+_Avoid_: High-res, ground truth
 
 **Temporal mismatch**:
 A road that clearly exists in one of the 2020 Sentinel-2 imagery and the reference imagery and is clearly absent in the other, because the two were captured at different times. The 2020 Sentinel-2 imagery decides whether the road exists, confirmed with the reference imagery. It has no reason of its own. A road added this way gets `identified_satellite_road`, and one deleted gets `identified_satellite_no_road`.
@@ -104,19 +112,19 @@ A flag type: two roads that cross at a point that is not a vertex of both, so th
 _Avoid_: Intersection, X-crossing
 
 **Additional reference road**:
-The flag type `additional_reference_road`. It marks a stretch where the second source, Overture, has a road and the labels have none within the match tolerance, provisionally 100 m or longer. Overture may be wrong, so an annotator decides whether the road exists.
+The flag type `additional_reference_road`. It marks a stretch where the reference source has a road and the labels have none within the match tolerance, provisionally 100 m or longer. It proposes the reference road. The reference may be wrong, so an annotator decides whether the road exists.
 _Avoid_: Missing road (that is the defect, once an annotator confirms it)
 
 **Missing reference road**:
-The flag type `missing_reference_road`. It marks a stretch of label with no second-source road within the match tolerance, provisionally 50 m or longer. It may be a phantom road or a misaligned one.
+The flag type `missing_reference_road`. It marks a stretch of label with no reference road within the match tolerance, provisionally 50 m or longer. It may be a phantom road or a misaligned one.
 _Avoid_: Phantom road (that is the defect, once an annotator confirms it)
 
 **Invalid car reference road**:
-The flag type `invalid_car_reference_road`. It marks a stretch of `Other Road` label where every second-source road within the match tolerance is one no car drives on, such as a track or a footway, provisionally 100 m or longer. The label may be a tyre track, not a road.
+The flag type `invalid_car_reference_road`. It marks a stretch of label of a checked class, such as CDNGI's `Other Road`, where every reference road within the match tolerance is one no car drives on, such as a track or a footway, provisionally 100 m or longer. The non-car classes are configured per source: CDNGI's `Footpath`, `Track` and `Slipway`, and Overture's `track`, `path`, `footway` and the like. The label may be a tyre track, not a road.
 _Avoid_: Track flag, not-a-road flag
 
 **Stretch**:
-A run of one source's roads with no road of the other source within the match tolerance. One `additional_reference_road`, `missing_reference_road` or `invalid_car_reference_road` flag marks each stretch long enough. For `invalid_car_reference_road`, the stretch is one where only non-car Overture roads lie within the tolerance. A stretch continues across junctions.
+A run of one source's roads with no road of the other source within the match tolerance. One `additional_reference_road`, `missing_reference_road` or `invalid_car_reference_road` flag marks each stretch long enough. For `invalid_car_reference_road`, the stretch is one where only non-car reference roads lie within the tolerance. A stretch continues across junctions.
 _Avoid_: Segment, gap
 
 **Flag key**:
@@ -132,16 +140,12 @@ One run of the detectors over a zone, recorded in the zone GeoPackage with its t
 _Avoid_: Job, pass
 
 **Proposal**:
-A flag that also carries a suggested label revision, which an annotator accepts or rejects: a connector line closing a gap, or the Overture road an `additional_reference_road` flag finds missing.
+A flag that also carries a suggested label revision, which an annotator accepts or rejects: a connector line closing a gap, or the reference road an `additional_reference_road` flag finds missing.
 _Avoid_: Suggestion, auto-fix
 
 **Connector**:
 The line a gap proposal suggests, from a dangling road end to the nearest other road. Accepting it makes it an added road and gives the other road a vertex where it ends.
 _Avoid_: Link, bridge
-
-**Second source**:
-An independent road layer (e.g. Overture, OpenStreetMap) used to point annotators at suspected defects. Its geometry is not copied into labels.
-_Avoid_: Reference layer, alternative labels
 
 **Owner**:
 The annotator assigned to clean a zone. The owner's copy of the zone is the one published in the dataset.
@@ -180,7 +184,7 @@ A detector whose flags the review queue and progress leave out, set with `hidden
 _Avoid_: Muted detector, disabled detector (a disabled detector does not run)
 
 **Detector precision**:
-For one detector and flag type, the share of its judged flags, those marked `real` or `not_defect`, that are `real`. `needs_qgis` and pending flags are left out and counted apart. Over several zones it pools the flags; it does not average the zone shares.
+For one basemap, detector and flag type, the share of its judged flags, those marked `real` or `not_defect`, that are `real`. `needs_qgis` and pending flags are left out and counted apart. Over several zones it pools the flags; it does not average the zone shares.
 _Avoid_: Hit rate, accuracy
 
 **Cleaning spec**:
@@ -188,7 +192,7 @@ The written rules annotators follow when deciding what counts as a defect and ho
 _Avoid_: Guidelines, rules, SOP
 
 **Zone package**:
-The folder an annotator opens to clean one zone: the zone's GeoPackage, its QGIS project and its Sentinel-2 RGB.
+The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-2 RGB, its `basemap` file and one version per basemap, each a zone GeoPackage and its reference roads. Hand-back returns the whole folder.
 _Avoid_: Zone bundle, workspace
 
 **Cleaning work**:
@@ -196,7 +200,7 @@ Any change an annotator has made to a zone package since it was packaged, includ
 _Avoid_: Edits, progress
 
 **Migration**:
-Rebuilding a zone package with the current code and carrying the old package's cleaning work into it, after bringing the old package up to the current package version. `migrate-zones` does it for one annotator's zones.
+Rebuilding a zone package with the current code and carrying the old package's cleaning work into it, after bringing the old package up to the current package version. `migrate-zones` does it for one annotator's zones. A package from before the basemap choice has its work carried into the CDNGI version, with the basemap left as CDNGI.
 _Avoid_: Upgrade
 
 **Pending detector output**:

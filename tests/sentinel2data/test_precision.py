@@ -13,7 +13,7 @@ from sentinel2data.cleaning import precision
 from sentinel2data.cleaning.contract import FLAG_FIELDS
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import TEST_ZONE, TRAIN_ZONE, VAL_ZONE
-from tests.sentinel2data.test_build_zones import zone_dir
+from tests.sentinel2data.test_build_zones import version_gpkg, zone_dir
 from tests.sentinel2data.test_detect import gpkg
 
 
@@ -27,7 +27,7 @@ def write_flags(zone, rows):
             "flag_key": f"{detector}:{flag_type}:@{i}",
             "type": flag_type,
             "detector": detector,
-            "source": "overture" if detector == "overture" else "labels",
+            "source": "reference" if detector == "reference" else "labels",
             "decision": decision,
             "annotator": None if decision in (None, "pending") else "Thandi",
             "proposal_fid": proposal[0] if proposal else None,
@@ -54,22 +54,22 @@ def test_a_zones_counts_and_share_per_detector_and_flag_type(zones):
             ("stub", "stub", "needs_qgis"),
             ("stub", "stub", "pending"),
             ("stub", "stub", None),
-            ("overture", "missing_reference_road", "not_defect"),
-            ("overture", "additional_reference_road", "pending"),
+            ("reference", "missing_reference_road", "not_defect"),
+            ("reference", "additional_reference_road", "pending"),
         ],
     )
 
     found = precision.zone_counts(zone)
 
     assert found == {
-        ("stub", "stub"): counts(real=2, not_defect=1, needs_qgis=1, pending=2),
-        ("overture", "missing_reference_road"): counts(not_defect=1),
-        ("overture", "additional_reference_road"): counts(pending=1),
+        ("cdngi", "stub", "stub"): counts(real=2, not_defect=1, needs_qgis=1, pending=2),
+        ("cdngi", "reference", "missing_reference_road"): counts(not_defect=1),
+        ("cdngi", "reference", "additional_reference_road"): counts(pending=1),
     }
     # needs_qgis and pending are outside the share: 2 real of 3 judged.
-    assert found[("stub", "stub")].precision == pytest.approx(2 / 3)
-    assert found[("overture", "missing_reference_road")].precision == 0.0
-    assert found[("overture", "additional_reference_road")].precision is None
+    assert found[("cdngi", "stub", "stub")].precision == pytest.approx(2 / 3)
+    assert found[("cdngi", "reference", "missing_reference_road")].precision == 0.0
+    assert found[("cdngi", "reference", "additional_reference_road")].precision is None
 
 
 def test_accepted_and_rejected_proposals_count_as_real_and_not_defect(zones):
@@ -87,7 +87,7 @@ def test_accepted_and_rejected_proposals_count_as_real_and_not_defect(zones):
     )
 
     assert precision.zone_counts(zone) == {
-        ("gap", "gap"): counts(real=1, not_defect=2, pending=1)
+        ("cdngi", "gap", "gap"): counts(real=1, not_defect=2, pending=1)
     }
 
 
@@ -99,9 +99,9 @@ def test_an_unknown_decision_is_refused(zones):
         precision.zone_counts(zone)
 
 
-def key(zone, annotator=None):
-    """A zone's key in the report: its path under the zones folder."""
-    return zone_dir(".", zone, annotator).as_posix()
+def key(zone, annotator=None, basemap="cdngi"):
+    """A zone version's key in the report: its path under the zones folder."""
+    return f"{zone_dir('.', zone, annotator).as_posix()}/{basemap}"
 
 
 def run_precision(zones, *args):
@@ -127,19 +127,19 @@ def test_the_command_reports_each_zone_and_pools_flags_across_zones(zones):
 
     assert lines[0].startswith("Precision = real / (real + not_defect)")
     assert (
-        f"{key(TRAIN_ZONE)}: stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0"
+        f"{key(TRAIN_ZONE)}: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0"
         in lines
     )
     assert (
-        f"{key(VAL_ZONE)}: stub:stub 33.3% (1 real / 3 judged), needs_qgis 1, pending 0"
+        f"{key(VAL_ZONE)}: basemap cdngi stub:stub 33.3% (1 real / 3 judged), needs_qgis 1, pending 0"
         in lines
     )
-    assert f"{key(VAL_ZONE)}: gap:gap no decisions, needs_qgis 0, pending 1" in lines
+    assert f"{key(VAL_ZONE)}: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1" in lines
     assert f"{key(TEST_ZONE)}: no flags" in lines
     # Pooled: 2 real of 4 judged, not the 66.7% mean of the two zone shares.
     assert lines[-2:] == [
-        "All zones: gap:gap no decisions, needs_qgis 0, pending 1",
-        "All zones: stub:stub 50.0% (2 real / 4 judged), needs_qgis 1, pending 0",
+        "All zones: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1",
+        "All zones: basemap cdngi stub:stub 50.0% (2 real / 4 judged), needs_qgis 1, pending 0",
     ]
 
 
@@ -150,8 +150,8 @@ def test_the_command_reports_one_zone(zones):
     lines = run_precision(zones, "--zone", VAL_ZONE)
 
     assert lines[1:] == [
-        f"{key(VAL_ZONE)}: stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
-        "1 selected zone(s): stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
+        f"{key(VAL_ZONE)}: basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
+        "1 selected zone(s): basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
     ]
 
 
@@ -163,16 +163,16 @@ def test_the_command_groups_flags_by_the_annotator_in_the_path(tree):
     lines = run_precision(tree, "--by-annotator")
 
     # Each copy of the shared zone is reported on its own.
-    assert f"{key(TEST_ZONE, 'A')}: stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
-    assert f"{key(TEST_ZONE, 'B')}: stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert f"{key(TEST_ZONE, 'A')}: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert f"{key(TEST_ZONE, 'B')}: basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
     assert f"{key(TEST_ZONE, 'C')}: no flags" in lines
     assert lines[-6:] == [
-        "Annotator A: stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0",
-        "Annotator B: gap:gap no decisions, needs_qgis 0, pending 1",
-        "Annotator B: stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0",
+        "Annotator A: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0",
+        "Annotator B: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1",
+        "Annotator B: basemap cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0",
         "Annotator C: no flags",
-        "All zones: gap:gap no decisions, needs_qgis 0, pending 1",
-        "All zones: stub:stub 66.7% (2 real / 3 judged), needs_qgis 0, pending 0",
+        "All zones: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1",
+        "All zones: basemap cdngi stub:stub 66.7% (2 real / 3 judged), needs_qgis 0, pending 0",
     ]
 
 
@@ -182,7 +182,7 @@ def test_by_annotator_works_on_one_annotators_folder(tree):
 
     lines = run_precision(tree / "B", "--by-annotator")
 
-    assert "Annotator B: stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert "Annotator B: basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
     assert not any(line.startswith(("Annotator A", "Annotator C")) for line in lines)
 
 
@@ -194,4 +194,22 @@ def test_zones_outside_the_annotator_layout_group_as_no_annotator(packaged, tmp_
 
     lines = run_precision(flat.parent, "--by-annotator")
 
-    assert "No annotator: stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert "No annotator: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
+
+
+def test_precision_is_split_by_basemap(packaged, tmp_path):
+    folder = shutil.copytree(zone_dir(packaged), tmp_path / "zones" / TRAIN_ZONE)
+    write_flags(version_gpkg(folder, "cdngi"), [("stub", "stub", "real"), ("stub", "stub", "not_defect")])
+    write_flags(version_gpkg(folder, "overture"), [("stub", "stub", "real")])
+
+    lines = run_precision(tmp_path / "zones")
+
+    assert f"{TRAIN_ZONE}/cdngi: basemap cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0" in lines
+    assert f"{TRAIN_ZONE}/overture: basemap overture stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in (
+        lines
+    )
+    # The basemaps are pooled apart, never together.
+    assert lines[-2:] == [
+        "All zones: basemap cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0",
+        "All zones: basemap overture stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0",
+    ]
