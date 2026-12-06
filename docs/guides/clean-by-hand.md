@@ -15,14 +15,14 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 | Layer | What it is | How it is drawn |
 | --- | --- | --- |
 | **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid, its type, then its decision once it has one, for example `#12 stub · real`. The fid is the number the review panel names the flag by. |
-| **Flags (areas)** | Area flags from the second source: `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`. | `additional_reference_road` is a red box, `missing_reference_road` a purple box and `invalid_car_reference_road` a brown box, each with a light fill. |
+| **Flags (areas)** | Area flags from the reference source: `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`. | `additional_reference_road` is a red box, `missing_reference_road` a purple box and `invalid_car_reference_road` a brown box, each with a light fill. |
 | **Labels** | The layer you edit. One row per road. | Coloured by `status`. `kept` is blue, `modified` orange and `added` green. `deleted` is a grey dashed line. `proposed` is a magenta dashed line. |
-| **Raw labels** | The frozen baseline. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
-| **Overture roads** | Roads from the second source, clipped to the zone. Read-only. Only present when the zone was packaged with Overture. | A line of white circles with a black outline. |
+| **Raw labels** | The frozen raw labels from your basemap, CDNGI or Overture. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
+| **Reference roads** | Roads from the reference source, the one that is not your basemap, clipped to the zone. Read-only. | A line of white circles with a black outline. |
 | **Tiles** | The tile grid of the zone. | Kept tiles have a cyan outline. `dropped_no_road` tiles are hatched grey. `dropped_nan` and `untiled` tiles are greyed out. |
 | **Sentinel-2 RGB** | The 2020 Sentinel-2 image of the zone in true colour. | Hidden at start. |
 | **Sentinel-2 false colour** | The same image with NIR shown as red. | Hidden at start. Vegetation is red. Roads, bare ground and buildings are not. |
-| **NGI aerial** | The reference imagery, a high-resolution aerial basemap loaded from the internet. | Visible at start. Needs a network connection. |
+| **NGI aerial** | The reference imagery, a high-resolution aerial image loaded from the internet. | Visible at start. Needs a network connection. |
 
 A flag decided `real` or `not_defect` turns grey. A `needs_qgis` flag keeps its colour, because it still needs work in QGIS.
 
@@ -100,12 +100,12 @@ There are three ways to open the form:
 
 Snapping makes a new vertex jump onto an existing vertex, so that two roads meet exactly. The road graph that the dataset is built from joins roads only where they share a vertex. A road that ends a few centimetres short of another road is not connected.
 
-Snapping is off when the project opens. The project sets it to snap to vertices of **Labels** and **Raw labels** only, within 12 pixels. It never snaps to **Overture roads**.
+Snapping is off when the project opens. The project sets it to snap to vertices of **Labels** and **Raw labels** only, within 12 pixels. It never snaps to **Reference roads**.
 
 1. If the **Snapping** toolbar is hidden, select **View > Toolbars > Snapping Toolbar**.
 2. Click the magnet button to turn snapping on, or press ++s++.
 3. To trace along an existing road while you draw, click the **Tracing** button on the same toolbar, or press ++t++. Tracing needs snapping to be on.
-4. To check which layers it snaps to, open the drop-down next to the magnet button and select **Open Snapping Options**. Leave the advanced setting in place. QGIS's default setting snaps to every layer, **Overture roads** included.
+4. To check which layers it snaps to, open the drop-down next to the magnet button and select **Open Snapping Options**. Leave the advanced setting in place. QGIS's default setting snaps to every layer, **Reference roads** included.
 
 The ++s++ and ++t++ keys belong to QGIS while the map has focus. While the review queue panel has focus, the panel takes these keys instead. See [Review with the plugin](review-with-plugin.md).
 
@@ -141,22 +141,27 @@ To change only part of a road, split it first with [Split Features](#cut-a-road-
 
 Add a road when the reference imagery shows a road that the labels do not have.
 
-!!! warning "Never copy an Overture road by hand"
-    Use **Overture roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace an Overture road into **Labels**. Overture roads enter the labels only through an `additional_reference_road` proposal in the review panel, which records `data_source = overture`. A hand copy carries no such mark. Snapping already ignores the Overture layer, but nothing stops a copy and paste.
+!!! warning "Never copy a reference road by hand"
+    Use **Reference roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace a reference road into **Labels**. Reference roads enter the labels only through an `additional_reference_road` proposal in the review panel, which records the source as `data_source`. A hand copy carries no such mark. Snapping already ignores the reference layer, but nothing stops a copy and paste.
 
 1. Turn editing on for **Labels**.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
 3. Click **Add Line Feature** and draw the road along its centre in the **NGI aerial** layer. Start and end on a vertex of the road it joins.
-4. Right-click to finish. The form opens with `status = added` and `road_class = Other Road` already set.
-5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_reference_road` for one an Overture flag pointed you to, or `gap` for a short connector. A road that only the 2020 Sentinel-2 image shows is also `identified_satellite_road`.
-6. If the road is clearly a main road or a street, change `road_class` to **Main Road** or **Street**. `buffer` follows `road_class` by itself.
+4. Right-click to finish. The form opens with `status = added` and the basemap's default `road_class` already set: **Other Road** on CDNGI, **unclassified** on Overture.
+5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_reference_road` for one a reference flag pointed you to, or `gap` for a short connector. A road that only the 2020 Sentinel-2 image shows is also `identified_satellite_road`.
+6. If the road is clearly a main road or a street, change `road_class` to the large or small class in the list. `scale_class` and `buffer` follow `road_class` by themselves.
 7. Click **OK**, then save layer edits.
 
-| `road_class` | `buffer` |
-| --- | --- |
-| Other Road | 5 m |
-| Main Road | 8 m |
-| Street | 4 m |
+The classes come from your basemap, so a road you add matches the rest of the zone:
+
+| Basemap | `road_class` | `scale_class` | `buffer` |
+| --- | --- | --- | --- |
+| CDNGI | Other Road | medium | 5 m |
+| CDNGI | Main Road | large | 8 m |
+| CDNGI | Street | small | 4 m |
+| Overture | unclassified | medium | 5 m |
+| Overture | primary | large | 8 m |
+| Overture | residential | small | 4 m |
 
 If the new road meets another road in the middle of a segment, the other road has no vertex there. Add one with the [Vertex tool](#reshape-a-road-with-the-vertex-tool) at the junction, on top of your road's end. Leave that road's `status` as it is. The vertex lies on its line, so a `kept` road is still `kept`. The plugin does the same when it accepts a gap connector.
 
@@ -186,11 +191,11 @@ Every row you change gets one `reason`. Each status allows its own reasons, and 
 | `status` | `reason` | Use it when |
 | --- | --- | --- |
 | `added` | `gap` | A road stops short of a road it clearly joins. Add the short connecting road. |
-| `added` | `additional_reference_road` | Overture has a road that the labels do not, and the reference imagery shows it. Draw it from the imagery. |
+| `added` | `additional_reference_road` | The reference source has a road that the labels do not, and the reference imagery shows it. Accept its proposal, or draw it from the imagery. |
 | `added` | `identified_satellite_road` | You found a road in the imagery that the labels do not have, with no flag pointing at it. This includes a road that only the 2020 Sentinel-2 image shows. See [Check a temporal mismatch](#check-a-temporal-mismatch). |
 | `deleted` | `stub` | A short dead-end branch sticks out where the imagery shows no road. The detector looks at branches shorter than 30 m. |
-| `deleted` | `missing_reference_road` | Overture has no road where the label has one, and the reference imagery shows none either. |
-| `deleted` | `invalid_car_reference_road` | The label is a track or path that a car can't drive, which Overture marks as a non-car class. |
+| `deleted` | `missing_reference_road` | The reference source has no road where the label has one, and the reference imagery shows none either. |
+| `deleted` | `invalid_car_reference_road` | The label is a track or path that a car can't drive, which the reference source marks as a non-car class. |
 | `deleted` | `identified_satellite_no_road` | You found a label where the imagery shows no road, with no flag pointing at it. This includes a road that the 2020 Sentinel-2 image clearly lacks. |
 | `deleted` | `duplicate` | Two labels lie on the same road. Delete the extra one. |
 | `modified` | `misalignment` | The road exists but the line lies off its centre in the reference imagery. |
@@ -225,9 +230,9 @@ Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. A road th
 ## Rules
 
 - **Edit only inside kept tiles.** Kept tiles have a cyan outline. Only kept tiles become part of the dataset, so edits elsewhere are lost effort.
-- **Never copy Overture geometry.** Overture roads are a hint for where to look. Draw from the imagery.
-- **An existing road keeps its class.** A row with a `raw_id` keeps the `road_class` of its raw road. QGIS refuses to save a change to it. Only a road you added can take **Other Road**, **Main Road** or **Street**.
-- **`buffer` follows `road_class`.** It is read-only and is set again on every save.
+- **Never copy reference geometry.** Reference roads are a hint for where to look. Draw from the imagery.
+- **An existing road keeps its class.** A row with a `raw_id` keeps the `road_class` of its raw road. QGIS refuses to save a change to it. Only a road you added can take one of the basemap's added classes.
+- **`scale_class` and `buffer` follow `road_class`.** They are read-only and are set again on every save.
 - **Never delete a row.** Set `status = deleted`.
 - **Never merge rows.** Each row traces back to at most one raw road. Splitting is fine. Joining two rows into one is not.
 
@@ -279,7 +284,7 @@ Rows you saved before the fix keep an empty `annotator` until you change and sav
 
 ### A zone is refused because of a `-wal` file
 
-The packager or `detect` refuses the zone because `<zone>.gpkg-wal` exists next to `<zone>.gpkg`. A `-wal` file means QGIS has the GeoPackage open, and edits may still be waiting in that file.
+The packager or `detect` refuses the zone because `<zone>.gpkg-wal` exists next to `<zone>.gpkg` in `cdngi/` or `overture/`. A `-wal` file means QGIS has the GeoPackage open, and edits may still be waiting in that file.
 
 1. Save layer edits in QGIS.
 2. Select **Project > Close**, or quit QGIS. The `-wal` file goes away when QGIS closes the GeoPackage.

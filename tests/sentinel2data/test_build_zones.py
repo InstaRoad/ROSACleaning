@@ -2,8 +2,9 @@
 
 The baseline dataset is generated once from the synthetic zone, then each
 test builds it with ``SYNTHETIC_ALLOCATION`` and inspects the annotator
-layout and the zone folders: the zone GeoPackage, the Sentinel-2 RGB raster
-and the QGIS project.
+layout and the zone folders: the ``basemap`` file, each version's zone
+GeoPackage and reference roads, the Sentinel-2 RGB raster and the QGIS
+project.
 """
 import functools
 import tempfile
@@ -32,10 +33,11 @@ from tests.sentinel2data.synthetic_zone import (
     VAL_ZONE,
     SyntheticZone,
     train_pixels,
-    write_overture,
+    write_overture_dense,
 )
 from tests.sentinel2data.test_generate import run_generate
 from tests.sentinel2data.zone_expectations import (
+    ADDED_ROAD_CLASSES,
     LABEL_REASONS,
     NGI_AERIAL_URL,
     PROJECT_LAYERS,
@@ -50,8 +52,12 @@ CONTRACT = {
     "flags": ["flag_key", "type", "detector", "source", "raw_ids", "proposal_fid", "decision", "annotator"],
     "detector_runs": ["run_at", "config"],
     "label_reasons": ["status", "reason"],
-    "package_metadata": ["package_version"],
+    "added_road_classes": ["road_class", "scale_class", "buffer"],
+    "package_metadata": ["package_version", "basemap"],
 }
+# What each version of a zone folder holds, and the files next to them.
+VERSION_FILES = ["{zone}.gpkg", "{zone}_reference.gpkg"]
+ZONE_FILES = ["basemap", "cdngi", "overture", "{zone}.qgs", "{zone}_s2_rgbnir.tif"]
 
 
 
@@ -88,7 +94,16 @@ def zone_dir(out, zone=TRAIN_ZONE, annotator=None) -> Path:
     return Path(out) / (annotator or owner.parts[0]) / owner.parts[1] / zone
 
 
+def version_gpkg(folder, basemap="cdngi") -> Path:
+    """The zone GeoPackage of a zone folder's ``basemap`` version."""
+    folder = Path(folder)
+    return folder / basemap / f"{folder.name}.gpkg"
+
+
 def run_build(zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocation=None, expect_ok=True):
+    """``build-zones``, with the synthetic zone's dense Overture layer unless
+    ``extra_args`` gives an ``--overture``."""
+    overture = [] if "--overture" in extra_args else ["--overture", str(zone.overture_path)]
     result = CliRunner().invoke(
         app,
         [
@@ -98,6 +113,7 @@ def run_build(zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocat
             "--dataset-dir", str(dataset_dir),
             "--output-dir", str(output_dir),
             "--allocation", str(allocation or synthetic_allocation()),
+            *overture,
             *extra_args,
         ],
     )
@@ -106,40 +122,73 @@ def run_build(zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocat
     return result
 
 
-# Second-source roads around the train zone, which spans pixels 0..296.
+# Overture roads around the train zone, which spans pixels 0..296. The track
+# is a class the dense layer leaves out, there as a check that it stays out.
 OVERTURE_INSIDE = train_pixels([(140, 15), (240, 15)])
 OVERTURE_CUT = train_pixels([(-50, 100), (100, 100)])  # the zone's west edge cuts it
 OVERTURE_OUTSIDE = train_pixels([(-200, 50), (-100, 50)])
+OVERTURE_TRACK = train_pixels([(140, 40), (240, 40)])
 
 
 @pytest.fixture(scope="module")
 def overture(tmp_path_factory):
-    roads = [("residential", OVERTURE_INSIDE), ("primary", OVERTURE_CUT), ("track", OVERTURE_OUTSIDE)]
-    return write_overture(tmp_path_factory.mktemp("overture") / "overture.parquet", roads)
+    roads = [
+        ("residential", OVERTURE_INSIDE), ("primary", OVERTURE_CUT),
+        ("primary", OVERTURE_OUTSIDE), ("track", OVERTURE_TRACK),
+    ]
+    return write_overture_dense(tmp_path_factory.mktemp("overture") / "overture.parquet", roads)
 
 
 @pytest.fixture(scope="module")
 def packaged(shared_synthetic_zone, baseline, overture, tmp_path_factory):
-    """All zones packaged once, with Overture. Don't modify its files."""
+    """All zones packaged once, with the module's Overture layer. Don't modify its files."""
     out = tmp_path_factory.mktemp("packaged")
     run_build(shared_synthetic_zone, baseline, out, "--overture", str(overture))
     return out
 
 
-def gpkg_path(out, zone=TRAIN_ZONE):
-    return zone_dir(out, zone) / f"{zone}.gpkg"
+def gpkg_path(out, zone=TRAIN_ZONE, basemap="cdngi"):
+    return version_gpkg(zone_dir(out, zone), basemap)
 
 
-def test_zone_geopackage_has_exactly_the_contract_layers_and_fields(packaged):
-    path = gpkg_path(packaged)
+def test_a_zone_folder_holds_a_cdngi_and_an_overture_version(packaged):
+    folder = zone_dir(packaged)
+    assert sorted(p.name for p in folder.iterdir()) == sorted(f.format(zone=TRAIN_ZONE) for f in ZONE_FILES)
+    for basemap in ("cdngi", "overture"):
+        assert sorted(p.name for p in (folder / basemap).iterdir()) == sorted(
+            f.format(zone=TRAIN_ZONE) for f in VERSION_FILES
+        )
+
+
+@pytest.mark.parametrize(
+    ("zone", "basemap"), [(TRAIN_ZONE, "cdngi"), (VAL_ZONE, "overture"), (TEST_ZONE, "cdngi")],
+    ids=["Rural", "Urban", "PeriUrban"],
+)
+def test_the_default_basemap_is_overture_for_urban_zones_and_cdngi_otherwise(packaged, zone, basemap):
+    assert (zone_dir(packaged, zone) / "basemap").read_text() == f"{basemap}\n"
+    root = ET.parse(zone_dir(packaged, zone) / f"{zone}.qgs").getroot()
+    sources = {ml.findtext("layername"): ml.findtext("datasource") for ml in root.iter("maplayer")}
+    assert sources["Labels"].startswith(f"./{basemap}/{zone}.gpkg|")
+    assert sources["Reference roads"].startswith(f"./{basemap}/{zone}_reference.gpkg|")
+
+
+def test_build_prints_each_zones_basemap(shared_synthetic_zone, baseline, tmp_path):
+    result = run_build(shared_synthetic_zone, baseline, tmp_path / "out", "--zone", VAL_ZONE)
+    assert f"Built C/Val/{VAL_ZONE} -> " in result.output and "(basemap overture)" in result.output
+
+
+@pytest.mark.parametrize("basemap", ["cdngi", "overture"])
+def test_each_version_has_exactly_the_contract_layers_and_fields(packaged, basemap):
+    path = gpkg_path(packaged, basemap=basemap)
     assert sorted(name for name, _ in pyogrio.list_layers(path)) == sorted(CONTRACT)
     for layer, fields in CONTRACT.items():
         assert list(pyogrio.read_info(path, layer=layer)["fields"]) == fields, layer
 
 
-def test_a_fresh_package_records_package_version_3(packaged):
-    metadata = pyogrio.read_dataframe(gpkg_path(packaged), layer="package_metadata")
-    assert metadata["package_version"].tolist() == [3]
+@pytest.mark.parametrize("basemap", ["cdngi", "overture"])
+def test_a_fresh_version_records_package_version_3_and_its_basemap(packaged, basemap):
+    metadata = pyogrio.read_dataframe(gpkg_path(packaged, basemap=basemap), layer="package_metadata")
+    assert metadata[["package_version", "basemap"]].values.tolist() == [[3, basemap]]
 
 
 def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):
@@ -149,6 +198,43 @@ def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):
     } == LABEL_REASONS
 
 
+@pytest.mark.parametrize(("basemap", "classes"), list(ADDED_ROAD_CLASSES.items()))
+def test_each_version_lists_the_classes_of_its_basemap_an_added_road_may_take(packaged, basemap, classes):
+    table = pyogrio.read_dataframe(gpkg_path(packaged, basemap=basemap), layer="added_road_classes")
+    assert table.values.tolist() == [list(row) for row in classes]
+
+
+@pytest.mark.parametrize("basemap", ["cdngi", "overture"])
+def test_every_raw_label_row_records_its_data_source_and_scale(packaged, basemap):
+    for layer in ("raw_labels", "labels"):
+        rows = read_layer(packaged, layer, TRAIN_ZONE, basemap)
+        assert len(rows) and set(rows["data_source"]) == {basemap}, layer
+        assert set(rows["scale_class"]) <= {"large", "medium", "small"}, layer
+
+
+def test_a_version_whose_basemap_has_no_road_in_the_zone_has_the_same_fields(packaged):
+    # The module's Overture layer has no road near the val zone.
+    path = gpkg_path(packaged, VAL_ZONE, "overture")
+    assert pyogrio.read_info(path, layer="raw_labels")["features"] == 0
+    for layer in ("raw_labels", "labels"):
+        assert list(pyogrio.read_info(path, layer=layer)["fields"]) == CONTRACT[layer], layer
+
+
+def test_the_overture_version_holds_the_overture_roads_as_raw_labels(packaged):
+    raw = read_layer(packaged, "raw_labels", basemap="overture")
+    # The track is a class Overture's raw labels leave out.
+    assert sorted(raw["road_class"]) == ["primary", "residential"]
+    assert raw.loc[raw["road_class"] == "residential"].geometry.iloc[0].equals_exact(OVERTURE_INSIDE, 1e-6)
+    assert sorted(raw["raw_id"]) == [1, 2]
+
+
+def test_both_versions_have_the_baselines_tiles(packaged):
+    for zone in (TRAIN_ZONE, VAL_ZONE, TEST_ZONE):
+        cdngi, overture = (read_layer(packaged, "tiles", zone, b) for b in ("cdngi", "overture"))
+        assert cdngi.drop(columns="geometry").equals(overture.drop(columns="geometry")), zone
+        assert cdngi.geometry.geom_equals(overture.geometry).all(), zone
+
+
 @pytest.mark.filterwarnings("error")
 def test_a_clean_build_prints_no_warnings(shared_synthetic_zone, baseline, overture, tmp_path):
     result = run_build(shared_synthetic_zone, baseline, tmp_path / "out", "--overture", str(overture))
@@ -156,8 +242,17 @@ def test_a_clean_build_prints_no_warnings(shared_synthetic_zone, baseline, overt
     assert "warning" not in result.output.lower()
 
 
-def read_layer(out, layer, zone=TRAIN_ZONE):
-    return gpd.read_file(gpkg_path(out, zone), layer=layer)
+def test_an_overture_file_that_does_not_exist_is_refused(shared_synthetic_zone, baseline, tmp_path):
+    result = run_build(
+        shared_synthetic_zone, baseline, tmp_path / "out", "--overture", str(tmp_path / "nowhere.parquet"),
+        expect_ok=False,
+    )
+    assert result.exit_code != 0 and "No Overture roads file" in result.output
+    assert not (tmp_path / "out").exists()
+
+
+def read_layer(out, layer, zone=TRAIN_ZONE, basemap="cdngi"):
+    return gpd.read_file(gpkg_path(out, zone, basemap), layer=layer)
 
 
 def test_raw_labels_are_the_zone_baseline_roads_clipped_to_the_zone(packaged, shared_synthetic_zone):
@@ -238,7 +333,7 @@ def test_detector_run_layer_is_an_empty_table(packaged):
 
 def zone_tree(out) -> list[str]:
     """Every zone folder under ``out``, as its path relative to ``out``."""
-    return sorted(g.parent.relative_to(out).as_posix() for g in Path(out).rglob("*.gpkg") if g.stem == g.parent.name)
+    return sorted(b.parent.relative_to(out).as_posix() for b in Path(out).rglob("basemap") if b.is_file())
 
 
 def test_each_annotator_gets_their_owned_zones_by_split_and_a_copy_of_each_shared_zone(packaged):
@@ -255,8 +350,9 @@ def test_every_copy_of_a_shared_zone_is_a_whole_zone_folder(packaged):
     owner = zone_dir(packaged, TEST_ZONE)
     for code in ("B", "C"):
         copy = zone_dir(packaged, TEST_ZONE, annotator=code)
-        assert sorted(p.name for p in copy.iterdir()) == sorted(p.name for p in owner.iterdir())
-        assert raw_id_map_of(copy / f"{TEST_ZONE}.gpkg") == raw_id_map_of(owner / f"{TEST_ZONE}.gpkg")
+        assert sorted(p.name for p in copy.rglob("*")) == sorted(p.name for p in owner.rglob("*"))
+        for basemap in ("cdngi", "overture"):
+            assert raw_id_map_of(version_gpkg(copy, basemap)) == raw_id_map_of(version_gpkg(owner, basemap))
 
 
 def test_zone_selects_one_zone_and_builds_every_copy_of_it(shared_synthetic_zone, baseline, tmp_path):
@@ -334,12 +430,13 @@ def test_unknown_zone_is_rejected(shared_synthetic_zone, baseline, tmp_path):
     assert "Nowhere" in result.output
 
 
-def edit_layer(layer, change):
-    """An annotator's edit: read a layer of the train zone, change it, write it back."""
+def edit_layer(layer, change, basemap="cdngi"):
+    """An annotator's edit: read a layer of the train zone's ``basemap``
+    version, change it, write it back."""
     def edit(out):
-        gdf = read_layer(out, layer)
+        gdf = read_layer(out, layer, basemap=basemap)
         gdf = change(gdf)
-        gdf.to_file(gpkg_path(out), layer=layer, driver="GPKG")
+        gdf.to_file(gpkg_path(out, basemap=basemap), layer=layer, driver="GPKG")
     return edit
 
 
@@ -474,10 +571,33 @@ def test_overwrite_repackages_an_edited_zone_and_backs_up_the_edits(fresh_packag
     run_build(shared_synthetic_zone, baseline, fresh_package, "--zone", TRAIN_ZONE, "--overwrite")
 
     assert set(read_layer(fresh_package, "labels")["status"]) == {"kept"}
-    backups = list(zone_dir(fresh_package).glob(f"{TRAIN_ZONE}.gpkg.*.bak"))
+    backups = list((zone_dir(fresh_package) / "cdngi").glob(f"{TRAIN_ZONE}.gpkg.*.bak"))
     assert len(backups) == 1
     backup = gpd.read_file(backups[0], layer="labels")
     assert backup.loc[backup["raw_id"] == 1, "status"].tolist() == ["deleted"]
+
+
+def test_work_in_the_version_that_is_not_active_also_refuses_a_rebuild(fresh_package, shared_synthetic_zone, baseline):
+    edit_layer("tiles", set_value("note", "check"), basemap="overture")(fresh_package)
+    gpkg = gpkg_path(fresh_package, basemap="overture")
+    before = gpkg.read_bytes()
+
+    result = run_build(shared_synthetic_zone, baseline, fresh_package, "--zone", TRAIN_ZONE, expect_ok=False)
+
+    assert result.exit_code != 0 and "overture" in result.output and "migrate-zones" in result.output
+    assert gpkg.read_bytes() == before
+
+
+def test_a_package_from_before_the_basemap_choice_is_replaced_by_the_two_versions(
+    fresh_package, shared_synthetic_zone, baseline
+):
+    folder = zone_dir(fresh_package)
+    shutil.copy(gpkg_path(fresh_package), folder / f"{TRAIN_ZONE}.gpkg")
+    (folder / f"{TRAIN_ZONE}_overture.gpkg").write_bytes(b"old second source")
+
+    run_build(shared_synthetic_zone, baseline, fresh_package, "--zone", TRAIN_ZONE)
+
+    assert sorted(p.name for p in folder.iterdir()) == sorted(f.format(zone=TRAIN_ZONE) for f in ZONE_FILES)
 
 
 def test_an_edited_zone_does_not_stop_the_other_zones(fresh_package, shared_synthetic_zone, baseline):
@@ -519,14 +639,19 @@ def test_sentinel2_rgb_marks_nan_pixels_as_nodata(synthetic_zone, tmp_path):
     assert (data[:, 0, :] > 0).all()
 
 
-def overture_path(out, zone=TRAIN_ZONE):
-    return zone_dir(out, zone) / f"{zone}_overture.gpkg"
+def reference_path(out, zone=TRAIN_ZONE, basemap="cdngi"):
+    return zone_dir(out, zone) / basemap / f"{zone}_reference.gpkg"
 
 
-def test_zone_folder_holds_the_overture_roads_clipped_to_the_zone(packaged, shared_synthetic_zone):
-    roads = gpd.read_file(overture_path(packaged), layer="overture_roads")
+def read_reference(out, basemap):
+    return gpd.read_file(reference_path(out, basemap=basemap), layer="reference_roads")
+
+
+def test_the_cdngi_versions_reference_is_the_overture_roads_clipped_to_the_zone(packaged, shared_synthetic_zone):
+    roads = read_reference(packaged, "cdngi")
     assert roads.crs.to_string() == shared_synthetic_zone.crs
     assert list(roads.columns) == ["road_class", "geometry"]
+    # The track is a class the dense layer leaves out, and one road lies outside.
     assert sorted(roads["road_class"]) == ["primary", "residential"]
     with rasterio.open(shared_synthetic_zone.zone_path) as zone:
         bounds = shapely.box(*zone.bounds)
@@ -536,14 +661,13 @@ def test_zone_folder_holds_the_overture_roads_clipped_to_the_zone(packaged, shar
     assert not roads.geometry.has_z.any()
 
 
-def test_packaging_without_overture_removes_the_overture_layer(packaged, shared_synthetic_zone, baseline, overture, tmp_path):
-    out = tmp_path / "zones"
-    run_build(shared_synthetic_zone, baseline, out, "--zone", TRAIN_ZONE, "--overture", str(overture))
-    assert overture_path(out).is_file()
-    run_build(shared_synthetic_zone, baseline, out, "--zone", TRAIN_ZONE)
-    assert not overture_path(out).exists()
-    names = [ml.findtext("layername") for ml in ET.parse(project_path(out)).getroot().iter("maplayer")]
-    assert "Overture roads" not in names
+def test_the_overture_versions_reference_is_the_cdngi_versions_raw_labels(packaged):
+    roads = read_reference(packaged, "overture")
+    raw = read_layer(packaged, "raw_labels")
+    # Track and Slipway are classes the baseline excluded. Raw labels rejoin a
+    # road the clip split at its own vertices, so only the length matches.
+    assert set(roads["road_class"]) == set(raw["road_class"])
+    assert roads.length.sum() == pytest.approx(raw.length.sum())
 
 
 # --- QGIS project ---------------------------------------------------------
@@ -557,8 +681,9 @@ def project_path(out, zone=TRAIN_ZONE):
 def test_project_layers_use_paths_relative_to_the_zone_folder(packaged):
     root = ET.parse(project_path(packaged)).getroot()
     sources = {ml.findtext("layername"): ml.findtext("datasource") for ml in root.iter("maplayer")}
-    # The reasons table backs the reason list and is not in the layer tree.
-    assert sorted(sources) == sorted([*PROJECT_LAYERS, "Label reasons"])
+    # The reasons and added road classes tables back the reason and road
+    # class lists and are not in the layer tree.
+    assert sorted(sources) == sorted([*PROJECT_LAYERS, "Label reasons", "Added road classes"])
     for name, source in sources.items():
         if name == "NGI aerial":
             assert f"url={NGI_AERIAL_URL}" in source.replace("&amp;", "&")
@@ -643,16 +768,16 @@ def test_rewriting_restores_a_project_written_by_older_styling(zone_folders):
 def test_rewriting_leaves_every_other_file_alone(zone_folders):
     folder = zone_dir(zone_folders)
     others = {
-        p.name: (p.read_bytes(), p.stat().st_mtime_ns)
-        for p in folder.iterdir()
-        if p.suffix != ".qgs"
+        p.relative_to(folder): (p.read_bytes(), p.stat().st_mtime_ns)
+        for p in folder.rglob("*")
+        if p.is_file() and p.suffix != ".qgs"
     }
 
     run_rewrite(zone_folders)
 
-    for p in folder.iterdir():
-        if p.suffix != ".qgs":
-            assert (p.read_bytes(), p.stat().st_mtime_ns) == others[p.name], p.name
+    for p in folder.rglob("*"):
+        if p.is_file() and p.suffix != ".qgs":
+            assert (p.read_bytes(), p.stat().st_mtime_ns) == others[p.relative_to(folder)], p
 
 
 def test_every_zone_is_rewritten_by_default_and_zone_selects_some(zone_folders):
@@ -661,13 +786,32 @@ def test_every_zone_is_rewritten_by_default_and_zone_selects_some(zone_folders):
     assert output.count("Rewrote ") == 1 and TRAIN_ZONE in output
 
 
+def test_rewriting_follows_the_basemap_file(zone_folders):
+    project = project_of(zone_folders)
+    (zone_dir(zone_folders) / "basemap").write_text("overture\n")
+
+    run_rewrite(zone_folders, "--zone", TRAIN_ZONE)
+
+    sources = [ml.findtext("datasource") for ml in ET.parse(project).getroot().iter("maplayer")]
+    assert any(s.startswith(f"./overture/{TRAIN_ZONE}.gpkg|") for s in sources)
+    assert not any(s.startswith("./cdngi/") for s in sources)
+
+
+def test_a_zone_folder_with_no_basemap_file_is_refused(zone_folders):
+    (zone_dir(zone_folders) / "basemap").unlink()
+
+    result = run_rewrite(zone_folders, "--zone", TRAIN_ZONE, expect_ok=False)
+
+    assert result.exit_code == 1 and "no basemap file" in result.output
+
+
 def test_rewriting_an_unknown_zone_is_rejected(zone_folders):
     result = run_rewrite(zone_folders, "--zone", "Nope", expect_ok=False)
     assert result.exit_code != 0 and "Nope" in result.output
 
 
 def test_a_zone_open_in_qgis_is_refused_and_the_other_projects_still_run(zone_folders):
-    gpkg = zone_dir(zone_folders) / f"{TRAIN_ZONE}.gpkg"
+    gpkg = gpkg_path(zone_folders, basemap="overture")
     gpkg.with_name(gpkg.name + "-wal").write_bytes(b"")
     project = project_of(zone_folders)
     project.write_bytes(b"not overwritten")
@@ -692,7 +836,7 @@ def test_a_zone_folder_missing_its_imagery_is_refused(zone_folders):
 def test_a_package_of_another_version_is_refused_and_its_project_kept(zone_folders):
     """A v2 project over a v1 package would offer reasons the package has no
     column or table for, so a v1 package keeps the project it has."""
-    gpkg = zone_dir(zone_folders, TRAIN_ZONE) / f"{TRAIN_ZONE}.gpkg"
+    gpkg = gpkg_path(zone_folders)
     with sqlite3.connect(gpkg) as con:  # a v1 package has no metadata table
         con.execute("DROP TABLE package_metadata")
         con.execute("DELETE FROM gpkg_contents WHERE table_name = 'package_metadata'")

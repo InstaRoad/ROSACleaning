@@ -16,7 +16,7 @@ from tests.sentinel2data.test_detect_gap import (
     in_one_road_graph_component,
     stored_roads,
 )
-from tests.sentinel2data.test_detect_overture import (
+from tests.sentinel2data.test_detect_reference import (
     CROSSING_ROAD,
     detect_overture,
     label_copies,

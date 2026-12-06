@@ -21,7 +21,7 @@ zone imagery (60 COGs, pre-split) --------------+                 |             
 1. **Road lines.** The `roads` command maps one road source into a single road parquet with a road class and a buffer per line. The production baseline uses CDNGI. See [road vectors](road-vectors.md).
 2. **Zone imagery.** Each zone is one 10 m image in UTM with 20 bands, already sorted into `train/`, `val/` and `test/` folders. Where these images were made is not recorded, see KEL-28.
 3. **Tiling.** `generate` burns the roads into a mask, cuts a fixed 512 px grid, keeps tiles with roads and no missing pixels, and writes five artifacts per tile plus the metadata and split CSVs. The first run, frozen, is the baseline. See [dataset tiling](dataset-tiling.md). `norm-stats`, `summary` and `change-report` describe the result, see [dataset stats](dataset-stats.md).
-4. **Cleaning.** `build-zones` turns the baseline into zone packages, one folder per annotator as the allocation says, for annotators to correct in QGIS against aerial imagery. `detect` adds flags, and the review queue and QGIS plugin step annotators through them. Merging cleaned zones back into a road layer and running `generate` again is planned, not built. See [zone cleaning](zone-cleaning.md).
+4. **Cleaning.** `build-zones` turns the baseline into zone packages, one folder per annotator as the allocation says, for annotators to correct in QGIS against aerial imagery. Each package holds a CDNGI and an Overture version of the zone, and the annotator cleans the one its basemap names. `detect` adds flags, and the review queue and QGIS plugin step annotators through them. Merging cleaned zones back into a road layer and running `generate` again is planned, not built. See [zone cleaning](zone-cleaning.md).
 5. **Hand-over.** A consumer reads the tiles, the metadata table and the split CSVs, as the [dataset contract](../contract/spec.md) defines them. `generate` writes a manifest and runs the contract validator before it finishes. The constants, the validator and a tile reader live in the `rosa_contract` package.
 
 ## Details that matter
@@ -34,7 +34,7 @@ zone imagery (60 COGs, pre-split) --------------+                 |             
 
 - **The model code moved out.** The cleaning team never ran it, and it made setup heavy. The tiled dataset is the only interface between this repo and the models. See ADR 0002. The deleted code is at the `pre-split` tag.
 - **Reference imagery decides road position during cleaning**, and 2020 Sentinel-2 decides existence when the two clearly disagree. See ADR 0001.
-- **Overture reaches the labels only through a proposal** that an annotator accepts, and the copied row records `data_source = overture`. See [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md).
+- **The reference source reaches the labels only through a proposal** that an annotator accepts, and the copied row records its `data_source`, `overture` or `cdngi`. See [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md).
 - Most other design choices have no recorded reason yet. Each one is a sub-issue of KEL-12, linked from the explainer it belongs to.
 
 ## Weak spots and ideas

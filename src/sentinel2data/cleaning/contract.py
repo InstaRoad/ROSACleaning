@@ -2,7 +2,11 @@
 and assembler (see the KEL-5 spec and ``GLOSSARY.md``)."""
 import pandas as pd
 
-from sentinel2data.generator.config import CDNGI_ROAD_CLASSIFICATION, flatten_classification
+from sentinel2data.generator.config import (
+    CDNGI_ROAD_CLASSIFICATION,
+    OVERTURE_ROAD_CLASSIFICATION,
+    flatten_classification,
+)
 
 RAW_LABELS_LAYER = "raw_labels"
 LABELS_LAYER = "labels"
@@ -16,9 +20,35 @@ CONNECTOR_VERTICES_LAYER = "connector_vertices"
 REVIEW_POSITION_LAYER = "review_position"
 # The package's own tables, with no geometry.
 LABEL_REASONS_LAYER = "label_reasons"
+ADDED_ROAD_CLASSES_LAYER = "added_road_classes"
 PACKAGE_METADATA_LAYER = "package_metadata"
-# The one layer of <zone>_overture.gpkg, a separate file from the zone GeoPackage.
-OVERTURE_LAYER = "overture_roads"
+# The one layer of <zone>_reference.gpkg, a separate file from the zone GeoPackage.
+REFERENCE_LAYER = "reference_roads"
+
+# The road sources a zone's raw labels can come from. Each zone package holds
+# one version of the zone per basemap; the other source is its reference.
+BASEMAPS = ("cdngi", "overture")
+
+
+def reference_of(basemap: str) -> str:
+    """The reference source of a version whose basemap is ``basemap``."""
+    (other,) = (b for b in BASEMAPS if b != basemap)
+    return other
+
+
+def default_basemap(zone_filename: str) -> str:
+    """The basemap a fresh zone starts on: Overture for ``_Urban`` zones, where
+    it maps the roads better, CDNGI otherwise."""
+    return "overture" if zone_filename.endswith("_Urban") else "cdngi"
+
+# The road attribute columns raw labels carry, those of the road layers the
+# ``roads`` command writes. ``scale_class`` is the road's scale: large, medium
+# or small, the same scheme for every source.
+ROAD_FIELDS = {
+    "data_source": "string", "road_class": "string", "scale_class": "string", "buffer": "float64",
+    "surface": "string",
+}
+
 
 # labels
 LABEL_STATUSES = ("kept", "modified", "added", "deleted", "proposed")
@@ -55,8 +85,8 @@ FLAG_TYPES = (
     "missing_reference_road",
     "invalid_car_reference_road",
 )
-# Where a flag's evidence comes from: the labels alone, or the second source.
-FLAG_SOURCES = ("labels", "overture")
+# Where a flag's evidence comes from: the labels alone, or the reference source.
+FLAG_SOURCES = ("labels", "reference")
 PENDING = "pending"
 FLAG_DECISIONS = (PENDING, "real", "not_defect", "needs_qgis")
 
@@ -96,7 +126,17 @@ DETECTOR_RUN_FIELDS = {
     "config": "string",  # the run's full detector config, as JSON
 }
 
-# Classes an annotator may give an added road; the first is the default.
-ADDED_ROAD_CLASSES = ("Other Road", "Main Road", "Street")
+# Per basemap, the classes an annotator may give an added road; the first is
+# the default. One medium, one large and one small class of the source.
+ADDED_ROAD_CLASSES = {
+    "cdngi": ("Other Road", "Main Road", "Street"),
+    "overture": ("unclassified", "primary", "residential"),
+}
+_CLASSIFICATIONS = {"cdngi": CDNGI_ROAD_CLASSIFICATION, "overture": OVERTURE_ROAD_CLASSIFICATION}
 
-ROAD_SCALE, ROAD_BUFFER, _ = flatten_classification(CDNGI_ROAD_CLASSIFICATION)
+
+def added_road_classes(basemap: str) -> list[tuple[str, str, float]]:
+    """``(road_class, scale_class, buffer)`` of each class an added road of a
+    ``basemap`` version may take, the default first."""
+    scale, buffer, _ = flatten_classification(_CLASSIFICATIONS[basemap])
+    return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[basemap]]

@@ -1,27 +1,37 @@
-"""End-to-end tests of the ``overture`` detector: ``detect`` on the packaged
-synthetic zone against an Overture layer each test writes.
+"""End-to-end tests of the ``reference`` detector: ``detect`` on the packaged
+synthetic zone against the reference source's full layer, which each test
+writes.
 
-Overture roads are given in train zone pixels (one pixel is 10 m). Unless a
-test says otherwise, the layer also holds a copy of every train zone label
-shifted 5 m east and 5 m north, well within the 15 m match tolerance, so
-labels are matched and only the test's own roads can produce flags.
+Most tests run on the CDNGI version, whose reference is Overture. Overture
+roads are given in train zone pixels (one pixel is 10 m). Unless a test says
+otherwise, the layer also holds a copy of every train zone label shifted 5 m
+east and 5 m north, well within the 15 m match tolerance, so labels are
+matched and only the test's own roads can produce flags. The tests at the end
+run the other direction, on the Overture version against a CDNGI layer.
 """
+
+from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyogrio
+import pytest
 import shapely
 import yaml
 from shapely import affinity
 
 from tests.sentinel2data.synthetic_zone import (
+    CASES,
     CRS,
+    OVERTURE_CLASSES,
     TRAIN_ZONE,
     VAL_ZONE,
     train_pixels,
+    write_cdngi_full,
     write_overture,
 )
+from tests.sentinel2data.test_build_zones import version_gpkg, zone_dir
 from tests.sentinel2data.test_detect import (
     DEFAULT_CONFIG,
     decide,
@@ -29,9 +39,13 @@ from tests.sentinel2data.test_detect import (
     raw_id_of,
     read_flags,
     read_flags_by_fid,
+    read_runs,
     run_detect,
     update_in_place,
 )
+
+# Case name -> its roads' (CDNGI class, pixels).
+CASE_CLASSES = {case.name: case.roads for case in CASES}
 
 # r0_c1 is kept; cols 128-255, rows 0-127.
 LONG_ROAD = train_pixels([(140, 15), (240, 15)])  # 1000 m, no label within 150 m
@@ -53,24 +67,34 @@ def label_copies(zone, skip=()):
     ]
 
 
-def default_missing_classes():
-    return yaml.safe_load(DEFAULT_CONFIG.read_text())["overture"]["missing_classes"]
+def default_missing_classes(source="overture"):
+    return yaml.safe_load(DEFAULT_CONFIG.read_text())["reference"][source]["missing_classes"]
 
 
-def overture_config(tmp_path, roads, **overture):
-    """The default config with only the overture detector on, reading ``roads``,
-    its section updated with ``overture``."""
+def reference_config(tmp_path, overture=(), cdngi=(), detector="reference", missing_classes=None, **settings):
+    """The default config with only ``detector`` on, reading ``overture`` and
+    ``cdngi`` as the two full layers, the ``reference`` section updated with
+    ``settings`` and, for the version's reference, ``missing_classes``."""
     config = yaml.safe_load(DEFAULT_CONFIG.read_text())
     for section in config.values():
         if isinstance(section, dict) and "enabled" in section:
             section["enabled"] = False
-    config["overture"]["enabled"] = True
-    config["overture"].update(
-        path=str(write_overture(tmp_path / "overture.parquet", roads)), **overture
-    )
-    path = tmp_path / "overture.yaml"
+    config[detector]["enabled"] = True
+    reference = config["reference"]
+    reference.update(settings)
+    reference["overture"]["path"] = str(write_overture(tmp_path / "overture.parquet", list(overture)))
+    reference["cdngi"]["path"] = str(write_cdngi_full(tmp_path / "cdngi_full.parquet", list(cdngi)))
+    if missing_classes is not None:
+        reference["overture" if overture else "cdngi"]["missing_classes"] = missing_classes
+    path = tmp_path / "reference.yaml"
     path.write_text(yaml.safe_dump(config))
     return str(path)
+
+
+def overture_config(tmp_path, roads, **settings):
+    """The config for the CDNGI version: only the reference detector on, with
+    ``roads`` as the Overture layer."""
+    return reference_config(tmp_path, overture=roads, **settings)
 
 
 def detect_overture(zones, tmp_path, roads, **overture):
@@ -94,12 +118,12 @@ def test_an_overture_road_with_no_label_gets_one_additional_reference_road_flag(
     )
     assert flags["type"].tolist() == ["additional_reference_road"]
     flag = flags.iloc[0]
-    assert flag["flag_key"].startswith("overture:additional_reference_road:@")
+    assert flag["flag_key"].startswith("reference:additional_reference_road:@")
     assert flag.geometry.geom_type == "Polygon"
     assert flag.geometry.covers(LONG_ROAD)
     assert (flag["detector"], flag["source"], flag["decision"]) == (
-        "overture",
-        "overture",
+        "reference",
+        "reference",
         "pending",
     )
 
@@ -154,11 +178,11 @@ def test_a_label_with_no_overture_road_nearby_gets_a_missing_reference_road_flag
 
     assert flags["type"].tolist() == ["missing_reference_road"]
     flag = flags.iloc[0]
-    assert flag["flag_key"].startswith("overture:missing_reference_road:")
+    assert flag["flag_key"].startswith("reference:missing_reference_road:")
     assert all(flag.geometry.covers(g) for g in case.geometries)
     ids = sorted(raw_id_of(zones, g) for g in case.geometries)
     assert flag["raw_ids"] == ",".join(map(str, ids))
-    assert (flag["detector"], flag["source"]) == ("overture", "overture")
+    assert (flag["detector"], flag["source"]) == ("reference", "reference")
 
     assert detect_overture(zones, tmp_path, roads, phantom_min_length_m=800.0).empty
 
@@ -216,7 +240,7 @@ def test_flags_are_single_part_areas_holding_no_overture_vertex(
     flags = detect_overture(zones, tmp_path, roads, missing_min_length_m=50.0)
     assert set(flags["type"]) == {"additional_reference_road", "missing_reference_road"}
     assert (flags.geom_type == "Polygon").all()
-    assert (flags["source"] == "overture").all()
+    assert (flags["source"] == "reference").all()
 
     overture = gpd.read_parquet(tmp_path / "overture.parquet").to_crs(CRS)
     vertices = shapely.get_coordinates(overture.geometry.to_numpy())
@@ -260,17 +284,19 @@ def test_a_zone_with_no_overture_roads_gets_missing_reference_road_flags_for_its
     assert read_flags(zones, VAL_ZONE)["type"].tolist() == ["missing_reference_road"]
 
 
-def test_a_missing_overture_file_is_rejected_before_any_zone_runs(zones, tmp_path):
-    config = yaml.safe_load(DEFAULT_CONFIG.read_text())
-    config["overture"]["path"] = str(tmp_path / "nowhere.parquet")
+@pytest.mark.parametrize("source", ["overture", "cdngi"])
+def test_a_missing_reference_file_is_rejected_before_any_zone_runs(zones, tmp_path, source):
+    config = yaml.safe_load(Path(reference_config(tmp_path)).read_text())
+    config["reference"][source]["path"] = str(tmp_path / "nowhere.parquet")
     path = tmp_path / "c.yaml"
     path.write_text(yaml.safe_dump(config))
     result = run_detect(zones, "--detector-config", str(path), expect_ok=False)
     # The error box wraps long paths.
     text = "".join(c for c in result.output if c.isalnum() or c in "._")
     assert (
-        result.exit_code != 0 and "overture.path" in text and "nowhere.parquet" in text
+        result.exit_code != 0 and f"reference.{source}.path" in text and "nowhere.parquet" in text
     )
+    assert len(read_runs(zones)) == 0
 
 
 def read_labels(zones):
@@ -290,6 +316,8 @@ def test_an_additional_reference_road_flag_proposes_the_overture_road(
 
     row = proposal_of(zones, flag)
     assert (row["status"], row["data_source"]) == ("proposed", "overture")
+    # The CDNGI version's default added road class.
+    assert (row["road_class"], row["scale_class"], row["buffer"]) == ("Other Road", "medium", 5.0)
     assert row["reason"] is None or row["reason"] != row["reason"]
     assert row["raw_id"] is None or row["raw_id"] != row["raw_id"]
     # No label lies near it, so the whole road is unmatched and copied as it is.
@@ -341,3 +369,80 @@ def test_overture_roads_meeting_at_a_junction_get_one_flag_and_proposal_per_line
     for line, (_, flag) in zip(lines, flags.iterrows()):
         assert line.geom_type == "LineString"
         assert flag.geometry.covers(line)
+
+
+# --- the other direction: the Overture version, with CDNGI as its reference ---
+
+
+def cdngi_copies(zone, skip=()):
+    """A CDNGI copy of every train zone road that has an Overture copy, 5 m off."""
+    return [
+        (cls, affinity.translate(g, 5.0, 5.0))
+        for case in zone.cases.values()
+        if case.name not in skip
+        for (cls, _), g in zip(CASE_CLASSES[case.name], case.geometries)
+        if cls in OVERTURE_CLASSES
+    ]
+
+
+def detect_on_overture(zones, tmp_path, roads, **settings):
+    run_detect(zones, "--detector-config", reference_config(tmp_path, cdngi=roads, **settings))
+    return gpd.read_file(version_gpkg(zone_dir(zones), "overture"), layer="flags")
+
+
+def test_on_the_overture_version_a_cdngi_road_with_no_label_proposes_it_with_cdngi_as_its_source(
+    overture_version, tmp_path, shared_synthetic_zone
+):
+    flags = detect_on_overture(
+        overture_version, tmp_path, [*cdngi_copies(shared_synthetic_zone), ("Street", LONG_ROAD)]
+    )
+
+    assert flags["type"].tolist() == ["additional_reference_road"]
+    flag = flags.iloc[0]
+    assert (flag["detector"], flag["source"]) == ("reference", "reference")
+    labels = pyogrio.read_dataframe(version_gpkg(zone_dir(overture_version), "overture"), layer="labels", fid_as_index=True)
+    row = labels.loc[int(flag["proposal_fid"])]
+    assert (row["status"], row["data_source"]) == ("proposed", "cdngi")
+    # The Overture version's default added road class.
+    assert (row["road_class"], row["scale_class"], row["buffer"]) == ("unclassified", "medium", 5.0)
+    assert shapely.hausdorff_distance(row.geometry, LONG_ROAD) < 1e-6
+
+
+def test_on_the_overture_version_a_label_with_no_cdngi_road_nearby_gets_a_missing_reference_road_flag(
+    overture_version, tmp_path, shared_synthetic_zone
+):
+    case = shared_synthetic_zone.cases["split_dead_end"]
+    flags = detect_on_overture(
+        overture_version, tmp_path, cdngi_copies(shared_synthetic_zone, skip={"split_dead_end"})
+    )
+
+    assert flags["type"].tolist() == ["missing_reference_road"]
+    assert all(flags.geometry.iloc[0].covers(g) for g in case.geometries)
+
+
+def test_on_the_overture_version_a_cdngi_class_switched_off_gets_no_flag(
+    overture_version, tmp_path, shared_synthetic_zone
+):
+    # Footpath is off by default.
+    roads = [*cdngi_copies(shared_synthetic_zone), ("Footpath", LONG_ROAD)]
+    assert detect_on_overture(overture_version, tmp_path, roads).empty
+    flags = detect_on_overture(
+        overture_version, tmp_path, roads,
+        missing_classes={**default_missing_classes("cdngi"), "Footpath": True},
+    )
+    assert flags["type"].tolist() == ["additional_reference_road"]
+
+
+def test_a_zero_length_reference_road_on_an_unmatched_stretch_is_no_road(
+    overture_version, tmp_path, shared_synthetic_zone
+):
+    # The real CDNGI full layer holds lines whose two vertices are the same point.
+    point = LONG_ROAD.interpolate(0.5, normalized=True)
+    degenerate = shapely.LineString([point, point])
+    roads = [*cdngi_copies(shared_synthetic_zone), ("Street", LONG_ROAD), ("Street", degenerate)]
+
+    flags = detect_on_overture(overture_version, tmp_path, roads)
+
+    assert flags["type"].tolist() == ["additional_reference_road"]
+    labels = pyogrio.read_dataframe(version_gpkg(zone_dir(overture_version), "overture"), layer="labels", fid_as_index=True)
+    assert shapely.hausdorff_distance(labels.geometry[int(flags["proposal_fid"].iloc[0])], LONG_ROAD) < 1e-6

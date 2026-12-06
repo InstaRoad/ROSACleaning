@@ -24,6 +24,7 @@ from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
 from shapely.ops import substring
 
+from sentinel2data.cleaning.contract import BASEMAPS, reference_of
 from sentinel2data.generator.config import WGS84
 
 DEFAULT_CONFIG_PATH = Path(__file__).parents[1] / "configs" / "detectors.yaml"
@@ -46,15 +47,13 @@ class StubConfig:
 
 
 @dataclass(frozen=True)
-class OvertureConfig:
-    enabled: bool
-    hidden: bool
+class ReferenceSourceConfig:
+    """One road source as a reference: its full layer and which of its
+    classes produce ``additional_reference_road`` flags."""
+
+    # The source's full layer (``roads --all-classes``), every class kept.
     path: str
-    match_tolerance_m: float
-    sample_spacing_m: float
-    missing_min_length_m: float
-    phantom_min_length_m: float
-    # Overture road_class -> whether its roads produce
+    # road_class -> whether its unmatched roads produce
     # ``additional_reference_road`` flags.
     missing_classes: dict[str, bool]
 
@@ -64,15 +63,41 @@ class OvertureConfig:
 
 
 @dataclass(frozen=True)
+class ReferenceConfig:
+    enabled: bool
+    hidden: bool
+    match_tolerance_m: float
+    sample_spacing_m: float
+    missing_min_length_m: float
+    phantom_min_length_m: float
+    cdngi: ReferenceSourceConfig
+    overture: ReferenceSourceConfig
+
+    def source(self, name: str) -> ReferenceSourceConfig:
+        return getattr(self, name)
+
+
+@dataclass(frozen=True)
+class InvalidCarSourceConfig:
+    """One road source's classes, as ``invalid_car_reference_road`` reads them."""
+
+    # road_class -> whether its labels are checked, when this is the basemap.
+    label_classes: dict[str, bool]
+    # road_class -> whether it is a road no car drives on, when this is the
+    # reference. Every other class counts as a car road.
+    non_car_classes: dict[str, bool]
+
+
+@dataclass(frozen=True)
 class InvalidCarConfig:
     enabled: bool
     hidden: bool
     min_length_m: float
-    # CDNGI road_class -> whether its labels are checked.
-    label_classes: dict[str, bool]
-    # Overture road_class -> whether it is a road no car drives on. Every
-    # other class counts as a car road.
-    non_car_classes: dict[str, bool]
+    cdngi: InvalidCarSourceConfig
+    overture: InvalidCarSourceConfig
+
+    def source(self, name: str) -> InvalidCarSourceConfig:
+        return getattr(self, name)
 
 
 @dataclass(frozen=True)
@@ -100,17 +125,20 @@ class DetectorConfig:
     stub: StubConfig
     duplicate: DuplicateConfig
     crossing: CrossingConfig
-    overture: OvertureConfig
-    # Reads the Overture layer, tolerance and spacing of ``overture``.
+    reference: ReferenceConfig
+    # Reads the reference layers, tolerance and spacing of ``reference``.
     invalid_car_reference_road: InvalidCarConfig
 
     @classmethod
     def load(cls, path) -> "DetectorConfig":
         config = _parse(cls, yaml.safe_load(Path(path).read_text()), str(path))
-        overture = config.overture
-        reads_overture = overture.enabled or config.invalid_car_reference_road.enabled
-        if reads_overture and not overture.roads_path.is_file():
-            raise ValueError(f"{path}: overture.path: no file at {overture.roads_path}")
+        reference = config.reference
+        if reference.enabled or config.invalid_car_reference_road.enabled:
+            # Zones of either basemap may run, so both full layers are read.
+            for name in BASEMAPS:
+                roads = reference.source(name).roads_path
+                if not roads.is_file():
+                    raise ValueError(f"{path}: reference.{name}.path: no file at {roads}")
         return config
 
     def as_dict(self) -> dict:
@@ -166,11 +194,18 @@ class Zone:
     ``roads`` holds the ``raw_labels`` rows, the snapshot from before any
     cleaning, one 2D LineString each, indexed by raw_labels fid. ``kept_area``
     is the union of the kept tiles, and ``boundary`` the zone outline.
+    ``basemap`` is the source the raw labels come from.
     """
 
     roads: gpd.GeoDataFrame
     kept_area: shapely.Geometry
     boundary: shapely.Geometry
+    basemap: str
+
+    @property
+    def reference(self) -> str:
+        """The source the reference-source detectors compare the labels with."""
+        return reference_of(self.basemap)
 
     def in_kept_tiles(self, geoms) -> np.ndarray:
         """Per geometry, whether it lies inside or touches a kept tile."""
@@ -466,33 +501,35 @@ def flag_key(detector, flag_type, raw_ids, point) -> str:
     return f"{detector}:{flag_type}:{raw_ids or ''}@{point.x:.0f},{point.y:.0f}"
 
 
-def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
+def reference_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     """``additional_reference_road`` and ``missing_reference_road`` flags where
-    the labels and Overture disagree.
+    the labels and the reference source disagree. The reference is the source
+    that is not the zone's basemap, read from its full layer.
 
     Both line sets are sampled every ``sample_spacing_m`` at most. A sample is
     matched when the other set has a line within ``match_tolerance_m``.
     Unmatched samples inside the kept tiles are grouped into stretches, and a
     stretch at least its type's minimum length long gets one flag:
-    ``additional_reference_road`` for Overture roads of a class switched on in
-    ``missing_classes``, ``missing_reference_road`` for labels, matched against
-    Overture roads of every class.
+    ``additional_reference_road`` for reference roads of a class switched on
+    in the reference's ``missing_classes``, ``missing_reference_road`` for
+    labels, matched against reference roads of every class.
 
     A flag is an area: the stretch's bounding box grown by the tolerance and
     rounded outwards to the metre. An ``additional_reference_road`` flag also
-    proposes the road (see ``_overture_proposals``), with ``data_source =
-    overture`` on the proposed row, as ADR 0003 requires of copied Overture
-    geometry.
+    proposes the road (see ``_reference_proposals``), with the reference
+    source as ``data_source`` on the proposed row, as ADR 0003 requires of
+    copied geometry.
     """
-    settings = config.overture
+    settings = config.reference
+    source = settings.source(zone.reference)
     tolerance = settings.match_tolerance_m
-    overture = _read_overture(settings.roads_path, zone, tolerance)
+    reference = _read_reference(source.roads_path, zone, tolerance)
     labels = zone.roads.geometry.to_numpy()
-    overture_lines = overture.geometry.to_numpy()
-    missing_lines = overture_lines[
-        np.isin(np.asarray(overture["road_class"]), _on(settings.missing_classes))
+    reference_lines = reference.geometry.to_numpy()
+    missing_lines = reference_lines[
+        np.isin(np.asarray(reference["road_class"]), _on(source.missing_classes))
     ]
-    # Per line, the raw_id a flag on it names. Overture lines name none.
+    # Per line, the raw_id a flag on it names. Reference lines name none.
     label_raw_ids = zone.roads["raw_id"].to_numpy()
     no_raw_ids = np.full(len(missing_lines), None)
 
@@ -509,7 +546,7 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             "missing_reference_road",
             labels,
             label_raw_ids,
-            overture_lines,
+            reference_lines,
             settings.phantom_min_length_m,
         ),
     ):
@@ -521,11 +558,11 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             lambda points, others=others: ~_near(points, others, tolerance),
         )
         if flag_type == "additional_reference_road":
-            found.append(_overture_proposals(zone, lines, stretches, settings))
+            found.append(_reference_proposals(zone, lines, stretches, settings))
             continue
         found.append(
-            _overture_area_flags(
-                "overture",
+            _reference_area_flags(
+                "reference",
                 flag_type,
                 stretches,
                 line_raw_ids,
@@ -536,11 +573,11 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(pd.concat(found, ignore_index=True), crs=zone.roads.crs)
 
 
-def _overture_proposals(zone: Zone, lines, stretches, settings) -> gpd.GeoDataFrame:
-    """``additional_reference_road`` flags, each proposing the Overture road it
-    found missing.
+def _reference_proposals(zone: Zone, lines, stretches, settings) -> gpd.GeoDataFrame:
+    """``additional_reference_road`` flags, each proposing the reference road
+    it found missing.
 
-    Per stretch, each Overture line it lies on gives the piece from its first
+    Per stretch, each reference line it lies on gives the piece from its first
     to its last unmatched sample, grown by one sample step at each end, where
     the next sample is matched or the line ends. The pieces are merged where
     they meet end to end, and each merged line gets one flag and one proposal,
@@ -567,15 +604,15 @@ def _overture_proposals(zone: Zone, lines, stretches, settings) -> gpd.GeoDataFr
             areas.append(_flag_area(shapely.points(corners), tolerance))
             proposals.append(proposal)
     flags = _flag_rows(
-        "overture",
+        "reference",
         "additional_reference_road",
-        "overture",
+        "reference",
         areas,
         [[] for _ in areas],
         zone.roads.crs,
     )
     flags["proposal"] = pd.Series(proposals, index=flags.index, dtype=object)
-    flags["proposal_data_source"] = "overture"
+    flags["proposal_data_source"] = zone.reference
     return flags
 
 
@@ -608,22 +645,26 @@ def _joined_to_labels(line, labels, tolerance):
 
 def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     """An ``invalid_car_reference_road`` flag on each stretch of label where
-    every Overture road nearby is one no car drives on.
+    every reference road nearby is one no car drives on.
 
-    Only labels of a class switched on in ``label_classes`` are checked. A
-    sample of such a label is flagged when an Overture road of a class switched
-    on in ``non_car_classes`` lies within ``overture.match_tolerance_m`` and no
-    road of any other class does. Sampling, stretches and flag areas follow
-    ``overture_flags``, with the Overture layer, tolerance and spacing of the
-    ``overture`` section, and ``min_length_m`` as the stretch minimum. A label
-    with no Overture road nearby at all is ``overture_flags``' case.
+    Only labels of a class switched on in the basemap's ``label_classes`` are
+    checked. A sample of such a label is flagged when a reference road of a
+    class switched on in the reference's ``non_car_classes`` lies within
+    ``reference.match_tolerance_m`` and no road of any other class does.
+    Sampling, stretches and flag areas follow ``reference_flags``, with the
+    reference's full layer and the tolerance and spacing of the ``reference``
+    section, and ``min_length_m`` as the stretch minimum. A label with no
+    reference road nearby at all is ``reference_flags``' case.
     """
-    cfg, settings = config.invalid_car_reference_road, config.overture
+    cfg, settings = config.invalid_car_reference_road, config.reference
     tolerance = settings.match_tolerance_m
-    overture = _read_overture(settings.roads_path, zone, tolerance)
-    lines = overture.geometry.to_numpy()
-    non_car = np.isin(np.asarray(overture["road_class"]), _on(cfg.non_car_classes))
-    checked = np.isin(np.asarray(zone.roads["road_class"]), _on(cfg.label_classes))
+    reference = _read_reference(settings.source(zone.reference).roads_path, zone, tolerance)
+    lines = reference.geometry.to_numpy()
+    non_car_classes = _on(cfg.source(zone.reference).non_car_classes)
+    non_car = np.isin(np.asarray(reference["road_class"]), non_car_classes)
+    checked = np.isin(
+        np.asarray(zone.roads["road_class"]), _on(cfg.source(zone.basemap).label_classes)
+    )
     stretches = _stretches(
         zone,
         zone.roads.geometry.to_numpy()[checked],
@@ -634,7 +675,7 @@ def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
             & ~_near(points, lines[~non_car], tolerance)
         ),
     )
-    return _overture_area_flags(
+    return _reference_area_flags(
         "invalid_car_reference_road",
         "invalid_car_reference_road",
         stretches,
@@ -649,23 +690,24 @@ def _on(toggles: dict[str, bool]) -> list[str]:
     return [name for name, on in toggles.items() if on]
 
 
-def _overture_area_flags(detector, flag_type, stretches, line_raw_ids, margin, crs):
+def _reference_area_flags(detector, flag_type, stretches, line_raw_ids, margin, crs):
     """One area flag per stretch, naming the raw_ids of the lines it lies on."""
     return _flag_rows(
         detector,
         flag_type,
-        "overture",
+        "reference",
         [_flag_area(samples, margin) for samples, _ in stretches],
         [line_raw_ids[rows] for _, rows in stretches],
         crs,
     )
 
 
-def _read_overture(path, zone: Zone, margin):
-    """The Overture roads around the zone, in the zone CRS, one 2D LineString each.
+def _read_reference(path, zone: Zone, margin):
+    """The reference roads around the zone, in the zone CRS, one 2D LineString each.
 
     The layer is a WGS84 GeoParquet with a bbox covering column, like every
-    road layer the ``roads`` command writes.
+    road layer the ``roads`` command writes. A line of no length is no road:
+    the CDNGI layer holds a few whose vertices are all one point.
     """
     crs = zone.roads.crs
     assert crs is not None, "zone labels always have a CRS"
@@ -673,7 +715,7 @@ def _read_overture(path, zone: Zone, margin):
     bbox = tuple(around.to_crs(WGS84).total_bounds)
     roads = gpd.read_parquet(path, bbox=bbox).to_crs(crs).explode(index_parts=False)
     lines = shapely.force_2d(roads.geometry.to_numpy())
-    return roads.set_geometry(lines, crs=crs)[~shapely.is_empty(lines)]
+    return roads.set_geometry(lines, crs=crs)[shapely.length(lines) > 0]
 
 
 def _near(points, lines, tolerance) -> np.ndarray:
@@ -752,6 +794,6 @@ DETECTORS: dict[str, Detector] = {
     "stub": stub_flags,
     "duplicate": duplicate_flags,
     "crossing": crossing_flags,
-    "overture": overture_flags,
+    "reference": reference_flags,
     "invalid_car_reference_road": invalid_car_flags,
 }

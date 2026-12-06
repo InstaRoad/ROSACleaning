@@ -1,5 +1,6 @@
 """The label layer standard's status and reason rule, which ``migrate-zones``,
-``check-zones`` (run before hand-back) and the assembler share.
+``check-zones`` (run before hand-back) and the assembler share, and the
+hand-back check of a whole zone folder.
 
 Each problem names the label fid, the rule it breaks, and a point on the row's
 line in the zone CRS, so the annotator can find the row in QGIS.
@@ -17,7 +18,12 @@ from sentinel2data.cleaning.contract import (
     LABELS_LAYER,
     PACKAGE_VERSION,
 )
-from sentinel2data.cleaning.packager import is_open_elsewhere, package_version
+from sentinel2data.cleaning.packager import (
+    BasemapUnset,
+    ZoneFolder,
+    is_open_elsewhere,
+    package_version,
+)
 
 ALL_REASONS = frozenset(r for reasons in LABEL_REASONS.values() for r in reasons)
 # Reasons an older package version allowed and no version step can translate,
@@ -88,3 +94,23 @@ def check_zone(gpkg) -> list[str]:
 
 def _missing(value) -> bool:
     return value is None or bool(pd.isna(value))
+
+
+def check_zone_folder(folder: ZoneFolder) -> list[str]:
+    """What stops the zone folder being handed back: no basemap chosen, a
+    package from before the basemap choice, or what ``check_zone`` finds in
+    either version. Hand-back returns the whole folder, so both versions must
+    pass, though only the one the ``basemap`` file names is published."""
+    if folder.flat_gpkg.is_file():
+        return [f"{folder.flat_gpkg.name} is a package from before the basemap choice; migrate the zone first"]
+    problems = []
+    try:
+        folder.read_basemap()
+    except BasemapUnset as exc:
+        problems.append(str(exc))
+    for version in folder.versions:
+        if not version.gpkg.is_file():
+            problems.append(f"{version.basemap}: no {version.gpkg.name}")
+            continue
+        problems += [f"{version.basemap}: {problem}" for problem in check_zone(version.gpkg)]
+    return problems

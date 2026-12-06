@@ -1,6 +1,7 @@
 """The review queue plugin's zone layer, panel and client in QGIS, on a copy
 of the train zone after ``detect``, with a real review service behind them."""
 
+import os
 import sqlite3
 
 import pytest
@@ -341,3 +342,96 @@ def test_a_road_drawn_from_the_panel_takes_the_panels_add_reason(
     assert new_road_reason() is None
     assert drawn() is None
     labels.rollBack()
+
+
+# --- the basemap switch ----------------------------------------------------
+
+
+def version_of(layer) -> str:
+    """The version folder a layer reads, or '' for one outside the versions."""
+    folder = os.path.basename(os.path.dirname(layer.source().split("|")[0]))
+    return folder if folder in ("cdngi", "overture") else ""
+
+
+def looks(project):
+    """Per zone layer, its version folder and what the annotator sees of it:
+    renderer, categories and each field's edit widget."""
+    out = {}
+    for layer in project.mapLayers().values():
+        if not isinstance(layer, QgsVectorLayer) or not version_of(layer):
+            continue
+        renderer = layer.renderer()
+        out[layer.id()] = {
+            "renderer": renderer.type() if renderer else None,
+            "categories": [c.value() for c in renderer.categories()] if hasattr(renderer, "categories") else None,
+            "widgets": [layer.editorWidgetSetup(i).type() for i in range(len(layer.fields()))],
+        }
+    return out
+
+
+def pick_basemap(panel, qgis_app, basemap):
+    """Pick ``basemap`` in the panel's list, as an annotator does."""
+    index = panel.basemap.findData(basemap)
+    panel.basemap.setCurrentIndex(index)
+    panel.basemap.activated.emit(index)
+    qgis_app.processEvents()
+
+
+def test_switching_the_basemap_repoints_every_zone_layer_with_its_style_and_rebuilds_the_queue(
+    project, zone, panel, client, qgis_app
+):
+    root = zone.root
+    overture_gpkg = os.path.join(root, "overture", os.path.basename(zone.gpkg))
+    # Work in the Overture version only, so its queue differs from CDNGI's.
+    item = client.ask("state", overture_gpkg)["state"]["item"]
+    client.ask("decide", overture_gpkg, fid=item["fid"], decision="not_defect", annotator="Thandi")
+    cdngi_state = client.ask("state", zone.gpkg)["state"]
+    before = looks(project)
+    assert {version_of(project.mapLayer(i)) for i in before} == {"cdngi"}
+    assert panel.basemap.currentData() == "cdngi" and panel.basemap.isEnabled()
+
+    pick_basemap(panel, qgis_app, "overture")
+
+    after = looks(project)
+    assert after.keys() == before.keys()
+    for layer_id in after:
+        layer = project.mapLayer(layer_id)
+        assert layer.isValid() and version_of(layer) == "overture", layer.name()
+        assert after[layer_id] == before[layer_id], layer.name()
+    with open(os.path.join(root, "basemap")) as f:
+        assert f.read() == "overture\n"
+    assert panel.zone.gpkg == overture_gpkg and panel.zone.basemap == "overture"
+    assert panel.state == client.ask("state", overture_gpkg)["state"] != cdngi_state
+    assert project.isDirty()
+    # The road class list is the Overture version's.
+    config = project.mapLayer(LABELS).editorWidgetSetup(project.mapLayer(LABELS).fields().indexOf("road_class")).config()
+    assert [f["road_class"] for f in project.mapLayer(config["Layer"]).getFeatures()] == [
+        "unclassified", "primary", "residential",
+    ]
+
+
+def test_switching_saves_open_edits_into_the_version_they_were_made_in_and_back_again_keeps_them(
+    project, zone, labels, panel, qgis_app
+):
+    kept = next(f.id() for f in labels.getFeatures() if f["status"] == "kept")
+    labels.startEditing()
+    labels.changeAttributeValue(kept, labels.fields().indexOf("status"), "modified")
+    labels.changeAttributeValue(kept, labels.fields().indexOf("reason"), "moved")
+
+    pick_basemap(panel, qgis_app, "overture")
+
+    assert not labels.isEditable()
+    assert stored(zone, "SELECT status, reason FROM labels WHERE fid = ?", kept) == [("modified", "moved")]
+    pick_basemap(panel, qgis_app, "cdngi")
+    assert version_of(labels) == "cdngi"
+    assert (labels.getFeature(kept)["status"], labels.getFeature(kept)["reason"]) == ("modified", "moved")
+
+
+def test_a_project_saved_on_the_other_version_opens_on_the_one_the_basemap_file_names(project, zone):
+    with open(os.path.join(zone.root, "basemap"), "w") as f:
+        f.write("overture\n")
+
+    followed = zone.follow_basemap_file()
+
+    assert followed.basemap == "overture"
+    assert {version_of(lyr) for lyr in project.mapLayers().values()} == {"overture", ""}

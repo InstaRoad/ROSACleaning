@@ -22,7 +22,7 @@ from qgis.core import (
 
 from tests.qgis.conftest import only_dir, open_copy
 from tests.sentinel2data.zone_expectations import (
-    ADDED_ROAD_BUFFERS,
+    ADDED_ROAD_CLASSES,
     LABEL_REASONS,
     LABEL_STATUSES,
     NGI_AERIAL_URL,
@@ -226,12 +226,19 @@ def test_raw_labels_are_read_only_and_labels_are_editable(project):
     assert not layer(project, "Tiles").readOnly()
 
 
-def test_labels_value_lists_restrict_status_and_road_class(labels):
+def test_labels_value_lists_restrict_status_and_road_class(project, labels):
     fields = field_info(labels)
     assert fields["status"]["widget"] == "ValueMap"
     assert fields["status"]["values"] == LABEL_STATUSES
-    assert fields["road_class"]["widget"] == "ValueMap"
-    assert fields["road_class"]["values"] == list(ADDED_ROAD_BUFFERS)
+    # The road class list is the version's added road classes, so it follows
+    # the basemap.
+    assert fields["road_class"]["widget"] == "ValueRelation"
+    assert fields["road_class"]["relation"]["AllowNull"] is False
+    config = labels.editorWidgetSetup(labels.fields().indexOf("road_class")).config()
+    table = project.mapLayer(config["Layer"])
+    assert table.isValid() and table.readOnly()
+    assert table.source().startswith(str(project.homePath()) + "/cdngi/")
+    assert [f["road_class"] for f in table.getFeatures()] == [c for c, _, _ in ADDED_ROAD_CLASSES["cdngi"]]
     assert not fields["raw_id"]["editable"]
 
 
@@ -301,13 +308,15 @@ def test_the_labels_constraint_refuses_a_reason_the_status_does_not_allow(labels
     }
 
 
-def test_choosing_an_added_roads_class_sets_its_buffer(labels):
-    for road_class, buffer in ADDED_ROAD_BUFFERS.items():
-        assert new_road(labels, road_class)["buffer"] == buffer, road_class
+def test_choosing_an_added_roads_class_sets_its_scale_and_buffer(labels):
+    for road_class, scale, buffer in ADDED_ROAD_CLASSES["cdngi"]:
+        road = new_road(labels, road_class)
+        assert (road["scale_class"], road["buffer"]) == (scale, buffer), road_class
     default = new_road(labels)
-    assert (default["status"], default["road_class"], default["buffer"]) == (
+    assert (default["status"], default["road_class"], default["scale_class"], default["buffer"]) == (
         "added",
         "Other Road",
+        "medium",
         5.0,
     )
     assert default["raw_id"] is None
@@ -406,24 +415,26 @@ def test_decided_flags_go_grey_but_needs_qgis_keeps_its_type_style(project):
             assert needs["label"] == f"#{needs['fid']} {t} · needs_qgis"
 
 
-def test_overture_roads_are_a_read_only_line_of_circles(project):
-    overture = layer(project, "Overture roads")
-    assert overture.readOnly() and overture.featureCount() == 2
-    assert overture.renderer().type() == "singleSymbol"
-    assert symbol_info(overture.renderer().symbol()) == [
+def test_reference_roads_are_a_read_only_line_of_circles(project):
+    reference = layer(project, "Reference roads")
+    # The CDNGI version's reference: the two Overture roads in the zone.
+    assert reference.readOnly() and reference.featureCount() == 2
+    assert reference.source().startswith(str(project.homePath()) + "/cdngi/")
+    assert reference.renderer().type() == "singleSymbol"
+    assert symbol_info(reference.renderer().symbol()) == [
         {"type": "MarkerLine", "marker": "Circle"}
     ]
-    assert project.layerTreeRoot().findLayer(overture.id()).isVisible()
+    assert project.layerTreeRoot().findLayer(reference.id()).isVisible()
 
 
-def test_snapping_never_uses_overture_roads(project):
+def test_snapping_never_uses_reference_roads(project):
     snapping = project.snappingConfig()
     assert not snapping.enabled()  # off until the annotator turns it on
     assert snapping.mode().name == "AdvancedConfiguration"
     per_layer = {
         lyr.name(): s.enabled() for lyr, s in snapping.individualLayerSettings().items()
     }
-    assert per_layer["Overture roads"] is False
+    assert per_layer["Reference roads"] is False
     assert per_layer["Labels"] is True
 
 

@@ -6,6 +6,9 @@ flags never change, pending flags found again stay put, pending flags not found
 again go, and new flags are added as pending. A proposal's ``proposed`` label
 row is written and removed with its flag. Each run is recorded with its full
 config in ``detector_runs``.
+
+A run sees one version of a zone, ``<zone>/<basemap>/``, and knows nothing of
+the other: its basemap comes from the GeoPackage's ``package_metadata``.
 """
 
 import json
@@ -22,20 +25,20 @@ import pyogrio
 import shapely
 
 from sentinel2data.cleaning.contract import (
-    ADDED_ROAD_CLASSES,
+    BASEMAPS,
     DETECTOR_RUNS_LAYER,
     FLAG_FIELDS,
     FLAGS_LAYER,
     LABELS_LAYER,
     PENDING,
     RAW_LABELS_LAYER,
-    ROAD_BUFFER,
-    ROAD_SCALE,
+    REFERENCE_LAYER,
     TILES_LAYER,
+    added_road_classes,
     is_pending_detector_output,
 )
 from sentinel2data.cleaning.detectors import DETECTORS, DetectorConfig, Zone
-from sentinel2data.cleaning.packager import ZoneIsOpen, is_open_elsewhere
+from sentinel2data.cleaning.packager import ZoneIsOpen, is_open_elsewhere, package_basemap
 
 
 @dataclass(frozen=True)
@@ -53,40 +56,56 @@ class ZoneSchemaOutdated(Exception):
     def __init__(self, gpkg):
         self.gpkg = Path(gpkg)
         super().__init__(
-            f"{self.gpkg} has no detector_runs layer or an old flags schema. "
-            "Rebuild it with `build-zones` first."
+            f"{self.gpkg} has no detector_runs layer, an old flags schema or no basemap. "
+            "Rebuild it with `build-zones` or `migrate-zones` first."
         )
 
 
 def check_schema(gpkg):
-    """Raise ``ZoneSchemaOutdated`` unless ``gpkg`` has the current flag contract."""
+    """Raise ``ZoneSchemaOutdated`` unless ``gpkg`` has the current flag
+    contract and names its basemap."""
     layers = {name for name, _ in pyogrio.list_layers(gpkg)}
     if DETECTOR_RUNS_LAYER not in layers or FLAGS_LAYER not in layers:
         raise ZoneSchemaOutdated(gpkg)
     if list(pyogrio.read_info(gpkg, layer=FLAGS_LAYER)["fields"]) != list(FLAG_FIELDS):
         raise ZoneSchemaOutdated(gpkg)
+    if package_basemap(gpkg) not in BASEMAPS:
+        raise ZoneSchemaOutdated(gpkg)
 
 
 def find_packaged_zones(zones_dir) -> dict:
-    """zone key -> zone GeoPackage, for every zone folder at any depth under
-    ``zones_dir``. A zone folder ``<zone>/`` holds ``<zone>.gpkg``, and its key
-    is its path relative to ``zones_dir``, so the three copies of a shared zone
-    (``A/Shared/<zone>``, ``B/Shared/<zone>``, ...) never collide. A
-    ``zones_dir`` that is itself a zone folder is keyed by its name."""
+    """zone key -> zone GeoPackage, for every zone package at any depth under
+    ``zones_dir``.
+
+    A zone folder ``<zone>/`` holds one version per basemap,
+    ``<zone>/<basemap>/<zone>.gpkg``, keyed ``<zone key>/<basemap>``. A
+    package from before the basemap choice holds ``<zone>/<zone>.gpkg``,
+    keyed ``<zone key>``. The zone key is the zone folder's path relative to
+    ``zones_dir``, so the three copies of a shared zone (``A/Shared/<zone>``,
+    ``B/Shared/<zone>``, ...) never collide. A ``zones_dir`` that is itself a
+    zone folder is keyed by its name, and one that is a version folder by
+    ``<zone>/<basemap>``."""
     root = Path(zones_dir)
+    if root.name in BASEMAPS and (root / f"{root.parent.name}.gpkg").is_file():
+        return {f"{root.parent.name}/{root.name}": root / f"{root.parent.name}.gpkg"}
     found = {}
     for gpkg in sorted(root.rglob("*.gpkg")):
-        if gpkg.stem != gpkg.parent.name:
-            continue  # the Overture layer, backups and temporary files
-        key = gpkg.parent.relative_to(root).as_posix()
-        found[root.name if key == "." else key] = gpkg
+        if gpkg.stem == gpkg.parent.name:
+            folder, basemap = gpkg.parent, None
+        elif gpkg.parent.name in BASEMAPS and gpkg.stem == gpkg.parent.parent.name:
+            folder, basemap = gpkg.parent.parent, gpkg.parent.name
+        else:
+            continue  # the reference layer, backups and temporary files
+        key = folder.relative_to(root).as_posix()
+        key = root.name if key == "." else key
+        found[key if basemap is None else f"{key}/{basemap}"] = gpkg
     return found
 
 
 def load_zone(gpkg) -> Zone:
     """The zone as detectors see it: the frozen ``raw_labels`` snapshot the
-    packager wrote, never the ``labels`` annotators edit. So a correction never
-    changes what a re-run finds."""
+    packager wrote, never the ``labels`` annotators edit, and its basemap. So
+    a correction never changes what a re-run finds."""
     raw = pyogrio.read_dataframe(gpkg, layer=RAW_LABELS_LAYER, fid_as_index=True)
     tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER)
     roads = raw[~raw.geometry.is_empty & raw.geometry.notna()]
@@ -97,7 +116,28 @@ def load_zone(gpkg) -> Zone:
     kept_area = shapely.union_all(tiles.geometry[tiles["status"] == "kept"].to_numpy())
     # Tile positions cover the whole zone, partial edge tiles included.
     boundary = shapely.box(*tiles.total_bounds).boundary
-    return Zone(roads=roads, kept_area=kept_area, boundary=boundary)
+    basemap = package_basemap(gpkg)
+    assert basemap is not None, "check_schema refuses a package with no basemap"
+    return Zone(roads=roads, kept_area=kept_area, boundary=boundary, basemap=basemap)
+
+
+def reference_path(gpkg) -> Path:
+    """The reference roads GeoPackage next to the zone GeoPackage ``gpkg``."""
+    gpkg = Path(gpkg)
+    return gpkg.with_name(f"{gpkg.stem}_reference.gpkg")
+
+
+def length_ratio(gpkg, zone: Zone) -> float | None:
+    """The zone's reference road length over its basemap road length, both
+    clipped to the zone. None when the version has no reference layer next to
+    it or no basemap roads. A low ratio means the reference is too sparse to
+    trust its flags."""
+    reference = reference_path(gpkg)
+    basemap_length = float(zone.roads.length.sum())
+    if not reference.is_file() or not basemap_length:
+        return None
+    roads = pyogrio.read_dataframe(reference, layer=REFERENCE_LAYER, columns=[])
+    return float(roads.length.sum()) / basemap_length
 
 
 @dataclass(frozen=True)
@@ -106,6 +146,9 @@ class DetectorRun:
 
     counts: Counter  # flag type -> number of flags found
     flag_keys: frozenset[str]  # the key of every flag found
+    basemap: str
+    # Reference road length over basemap road length (see ``length_ratio``).
+    length_ratio: float | None = None
 
 
 def detect_zone(gpkg, config: DetectorConfig) -> DetectorRun:
@@ -131,11 +174,13 @@ def detect_zone(gpkg, config: DetectorConfig) -> DetectorRun:
                 _column(everything, "proposal_data_source"),
             )
         ]
-        _merge_flags(gpkg, flags, proposals, names)
+        _merge_flags(gpkg, flags, proposals, names, zone.basemap)
     _record_run(gpkg, config)
     return DetectorRun(
         counts=Counter(t for flags in found for t in flags["type"]),
         flag_keys=frozenset(k for flags in found for k in flags["flag_key"]),
+        basemap=zone.basemap,
+        length_ratio=length_ratio(gpkg, zone),
     )
 
 
@@ -159,7 +204,7 @@ def _as_flag_rows(found: pd.DataFrame, crs) -> gpd.GeoDataFrame:
 
 
 def _merge_flags(
-    gpkg, found: gpd.GeoDataFrame, proposals: list[ProposedRoad | None], detectors
+    gpkg, found: gpd.GeoDataFrame, proposals: list[ProposedRoad | None], detectors, basemap
 ):
     """Merge this run's ``found`` flags into the flags layer, matching by ``flag_key``.
 
@@ -222,7 +267,7 @@ def _merge_flags(
     last = _last_label_fid(gpkg)
     try:
         fids = _write_proposals(
-            gpkg, [p for p in new_proposals if p is not None], found.crs, after=last
+            gpkg, [p for p in new_proposals if p is not None], found.crs, after=last, basemap=basemap
         )
         new.loc[with_proposal, "proposal_fid"] = fids
         pyogrio.write_dataframe(new, gpkg, layer=FLAGS_LAYER, append=True)
@@ -270,23 +315,23 @@ def _last_label_fid(gpkg) -> int:
     return int(last)
 
 
-def _write_proposals(gpkg, proposals: list[ProposedRoad], crs, after) -> list[int]:
+def _write_proposals(gpkg, proposals: list[ProposedRoad], crs, after, basemap) -> list[int]:
     """Append ``proposals`` to labels as ``proposed`` rows and return their
     fids, in order. ``after`` is the largest labels fid before the write.
 
-    A proposal is a road an annotator would add, so it takes the default added
-    road class. It has no ``raw_id``, ``reason`` or ``annotator``: a proposal
+    A proposal is a road an annotator would add, so it takes the ``basemap``'s
+    default added road class. It has no ``raw_id``, ``reason`` or ``annotator``: a proposal
     takes its reason when it is accepted. Its ``data_source`` names where its
     geometry came from, if not from the labels.
     """
     if not proposals:
         return []
-    road_class = ADDED_ROAD_CLASSES[0]
+    road_class, scale, buffer = added_road_classes(basemap)[0]
     values = {
         "status": ["proposed"] * len(proposals),
         "road_class": [road_class] * len(proposals),
-        "scale_class": [ROAD_SCALE[road_class]] * len(proposals),
-        "buffer": [ROAD_BUFFER[road_class]] * len(proposals),
+        "scale_class": [scale] * len(proposals),
+        "buffer": [buffer] * len(proposals),
         "data_source": [p.data_source for p in proposals],
     }
     fields = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["fields"]

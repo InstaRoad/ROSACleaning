@@ -1,5 +1,13 @@
 """The open zone project as the panel sees it: its GeoPackage, its layers,
-and what the panel does to them around each review core call."""
+and what the panel does to them around each review core call.
+
+A zone folder holds one version of the zone per basemap, ``<zone>/<basemap>/``,
+and the project's zone layers read one of them. The ``basemap`` file in the
+zone folder names the one the annotator chose; switching basemap rewrites it
+and points the layers at the other version, styles kept.
+"""
+
+import os
 
 from qgis.core import (
     Qgis,
@@ -43,6 +51,11 @@ FIX_HIGHLIGHT_WIDTH_MM = 1.2
 # labels, and the flags, proposals included.
 ALWAYS_SHOWN = (AERIAL, RAW_LABELS, LABELS, *FLAG_LAYERS, TILES)
 
+# The road sources a zone version's raw labels can come from, as the
+# packager names the version folders (``contract.BASEMAPS``).
+BASEMAPS = ("cdngi", "overture")
+BASEMAP_FILE = "basemap"
+
 
 class HandEditsNotSaved(Exception):
     """QGIS could not save the annotator's open edits, so the panel wrote nothing."""
@@ -60,6 +73,10 @@ class Zone:
     def __init__(self, project: QgsProject, labels: QgsVectorLayer):
         self.project = project
         self.gpkg = _gpkg_of(labels)
+        version_dir = os.path.dirname(self.gpkg)
+        # None for a package from before the basemap choice, which has one.
+        self.basemap = os.path.basename(version_dir) if os.path.basename(version_dir) in BASEMAPS else None
+        self.root = os.path.dirname(version_dir) if self.basemap else version_dir
         self.crs = labels.crs()
         self._highlights: list[QgsHighlight] = []
         # The labels fids drawn as the current flag's fix.
@@ -84,6 +101,55 @@ class Zone:
         if not isinstance(layer, QgsVectorLayer):
             return []
         return [str(f["reason"]) for f in layer.getFeatures() if f["status"] == status]
+
+    def chosen_basemap(self) -> str | None:
+        """The basemap the zone folder's ``basemap`` file names, None when it
+        has none or names no basemap."""
+        try:
+            with open(os.path.join(self.root, BASEMAP_FILE)) as f:
+                chosen = f.read().strip()
+        except OSError:
+            return None
+        return chosen if chosen in BASEMAPS else None
+
+    def switch_basemap(self, basemap: str) -> "Zone":
+        """Make ``basemap`` the zone's basemap and return the zone on it: save
+        and close every open edit, write the ``basemap`` file, and point every
+        layer that reads the current version at the same file in the other,
+        keeping its style, value lists and id. Marks the project changed, so
+        QGIS offers to save it on the new version."""
+        assert basemap in BASEMAPS and self.basemap is not None, basemap
+        if basemap != self.basemap:
+            self.save_hand_edits()
+            for layer in self.vector_layers():
+                if layer.isEditable() and not layer.commitChanges(stopEditing=True):
+                    raise HandEditsNotSaved(layer.name(), layer.commitErrors())
+        with open(os.path.join(self.root, BASEMAP_FILE), "w") as f:
+            f.write(basemap + "\n")
+        if basemap == self.basemap:
+            return self
+        old_dir = os.path.join(self.root, self.basemap)
+        new_dir = os.path.join(self.root, basemap)
+        for layer in self.project.mapLayers().values():
+            path, sep, options = layer.source().partition("|")
+            if os.path.dirname(path) != old_dir:
+                continue
+            source = os.path.join(new_dir, os.path.basename(path)) + sep + options
+            layer.setDataSource(source, layer.name(), layer.providerType(), False)
+        self.project.setDirty(True)
+        self.clear_highlights()
+        labels = self.project.mapLayer(LABELS)
+        assert isinstance(labels, QgsVectorLayer)
+        return Zone(self.project, labels)
+
+    def follow_basemap_file(self) -> "Zone":
+        """The zone on the basemap its ``basemap`` file names. A project saved
+        before the last switch opens on the other version; this points it at
+        the chosen one."""
+        chosen = self.chosen_basemap()
+        if self.basemap is None or chosen is None or chosen == self.basemap:
+            return self
+        return self.switch_basemap(chosen)
 
     def vector_layers(self) -> list[QgsVectorLayer]:
         """Every layer of the project on the zone GeoPackage."""

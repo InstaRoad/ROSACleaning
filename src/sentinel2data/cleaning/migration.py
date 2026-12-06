@@ -2,7 +2,14 @@
 the cleaning work of its old package over.
 
 ``migrate_zone`` builds the zone fresh into a staging folder with the
-``build-zones`` packager, then, given an old package:
+``build-zones`` packager, both versions included. The old zone's work is
+carried version by version: a package from before the basemap choice, one
+flat GeoPackage, holds CDNGI raw labels, so its work goes into ``cdngi/`` and
+``overture/`` stays fresh; a zone folder carries each ``<basemap>/`` into its
+own. The ``basemap`` file is the old one's, ``cdngi`` for a flat package
+whatever the zone's suffix, so the work never hides behind a new default.
+
+Into each version, given its old package:
 
 1. Reads it and applies each version step in ``VERSION_STEPS`` up to
    ``PACKAGE_VERSION``. A package newer than the code is refused.
@@ -17,7 +24,7 @@ the cleaning work of its old package over.
    tiles' ``reviewed``, ``note`` and ``annotator``, and writes its decided
    flags with their fids.
 
-Then it runs the detectors on the staged package. ``detect`` never changes a
+Then it runs the detectors on each staged version. ``detect`` never changes a
 decided flag and adds no flag with a key one already has, so a decided flag
 the run finds again stays as it was. A decided flag whose key the run did not
 find is dropped and listed. The flags that stay get their review logs back,
@@ -43,6 +50,7 @@ import pyogrio
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.allocation import annotator_of
 from sentinel2data.cleaning.contract import (
+    BASEMAPS,
     CONNECTOR_VERTICES_LAYER,
     FLAG_DELETIONS_LAYER,
     FLAG_TYPES,
@@ -58,11 +66,13 @@ from sentinel2data.cleaning.detect import detect_zone, find_packaged_zones
 from sentinel2data.cleaning.detectors import DetectorConfig
 from sentinel2data.cleaning.migration_checks import check_carried
 from sentinel2data.cleaning.packager import (
+    BasemapUnset,
     ZoneFolder,
     ZoneInputs,
     is_open_elsewhere,
     package_version,
     package_zone,
+    zone_folder_of,
 )
 from sentinel2data.cleaning.review import ensure_review_tables
 
@@ -241,6 +251,32 @@ def _v2_flag_key(key):
     return f"{V2_RENAMES.get(detector, detector)}:{V2_RENAMES.get(flag_type, flag_type)}:{rest}"
 
 
+# The detector and flag source that a package from before the basemap choice
+# names ``overture``, and the basemap-neutral names they have now.
+FLAT_RENAMES = {"overture": "reference"}
+
+
+def _flat_to_folder(package: OldPackage) -> StepResult:
+    """A flat package's flags name the ``overture`` detector and source,
+    which compare the labels with the reference source now. Rename both, and
+    the detector in the flag keys, listing each rename with its fids."""
+    flags = package.flags
+    translations = _renamed("flag detector", flags["detector"], FLAT_RENAMES, "flag", "keys rewritten")
+    translations += _renamed("flag source", flags["source"], FLAT_RENAMES, "flag")
+    flags["detector"] = flags["detector"].replace(FLAT_RENAMES)
+    flags["source"] = flags["source"].replace(FLAT_RENAMES)
+    flags["flag_key"] = flags["flag_key"].map(_flat_flag_key)
+    return StepResult(translations)
+
+
+def _flat_flag_key(key):
+    """A key ``<detector>:<type>:<raw_ids>@<x>,<y>`` with its detector renamed."""
+    if pd.isna(key):
+        return key
+    detector, rest = str(key).split(":", 1)
+    return f"{FLAT_RENAMES.get(detector, detector)}:{rest}"
+
+
 # Package version -> the step that translates a package of that version to the next.
 VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3}
 assert set(VERSION_STEPS) == set(range(1, PACKAGE_VERSION)), "every old version needs a step"
@@ -290,10 +326,9 @@ def summarise_labels(labels: pd.DataFrame) -> LabelSummary:
 
 
 @dataclass
-class ZoneMigration:
-    """One zone copy's migration: the staged folder and what to report."""
+class VersionMigration:
+    """One version of a zone copy's migration: what to report."""
 
-    staged: ZoneFolder
     old_version: int | None = None  # None: no old package, a fresh build
     translations: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
@@ -304,7 +339,7 @@ class ZoneMigration:
 
     def report(self) -> list[str]:
         if self.old_version is None:
-            return ["fresh build (no old copy)"]
+            return ["fresh build (no old work)"]
         lines = [f"migrated from package version {self.old_version}"]
         if self.summary is not None:
             lines += self.summary.lines()
@@ -317,40 +352,107 @@ class ZoneMigration:
         return lines
 
 
-def find_old_copies(old_dir, annotator: str) -> dict[str, list[tuple[str, Path]]]:
-    """zone filename -> the (key, GeoPackage) of each package in ``old_dir``
-    that can be ``annotator``'s old copy of it: one outside the annotator
-    layout, as in a flat folder, or one under the annotator's code."""
-    found = defaultdict(list)
+@dataclass
+class ZoneMigration:
+    """One zone copy's migration: the staged folder, its basemap and each
+    version's report."""
+
+    staged: ZoneFolder
+    basemap: str
+    versions: dict[str, VersionMigration]
+    old: "OldZone | None" = None
+    # Problems with the old zone as a whole, before any version is carried.
+    zone_problems: list[str] = field(default_factory=list)
+
+    @property
+    def problems(self) -> list[str]:
+        return self.zone_problems + [
+            f"{basemap}: {problem}" for basemap, v in self.versions.items() for problem in v.problems
+        ]
+
+    def report(self) -> list[str]:
+        if self.old is None:
+            return [f"fresh build (no old copy), basemap {self.basemap}"]
+        lines = [f"basemap {self.basemap}"]
+        for basemap, version in self.versions.items():
+            lines += [f"{basemap}: {line}" for line in version.report()]
+        return lines
+
+
+@dataclass(frozen=True)
+class OldZone:
+    """An old zone copy: its zone GeoPackage per basemap and its basemap. A
+    flat package, from before the basemap choice, is one CDNGI version."""
+
+    versions: dict[str, Path]
+    basemap: str
+    flat: bool
+
+
+def find_old_copies(old_dir, annotator: str) -> dict[str, list[tuple[str, "OldZone | str"]]]:
+    """zone filename -> the (key, old zone) of each zone in ``old_dir`` that
+    can be ``annotator``'s old copy of it: one outside the annotator layout,
+    as in a flat folder, or one under the annotator's code. A zone folder
+    whose ``basemap`` file is missing or names no basemap is a problem
+    string in place of the old zone."""
+    by_folder: dict[Path, dict[str, Path]] = defaultdict(dict)
+    keys: dict[Path, str] = {}
     for key, gpkg in find_packaged_zones(old_dir).items():
-        if annotator_of(gpkg.parent) in (annotator, None):
-            found[gpkg.stem].append((key, gpkg))
+        folder = zone_folder_of(gpkg)
+        if annotator_of(folder.root) not in (annotator, None):
+            continue
+        flat = folder.flat_gpkg == gpkg
+        by_folder[folder.root]["" if flat else gpkg.parent.name] = gpkg
+        keys[folder.root] = key if flat else key.rsplit("/", 1)[0]
+    found = defaultdict(list)
+    for root, versions in by_folder.items():
+        found[root.name].append((keys[root], _old_zone(ZoneFolder(root, root.name), versions)))
     return dict(found)
 
 
+def _old_zone(folder: ZoneFolder, versions: dict[str, Path]) -> "OldZone | str":
+    if "" in versions:
+        if len(versions) > 1:
+            return f"{folder.root} holds both a flat GeoPackage and basemap versions"
+        return OldZone({"cdngi": versions[""]}, "cdngi", flat=True)
+    try:
+        basemap = folder.read_basemap()
+    except BasemapUnset as exc:
+        return str(exc)
+    return OldZone({b: versions[b] for b in BASEMAPS if b in versions}, basemap, flat=False)
+
+
 def migrate_zone(
-    zone: ZoneInputs, old_gpkg: Path | None, staging_dir: Path, config: DetectorConfig, **build
+    zone: ZoneInputs, old: OldZone | None, staging_dir: Path, config: DetectorConfig, **build
 ) -> ZoneMigration:
-    """Build ``zone`` into ``staging_dir`` and carry ``old_gpkg``'s work into
-    it, then run the detectors and keep the carried decided flags the run
-    found again. ``build`` holds the ``package_zone`` inputs. A problem in
-    the carry-over stops the migration before the detector run; writing the
-    review logs after it can add one too. A migration with problems must not
-    have its staged folder used."""
-    folder = package_zone(zone, output_dir=staging_dir, **build)
-    migration = ZoneMigration(folder)
-    package = None
-    if old_gpkg is not None:
-        package = _carry_over(Path(old_gpkg), folder.gpkg, migration)
-        if migration.problems:
-            return migration
-    run = detect_zone(folder.gpkg, config)
-    if package is not None:
-        _keep_found_flags(folder.gpkg, package, run.flag_keys, migration)
+    """Build ``zone`` into ``staging_dir`` on ``old``'s basemap and carry each
+    of ``old``'s versions into its own, then run the detectors on every
+    version and keep the carried decided flags the run found again. ``build``
+    holds the ``package_zone`` inputs. A problem in the carry-over stops the
+    migration before the detector runs; writing the review logs after them
+    can add one too. A migration with problems must not have its staged
+    folder used."""
+    folder = package_zone(zone, output_dir=staging_dir, basemap=old.basemap if old else None, **build)
+    migration = ZoneMigration(
+        folder, folder.read_basemap(), {b: VersionMigration() for b in BASEMAPS}, old
+    )
+    packages = {}
+    if old is not None:
+        for basemap, old_gpkg in old.versions.items():
+            packages[basemap] = _carry_over(
+                Path(old_gpkg), folder.version(basemap).gpkg, migration.versions[basemap], old.flat
+            )
+    if migration.problems:
+        return migration
+    for version in folder.versions:
+        run = detect_zone(version.gpkg, config)
+        package = packages.get(version.basemap)
+        if package is not None:
+            _keep_found_flags(version.gpkg, package, run.flag_keys, migration.versions[version.basemap])
     return migration
 
 
-def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> OldPackage | None:
+def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: VersionMigration, flat: bool) -> OldPackage | None:
     if is_open_elsewhere(old_gpkg):
         migration.problems.append(f"{old_gpkg} is open in another program (it has a -wal file); close it in QGIS")
         return None
@@ -367,6 +469,8 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> Old
         migration.translations += step.translations
         migration.problems += step.problems
         package.version += 1
+    if flat:
+        migration.translations += _flat_to_folder(package).translations
     migration.problems += _raw_mismatch(old_gpkg, new_gpkg)
 
     old_labels = package.labels
@@ -390,7 +494,7 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: ZoneMigration) -> Old
     return package
 
 
-def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: ZoneMigration):
+def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionMigration):
     """Drop and list each carried decided flag whose key the detector run did
     not find, with its proposed row if no one saved it, and give the others
     their review logs back."""
