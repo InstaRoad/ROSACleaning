@@ -190,7 +190,7 @@ If you use the dataset publicly, credit the sources in `ATTRIBUTION`. If you sha
 
 The contract follows semantic versioning.
 
-- **Minor version.** Adding a column or an optional manifest field is a minor bump.
+- **Minor version.** Adding a column, an optional manifest field or a file at the dataset root is a minor bump.
 - **Major version.** Removing or renaming anything, or changing its meaning, unit, order or format, is a major bump.
 
 Version 1.1.0 added the optional `licence` manifest field and the `LICENSE` and `ATTRIBUTION` files.

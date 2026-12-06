@@ -11,7 +11,7 @@ Options for the ROSA label cleaning that are deliberately **not** in the current
 **Possible direction:** where a second source already has a suitable road line (e.g. a missing road that Overture/OSM maps well), copy it into the cleaned labels instead of redrawing it.
 
 - **To decide:** the team needs to agree, and first test by hand how much annotator time it actually saves compared with tracing.
-- **Licensing consequence (settled):** Overture transportation and OSM are ODbL. Copying their geometry makes the cleaned labels a derivative database, so the published ROSA labels are released under ODbL, with share-alike and attribution. [ADR 0004](../adr/0004-satellite-existence-basemap-per-zone-and-odbl.md) records the decision. Each dataset carries `LICENSE` and `ATTRIBUTION` files and a manifest `licence` field.
+- **Licensing consequence (settled):** Overture transportation and OSM are ODbL. Copying their geometry makes the cleaned labels a derivative database, so the published ROSA labels are released under ODbL, with share-alike and attribution. [ADR 0004](../adr/0004-satellite-existence-basemap-per-zone-and-odbl.md) records the decision. Each dataset carries `LICENSE` and `ATTRIBUTION` files and a manifest `licence` field. Still to check: that CDNGI's terms allow its road data, which most raw labels come from, to be released under ODbL.
 - **Provenance:** copied features would need their own `status`/source value so raw vs cleaned statistics can separate them from features drawn from imagery.
 
 ## Moving tiles to cover more valuable roads

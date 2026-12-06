@@ -220,7 +220,7 @@ The aerial imagery is not from 2020, but the labels must describe the 2020 Senti
 4. Decide as follows:
     - If Sentinel-2 clearly shows no road where the aerial shows one, delete the label with `reason = identified_satellite_no_road`.
     - If Sentinel-2 clearly shows a road that the aerial does not, add it with `reason = identified_satellite_road`. Trace it from Sentinel-2, and do not correct it for misalignment.
-    - If you are not sure, leave the road as the aerial shows it.
+    - If you are not sure, leave the label as it is.
 5. Untick the Sentinel-2 layer to see the aerial again.
 
 Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. Don't delete a road only because it is too narrow to see in Sentinel-2.

@@ -6,5 +6,3 @@ The road labels of this dataset are derived from these sources:
   available under the ODbL, through Overture Maps.
 - Chief Directorate: National Geo-spatial Information (CDNGI), South Africa,
   topographic road data.
-
-Each label row records its source in the `data_source` field.
