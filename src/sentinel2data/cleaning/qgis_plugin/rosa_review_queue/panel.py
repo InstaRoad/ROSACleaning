@@ -53,8 +53,12 @@ ROAD_KEYS = {
     "K": "Keep piece",
     "D": "Delete piece",
     "L": "Draw road",
+    "O": "Use Overture here",
+    "U": "Back to CDNGI",
 }
-MAP_TOOL_KEYS = ("C", "P", "L")
+MAP_TOOL_KEYS = ("C", "P", "L", "O", "U")
+# Box tool key -> the review service request it sends for the box.
+SWITCH_OPS = {"O": "switch_to_overture", "U": "switch_back"}
 # Road tool key -> (row, column, columns spanned) in the panel's grid.
 ROAD_GRID = {
     "C": (0, 0, 1),
@@ -62,6 +66,8 @@ ROAD_GRID = {
     "K": (1, 0, 1),
     "D": (1, 1, 1),
     "L": (2, 0, 2),
+    "O": (3, 0, 1),
+    "U": (3, 1, 1),
 }
 
 # The contract's defects (``contract.DEFECTS``), for the road tools.
@@ -179,6 +185,10 @@ class ReviewPanel(QDockWidget):
             self.tools = {
                 "C": roads.ClickTool(canvas, self._cut_at),
                 "P": roads.ClickTool(canvas, self._pick_at),
+                **{
+                    key: roads.BoxTool(canvas, lambda box, op=op: self._switch(op, box))
+                    for key, op in SWITCH_OPS.items()
+                },
             }
             canvas.mapToolSet.connect(self._tool_changed)
 
@@ -275,9 +285,14 @@ class ReviewPanel(QDockWidget):
             if key in self.tools:
                 self.canvas.setMapTool(self.tools[key])
                 self._say(
-                    "Click a road to cut it there."
-                    if key == "C"
-                    else "Click a road piece to pick it."
+                    {
+                        "C": "Click a road to cut it there.",
+                        "P": "Click a road piece to pick it.",
+                        "O": "Drag a box over the roads to switch to Overture, or "
+                        "click one road. Every road the box touches switches, whole.",
+                        "U": "Drag a box over switched roads, or click one, to "
+                        "switch them back to CDNGI.",
+                    }[key]
                 )
             return
         labels = self.zone.project.mapLayer(LABELS)
@@ -343,7 +358,7 @@ class ReviewPanel(QDockWidget):
         self._say(
             "Draw the road from the aerial imagery: click each vertex, right-click "
             f"to finish, then OK. It is saved as added, {self.defect.currentData()}. "
-            "Never trace Overture."
+            "Where Overture has it right, O copies it instead."
         )
 
     def _watch_labels(self, zone):
@@ -456,7 +471,18 @@ class ReviewPanel(QDockWidget):
         kind, fid, _, _ = self._entries[index]
         self._send("go_to", kind=kind, fid=fid)
 
-    def _send(self, op: str, writes: bool = False, **args) -> bool:
+    def _switch(self, op: str, box):
+        """Send switch request ``op`` for ``box``, dragged on the canvas,
+        without moving the map off the area being worked on."""
+        if self.zone is None:
+            return
+        box = self.zone.from_canvas(self.canvas, box)
+        extent = [box.xMinimum(), box.yMinimum(), box.xMaximum(), box.yMaximum()]
+        self._send(op, writes=True, show=False, extent=extent)
+        # So the panel's keys work straight away, without clicking the panel.
+        self.body.setFocus()
+
+    def _send(self, op: str, writes: bool = False, show: bool = True, **args) -> bool:
         """Send one request and show the state it answers with. A write saves
         the annotator's open edits first and reloads the layers after."""
         if self.zone is None:
@@ -493,10 +519,30 @@ class ReviewPanel(QDockWidget):
             )
         elif answer.get("deleted"):
             self._say(f"Deleted label rows {', '.join(map(str, answer['deleted']))}.")
+        elif "switched" in answer:
+            s = answer["switched"]
+            self._say(
+                f"Switched {s['replaced']} road row(s) to Overture and added "
+                f"{s['added']} Overture road(s) (switch {s['switch']}). U switches "
+                "them back."
+            )
+        elif "switched_back" in answer:
+            s = answer["switched_back"]
+            text = (
+                f"Back to CDNGI: {s['restored']} row(s) restored, {s['removed']} "
+                "Overture road(s) removed."
+            )
+            if s["kept"]:
+                text += (
+                    f" Left row(s) {_ids(s['kept'])} as they are: they changed since "
+                    "the switch."
+                )
+            self._say(text)
         else:
             self._say("")
         self._render()
-        self._show()
+        if show:
+            self._show()
         return True
 
     def _filter(self) -> dict:

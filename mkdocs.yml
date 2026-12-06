@@ -90,4 +90,5 @@ nav:
           - explainers/web-app.md
       - Decisions:
           - adr/0001-aerial-authority-with-temporal-override.md
+          - adr/0002-switch-areas-to-overture.md
   - Glossary: glossary.md

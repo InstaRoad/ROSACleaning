@@ -138,6 +138,15 @@ class Zone:
         canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
         canvas.refresh()
 
+    def from_canvas(self, canvas, extent: QgsRectangle) -> QgsRectangle:
+        """``extent``, in the canvas's CRS, in the zone's CRS."""
+        source: QgsCoordinateReferenceSystem = canvas.mapSettings().destinationCrs()
+        if source == self.crs:
+            return extent
+        return QgsCoordinateTransform(
+            source, self.crs, self.project
+        ).transformBoundingBox(extent)
+
     def _on_canvas(self, canvas, extent: QgsRectangle) -> QgsRectangle:
         """``extent``, in the zone's CRS, in the canvas's CRS."""
         target: QgsCoordinateReferenceSystem = canvas.mapSettings().destinationCrs()

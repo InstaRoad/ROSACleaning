@@ -46,7 +46,7 @@ The CRESI mask post-processing in `mask_postprocessing/` is a second way to turn
 ## Why it's like this
 
 - **Reference imagery decides road position during cleaning**, and 2020 Sentinel-2 decides existence when the two clearly disagree. See ADR 0001.
-- **Second sources such as Overture are flags only**, never copied into labels, because of ODbL licensing. See `docs/cleaning/open-directions.md`.
+- **Second sources such as Overture flag suspected defects**, and an annotator can switch an area's labels to Overture from the review panel. See [ADR 0002](../adr/0002-switch-areas-to-overture.md).
 - Most other design choices have no recorded reason yet. Each one is a sub-issue of KEL-12, linked from the explainer it belongs to.
 
 ## Weak spots and ideas

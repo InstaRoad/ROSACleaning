@@ -72,6 +72,23 @@ def _answer(request: dict) -> dict:
         case "forward":
             moved = review.go_forward_to_undone(gpkg, queue_filter)
             answer["moved"] = moved is not None
+        case "switch_to_overture":
+            done = review.switch_to_overture(
+                gpkg, request["extent"], annotator=request["annotator"]
+            )
+            answer["switched"] = {
+                "switch": done.switch,
+                "replaced": len(done.replaced),
+                "added": len(done.added),
+            }
+        case "switch_back":
+            done = review.switch_back(gpkg, request["extent"])
+            answer["switched_back"] = {
+                "switches": list(done.switches),
+                "restored": len(done.restored),
+                "removed": len(done.removed),
+                "kept": list(done.kept),
+            }
         case "go_to":
             review.go_to(gpkg, request["kind"], request["fid"], queue_filter)
         case op:

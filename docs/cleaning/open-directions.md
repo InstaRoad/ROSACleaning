@@ -4,13 +4,9 @@ Options for the ROSA label cleaning that are deliberately **not** in the current
 
 ## Copying geometry from a second source
 
-**Current rule:** second sources (Overture, OpenStreetMap, etc.) are flags only. An annotator always draws the label revision from the reference imagery and never accepts a second-source line as-is.
+**Decided:** annotators may switch an area's labels to Overture from the review panel. [ADR 0002](../adr/0002-switch-areas-to-overture.md) records the decision, including licensing. Copied rows carry the defect `replaced`, and the zone's `source_switch_rows` table records which Overture road each came from, so statistics can separate them from roads drawn from imagery.
 
-**Possible direction:** where a second source already has a suitable road line (e.g. a missing road that Overture/OSM maps well), copy it into the cleaned labels instead of redrawing it.
-
-- **To decide:** the team needs to agree, and first test by hand how much annotator time it actually saves compared with tracing.
-- **Licensing consequence:** Overture transportation and OSM are ODbL. Copying their geometry makes the cleaned labels a derivative database, so the published ROSA labels would have to be released under ODbL (share-alike plus attribution) and could not use a licence of our own choice. Check this against CDNGI's licence terms, which govern the raw labels.
-- **Provenance:** copied features would need their own `status`/source value so raw vs cleaned statistics can separate them from features drawn from imagery.
+**Still open:** copying from OpenStreetMap, and measuring how much annotator time a switch saves compared with tracing.
 
 ## Moving tiles to cover more valuable roads
 

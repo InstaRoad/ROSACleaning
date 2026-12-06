@@ -461,8 +461,8 @@ def overture_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     roads of every class.
 
     A flag is an area: the stretch's bounding box grown by the tolerance and
-    rounded outwards to the metre. It never holds Overture geometry, because
-    Overture is ODbL and copying it would make ROSA a derivative database.
+    rounded outwards to the metre. It holds no Overture geometry: a flag
+    marks where to look (copying is the review core's ``switch_to_overture``).
     """
     settings = config.overture
     tolerance = settings.match_tolerance_m

@@ -108,8 +108,12 @@ The line a gap proposal suggests, from a dangling road end to the nearest other 
 _Avoid_: Link, bridge
 
 **Second source**:
-An independent road layer (e.g. Overture, OpenStreetMap) used to point annotators at suspected defects. Its geometry is not copied into labels.
+An independent road layer (e.g. Overture, OpenStreetMap) used to point annotators at suspected defects. Overture roads can also replace the labels of an area (see Source switch).
 _Avoid_: Reference layer, alternative labels
+
+**Source switch**:
+Replacing every label road that touches a box with the second source's roads there, whole. The replaced rows become deleted, the copied roads added, both with the defect `replaced`. Switching back undoes it exactly.
+_Avoid_: Import, overlay
 
 **Owner**:
 The annotator assigned to clean a zone. The owner's copy of the zone is the one published in the dataset.

@@ -22,6 +22,7 @@ from qgis.core import (
     QgsMapSettings,
     QgsPointXY,
     QgsProject,
+    QgsRectangle,
     QgsVectorLayer,
 )
 from qgis.gui import QgsMapCanvas
@@ -266,6 +267,42 @@ with ReviewClient(service_python) as client:
         or (hasattr(not_drawing, "isNull") and not_drawing.isNull()),
     }
     labels.rollBack()
+
+    # Use Overture here, then Back to CDNGI, over a box on a kept road. The
+    # check's machine may have no account full name, so the panel gets one.
+    type(panel).annotator = property(lambda self: "Thandi")
+    road = next(f for f in labels.getFeatures() if f["status"] == "kept")
+    middle = road.geometry().interpolate(road.geometry().length() / 2).asPoint()
+    box = QgsRectangle(
+        middle.x() - 10, middle.y() - 10, middle.x() + 10, middle.y() + 10
+    )
+    canvas.setExtent(box.buffered(200))
+    view = canvas.extent()
+    before = {f.id(): f["status"] for f in labels.getFeatures()}
+    panel.road("O")
+    tool_on = canvas.mapTool() is panel.tools["O"]
+    click = panel.tools["O"].box(middle, middle, 0)
+    panel._switch("switch_to_overture", box)
+    switched_message = panel.message.text()
+    after = {f.id(): (f["status"], f["defect"]) for f in labels.getFeatures()}
+    map_stayed = canvas.extent() == view
+    panel.road("U")
+    panel._switch("switch_back", box)
+    report["switch"] = {
+        "tool_on": tool_on,
+        "click_box_square": click.width() > 0
+        and abs(click.width() - click.height()) < 1e-6,
+        "switched_message": switched_message,
+        "road_shown_deleted": after[road.id()] == ("deleted", "replaced"),
+        "overture_shown_added": any(
+            value == ("added", "replaced")
+            for fid, value in after.items()
+            if fid not in before
+        ),
+        "map_stayed": map_stayed,
+        "back_message": panel.message.text(),
+        "back_same": {f.id(): f["status"] for f in labels.getFeatures()} == before,
+    }
     panel.release_tools()
 
 

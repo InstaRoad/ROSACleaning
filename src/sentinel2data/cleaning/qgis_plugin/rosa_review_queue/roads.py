@@ -19,8 +19,9 @@ from qgis.core import (
     QgsRectangle,
     QgsVectorLayer,
 )
-from qgis.gui import QgsMapTool
+from qgis.gui import QgsMapTool, QgsRubberBand
 from qgis.PyQt.QtCore import Qt
+from qgis.PyQt.QtGui import QColor
 
 # The contract's label statuses (``contract.LABEL_STATUSES``): roads now, and
 # the two that are not.
@@ -44,6 +45,57 @@ class ClickTool(QgsMapTool):
     def canvasReleaseEvent(self, e):  # QgsMapTool calls it by this name
         if e.button() == Qt.MouseButton.LeftButton:
             self.on_click(e.mapPoint())
+
+
+class BoxTool(QgsMapTool):
+    """A map tool that hands a box, in map coordinates, to ``on_box``: the
+    box dragged with the left button, or a small box around a click."""
+
+    # A click gives a box this many pixels to each side of the point, and a
+    # drag shorter than DRAG_PX counts as a click.
+    CLICK_PX = 6
+    DRAG_PX = 4
+
+    def __init__(self, canvas, on_box):
+        super().__init__(canvas)
+        self.on_box = on_box
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self._start = None
+        self._start_px = None
+        self.band = QgsRubberBand(canvas, Qgis.GeometryType.Polygon)
+        self.band.setColor(QColor(255, 200, 0, 60))
+        self.band.setStrokeColor(QColor(255, 200, 0))
+        self.band.setWidth(2)
+
+    def canvasPressEvent(self, e):  # QgsMapTool calls it by this name
+        if e.button() == Qt.MouseButton.LeftButton:
+            self._start, self._start_px = e.mapPoint(), e.pos()
+
+    def canvasMoveEvent(self, e):  # QgsMapTool calls it by this name
+        if self._start is not None:
+            box = QgsRectangle(self._start, e.mapPoint())
+            self.band.setToGeometry(QgsGeometry.fromRect(box), None)
+
+    def canvasReleaseEvent(self, e):  # QgsMapTool calls it by this name
+        if self._start is None or e.button() != Qt.MouseButton.LeftButton:
+            return
+        start, self._start = self._start, None
+        self.band.reset(Qgis.GeometryType.Polygon)
+        self.on_box(
+            self.box(start, e.mapPoint(), (e.pos() - self._start_px).manhattanLength())
+        )
+
+    def box(self, start, end, dragged_px) -> QgsRectangle:
+        """The box from ``start`` to ``end``, or around ``start`` for a click."""
+        if dragged_px >= self.DRAG_PX:
+            return QgsRectangle(start, end)
+        r = self.CLICK_PX * self.canvas().mapUnitsPerPixel()
+        return QgsRectangle(start.x() - r, start.y() - r, start.x() + r, start.y() + r)
+
+    def deactivate(self):  # QgsMapTool calls it by this name
+        self._start = None
+        self.band.reset(Qgis.GeometryType.Polygon)
+        super().deactivate()
 
 
 def road_at(

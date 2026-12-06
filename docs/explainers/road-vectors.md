@@ -45,7 +45,7 @@ The buffer is a half-width. A comment in the config notes that 5 m gives a road 
 
 ## Why it's like this
 
-- **CDNGI is the label source.** The KEL-5 spec builds the raw labels from the CDNGI layer. Overture and OSM are second sources for flags only, because they are ODbL and copying their geometry would make ROSA a derivative database.
+- **CDNGI is the label source.** The KEL-5 spec builds the raw labels from the CDNGI layer. Overture and OSM are second sources. Detectors flag against them, and an annotator can switch an area's labels to Overture, as [ADR 0002](../adr/0002-switch-areas-to-overture.md) records.
 - **Track and Slipway are ignored.** They are not roads under the ROSA definition in `GLOSSARY.md`. The config comment says Track is faint vehicle tracks and Slipway is boat ramps. Commit 3695d4e, for KEL-8, moved them into `ignored`. Before that they were `small` with a 3 m buffer. `generate` drops them a second time, because road parquets built before that commit still hold them.
 - **Per-class buffers.** Mask width follows road size. The config comment notes that 5 m gives a road one pixel wide at 10 m. The Overture link buffers carry the comment "not certain about the buffers".
 - **GeoPackage output.** The KEL-5 spec makes GeoPackage the editing format and GeoParquet the pipeline format.

@@ -14,6 +14,8 @@ FLAG_DELETIONS_LAYER = "flag_deletions"
 PROPOSAL_ROWS_LAYER = "proposal_rows"
 CONNECTOR_VERTICES_LAYER = "connector_vertices"
 REVIEW_POSITION_LAYER = "review_position"
+SOURCE_SWITCHES_LAYER = "source_switches"
+SOURCE_SWITCH_ROWS_LAYER = "source_switch_rows"
 # The one layer of <zone>_overture.gpkg, a separate file from the zone GeoPackage.
 OVERTURE_LAYER = "overture_roads"
 
@@ -21,7 +23,9 @@ OVERTURE_LAYER = "overture_roads"
 LABEL_STATUSES = ("kept", "modified", "added", "deleted", "proposed")
 # Label statuses that are roads now; ``deleted`` and ``proposed`` rows are not.
 ROAD_STATUSES = ("kept", "modified", "added")
-DEFECTS = ("gap", "stub", "misalignment", "phantom", "missing", "temporal")
+# ``replaced``: swapped for the second source by an area switch, on both the
+# deleted row and the second-source road added in its place.
+DEFECTS = ("gap", "stub", "misalignment", "phantom", "missing", "temporal", "replaced")
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
 # rows; write single-part geometries).

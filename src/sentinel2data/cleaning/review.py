@@ -9,13 +9,15 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pyogrio
 import shapely
+import yaml
 
-from sentinel2data.cleaning import gpkg_geometry, proposals
+from sentinel2data.cleaning import gpkg_geometry, proposals, source_switch
 from sentinel2data.cleaning.contract import (
     DETECTOR_RUNS_LAYER,
     FLAG_DECISIONS,
@@ -24,12 +26,17 @@ from sentinel2data.cleaning.contract import (
     FLAG_TYPES,
     FLAGS_LAYER,
     LABELS_LAYER,
+    OVERTURE_LAYER,
     PENDING,
     REVIEW_POSITION_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
     parse_raw_ids,
 )
+
+# ``detectors.DEFAULT_CONFIG_PATH``, without importing the detectors (scipy)
+# into the review service.
+DEFAULT_CONFIG_PATH = Path(__file__).parents[1] / "configs" / "detectors.yaml"
 
 # Flag type -> the defect a ``real`` decision deletes its label rows for.
 DELETING_FLAG_TYPES = {"stub": "stub", "phantom?": "phantom"}
@@ -466,8 +473,7 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
     Refuses a flag whose decision changed since it was read
     (``FlagChangedSinceRead``), and ``real`` on a ``missing?`` flag with no
     ``added`` or ``modified`` label row inside its area (``NoRoadDrawn``):
-    the core never adds a road itself, because the second source's geometry
-    must not be copied.
+    the decision never adds the road itself.
     """
     if decision not in FLAG_DECISIONS or decision == PENDING:
         raise ValueError(
@@ -599,7 +605,7 @@ def _ensure_review_tables(con):
         # At most one row: the layer and fid of the item the annotator moved to.
         REVIEW_POSITION_LAYER: "layer TEXT NOT NULL, item_fid INTEGER NOT NULL",
     }
-    for name, columns in (tables | proposals.TABLES).items():
+    for name, columns in (tables | proposals.TABLES | source_switch.TABLES).items():
         con.execute(
             f'CREATE TABLE IF NOT EXISTS "{name}" '
             f"(fid INTEGER PRIMARY KEY AUTOINCREMENT, {columns})"
@@ -667,6 +673,96 @@ def review_tile(gpkg, fid: int, *, annotator: str, note: str | None = None):
             "annotator = ? WHERE fid = ?",
             (note, annotator, fid),
         )
+
+
+class NoSecondSource(Exception):
+    """The zone has no second-source roads to switch to."""
+
+    def __init__(self, path):
+        self.path = path
+        super().__init__(
+            f"No Overture roads for this zone ({path.name} is missing). Ask the "
+            "team lead to package it with --overture."
+        )
+
+
+class NothingToSwitch(Exception):
+    """The box holds nothing a switch, or a switch back, would change."""
+
+
+def overture_path(gpkg) -> Path:
+    """The zone's second-source roads, ``<zone>_overture.gpkg`` beside it."""
+    gpkg = Path(gpkg)
+    return gpkg.with_name(f"{gpkg.stem}_overture.gpkg")
+
+
+def switch_to_overture(gpkg, area: Extent, *, annotator: str) -> source_switch.Switched:
+    """Switch every road row touching box ``area`` to the second source, whole
+    (see ``source_switch``). The second-source road classes and the match
+    tolerance are those of the zone's latest ``detect`` run, else the default
+    detector config. Rows a switch already added are left out, so overlapping
+    switches never double a road."""
+    annotator = _checked_annotator(annotator)
+    roads_path = overture_path(gpkg)
+    if not roads_path.is_file():
+        raise NoSecondSource(roads_path)
+    box = shapely.box(*area)
+    classes, tolerance = _second_source_settings(gpkg)
+    with closing(sqlite3.connect(gpkg)) as con:
+        _ensure_review_tables(con)
+        con.commit()
+        added_rows, added_roads = source_switch.in_switches(con)
+    labels = pyogrio.read_dataframe(
+        gpkg,
+        layer=LABELS_LAYER,
+        fid_as_index=True,
+        bbox=tuple(area),
+        columns=["status"],
+    )
+    labels = labels[
+        labels["status"].isin(ROAD_STATUSES)
+        & shapely.intersects(labels.geometry.to_numpy(), box)
+        & ~labels.index.isin(list(added_rows))
+    ]
+    reach = shapely.union_all(
+        [box, *shapely.buffer(labels.geometry.to_numpy(), tolerance)]
+    )
+    roads = pyogrio.read_dataframe(
+        roads_path, layer=OVERTURE_LAYER, fid_as_index=True, bbox=reach.bounds
+    )
+    roads = roads[
+        roads["road_class"].isin(classes) & ~roads.index.isin(list(added_roads))
+    ]
+    roads = roads[
+        source_switch.to_add(box, labels.geometry.to_numpy(), roads, tolerance)
+    ]
+    if labels.empty and roads.empty:
+        raise NothingToSwitch("No road in that box to switch to Overture.")
+    with _writing(gpkg) as con:
+        return source_switch.switch(con, area, labels.index, roads, annotator)
+
+
+def switch_back(gpkg, area: Extent) -> source_switch.SwitchedBack:
+    """Undo every switch to the second source that touches box ``area``
+    (see ``source_switch.switch_back``)."""
+    with _writing(gpkg) as con:
+        _ensure_review_tables(con)
+        done = source_switch.switch_back(con, shapely.box(*area))
+    if not done.switches:
+        raise NothingToSwitch("No switch to Overture in that box.")
+    return done
+
+
+def _second_source_settings(gpkg) -> tuple[set[str], float]:
+    """The second-source road classes switched on, and the match tolerance."""
+    runs = pyogrio.read_dataframe(gpkg, layer=DETECTOR_RUNS_LAYER, fid_as_index=True)
+    if runs.empty:
+        config = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text())
+    else:
+        config = json.loads(runs.sort_index()["config"].iloc[-1])
+    overture = config["overture"]
+    classes = {name for name, on in overture["missing_classes"].items() if on}
+    return classes, float(overture["match_tolerance_m"])
 
 
 def progress(gpkg) -> Progress:

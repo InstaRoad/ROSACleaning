@@ -406,7 +406,7 @@ def test_packaging_without_overture_removes_the_overture_layer(packaged, shared_
 
 NGI_AERIAL_URL = "https://aerial.openstreetmap.org.za/layer/ngi-aerial/{z}/{x}/{y}.png"
 LABEL_STATUSES = ["kept", "modified", "added", "deleted", "proposed"]
-DEFECTS = ["gap", "stub", "misalignment", "phantom", "missing", "temporal"]
+DEFECTS = ["gap", "stub", "misalignment", "phantom", "missing", "temporal", "replaced"]
 ADDED_ROAD_BUFFERS = {"Other Road": 5.0, "Main Road": 8.0, "Street": 4.0}
 # Layer tree, top to bottom.
 PROJECT_LAYERS = [

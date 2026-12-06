@@ -117,9 +117,10 @@ A brown triangle where two roads cross at a point that is not a vertex of both.
 
 A red area where Overture has a road and the labels have none within 15 m.
 
-- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The road is saved as `added` with `defect = missing`. Then press `R`. Never copy or trace the Overture geometry.
+- **Overture has the road, and it matches the aerial imagery.** Press `O`, then click the Overture road, away from other roads. It is copied into the labels. Then press `R`.
+- **The aerial imagery shows a road that Overture has wrong.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The road is saved as `added` with `defect = missing`. Then press `R`.
 
-`R` alone adds no road. The panel never copies Overture, because its licence forbids it. So `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
+`R` alone adds no road. So `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `N`.
 
 ### `phantom?`
@@ -187,6 +188,8 @@ The **Edit roads** buttons cut a road and delete or keep a piece of it, without 
 | `D` | Delete piece | Set the picked piece to `deleted`, with the defect in the **Defect** list |
 | `K` | Keep piece | Make a deleted piece a road again |
 | `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The road you finish is `added`, with the defect in the **Defect** list unless you pick one in its form |
+| `O` | Use Overture here | Drag a box, or click a road: the roads there switch to Overture. See [Switch an area to Overture](#switch-an-area-to-overture) |
+| `U` | Back to CDNGI | Drag a box, or click a road: the switches there are undone |
 
 To delete part of a road:
 
@@ -204,6 +207,25 @@ After you click on the map, focus goes back to the panel, so `K` and `D` work st
 A cut works only on a road, not on a deleted or proposed row. A click on a road's end cuts nothing, and the panel says so.
 
 !!! note "Screenshot: the Edit roads buttons, and a road cut in two with one piece picked"
+
+### Switch an area to Overture
+
+Where CDNGI is poor, as in many urban areas, you can replace an area's roads with Overture's in one step. This needs the zone's Overture roads, so it works only on a zone packaged with Overture.
+
+1. Press `O`, or click **Use Overture here**.
+2. Drag a box over the area. Or click one road to switch just the roads under the click.
+3. The panel saves your open edits, then switches. Every road row the box touches, even partly, becomes `deleted`, whole. The Overture roads in the box come in as `added` rows, also whole. So do the Overture roads that run along a switched-out road outside the box, so a long road that only grazes the box is replaced along its full length. Both sides get `defect = replaced`.
+4. The map stays where it is, and the panel says how many rows switched. Drag more boxes to switch more. A road that is already Overture is never switched or copied twice.
+
+The switch also replaces roads you drew or reshaped yourself in the box, so nothing is doubled. Switching back brings them back.
+
+To undo, press `U`, or click **Back to CDNGI**, then drag a box or click. Every switch the box touches is undone as a whole: the CDNGI rows come back as they were, and its Overture roads are removed. A row you edited since the switch is left as it is, and the panel lists it.
+
+Which Overture roads count as roads follows the detector config's `missing_classes`, the same list as the `missing?` flags. An Overture motorway, trunk, primary or secondary road becomes a **Main Road**, a residential road or living street a **Street**, and every other class an **Other Road**.
+
+Where a switched area meets CDNGI roads, the two road networks share no vertices, so the roads there are not connected. Join them with the [Vertex tool](clean-by-hand.md#reshape-a-road-with-the-vertex-tool) where it matters.
+
+!!! note "Screenshot: a box dragged over an urban block, with the CDNGI roads grey dashed and the Overture roads green"
 
 ## Saving and undo
 

@@ -140,8 +140,8 @@ To change only part of a road, split it first with [Split Features](#cut-a-road-
 
 Add a road when the reference imagery shows a road that the labels do not have.
 
-!!! warning "Overture roads are a hint, never a source"
-    Use **Overture roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace an Overture road into **Labels**. Overture is under the ODbL licence, and copied geometry would make the labels a derivative database. Snapping already ignores the Overture layer, but nothing stops a copy and paste.
+!!! tip "Copy Overture with the panel, not by hand"
+    Where Overture already has the road right, use the review panel's **Use Overture here** (`O`) instead of drawing it. Click the Overture road, or drag a box over an area. See [Switch an area to Overture](review-with-plugin.md#switch-an-area-to-overture). The panel marks the copied roads, so do not copy and paste Overture roads into **Labels** yourself. Snapping ignores the Overture layer.
 
 1. Turn editing on for **Labels**.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
@@ -190,6 +190,7 @@ Every row you change gets one `defect`. A `kept` row has no defect.
 | `phantom` | The labels have a road that the reference imagery does not show at all. | Delete the road. |
 | `missing` | The reference imagery shows a road that the labels do not have. | Add the road. |
 | `temporal` | One source clearly shows the road and the other clearly does not, because they were captured at different times. | Follow the 2020 Sentinel-2 image. Add, keep or delete the road to match it. |
+| `replaced` | Set by the review panel's **Use Overture here**, never by hand. The row was swapped for Overture, or is an Overture road copied in its place. | Switch back with **Back to CDNGI** to undo it. |
 
 The reference imagery decides where a road lies and whether it exists. The one exception is a clear temporal mismatch, where the 2020 Sentinel-2 image decides whether the road exists. When either source is unclear, the reference imagery decides and the raw label stands. [ADR 0001](../adr/0001-aerial-authority-with-temporal-override.md) records this rule.
 
@@ -213,7 +214,7 @@ Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. A road th
 ## Rules
 
 - **Edit only inside kept tiles.** Kept tiles have a cyan outline. Only kept tiles become part of the dataset, so edits elsewhere are lost effort.
-- **Never copy Overture geometry.** Overture roads are a hint for where to look. Draw from the imagery.
+- **Copy Overture only with the panel.** **Use Overture here** marks the copied roads, so they can be counted and switched back. A road copied by hand is not marked.
 - **An existing road keeps its class.** A row with a `raw_id` keeps the `road_class` of its raw road. QGIS refuses to save a change to it. Only a road you added can take **Other Road**, **Main Road** or **Street**.
 - **`buffer` follows `road_class`.** It is read-only and is set again on every save.
 - **Never delete a row.** Set `status = deleted`.

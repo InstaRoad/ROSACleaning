@@ -23,6 +23,7 @@ from tests.sentinel2data.synthetic_zone import TRAIN_ZONE
 from tests.sentinel2data.test_detect import gpkg, run_detect
 from tests.sentinel2data.test_package_zones import _qgis_python
 from tests.sentinel2data.test_review import read
+from tests.sentinel2data.test_source_switch import write_overture_copies
 
 
 @pytest.fixture
@@ -126,6 +127,7 @@ def qgis_check(packaged, tmp_path):
     zones = tmp_path / "zones"
     shutil.copytree(packaged / TRAIN_ZONE, zones / TRAIN_ZONE)
     run_detect(zones)
+    write_overture_copies(zones / TRAIN_ZONE / f"{TRAIN_ZONE}.gpkg")
     script = Path(__file__).with_name("qgis_review_plugin_check.py")
     result = subprocess.run(
         [
@@ -196,6 +198,17 @@ def test_a_road_drawn_from_the_panel_takes_the_panels_defect(qgis_check):
         "own_defect": "temporal",
         "not_drawing_null": True,
     }
+
+
+def test_a_box_switches_an_area_to_overture_and_back_through_the_panel(qgis_check):
+    switch = qgis_check["switch"]
+    assert switch["tool_on"] and switch["click_box_square"]
+    assert switch["switched_message"].startswith("Switched")
+    # The reloaded layer shows the swap without reopening the project.
+    assert switch["road_shown_deleted"] and switch["overture_shown_added"]
+    assert switch["map_stayed"]
+    assert switch["back_message"].startswith("Back to CDNGI")
+    assert switch["back_same"]
 
 
 def test_a_selected_area_flag_is_outlined_not_filled(qgis_check):

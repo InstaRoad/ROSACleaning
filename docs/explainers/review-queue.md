@@ -26,7 +26,7 @@ The review queue is every proposal in the zone, then every other flag, then ever
 
 - **`stub` deletes every named row.** A stub flag names the rows of one short branch, so all of it goes.
 - **`phantom?` deletes only the named rows that lie wholly inside the flag area.** The second-source detector names every row that holds an unmatched stretch. A long road whose unmatched stretch is a short part of it is named too, and deleting it whole would delete road that Overture does match. So a row that runs outside the area stays `kept`.
-- **`real` on `missing?` needs a drawn road.** The core never adds a road, because the second source's geometry must not be copied. So `decide_flag` refuses `real` on a `missing?` flag with `NoRoadDrawn` unless an `added` or `modified` label row meets the flag's area. Without the check, `R` closed the flag with nothing fixed. A reshaped existing road counts, so a `modified` row that only grazes the area passes too.
+- **`real` on `missing?` needs a drawn road.** The decision never adds a road itself. So `decide_flag` refuses `real` on a `missing?` flag with `NoRoadDrawn` unless an `added` or `modified` label row meets the flag's area. Without the check, `R` closed the flag with nothing fixed. A reshaped existing road counts, so a `modified` row that only grazes the area passes too. So does a road copied in by a source switch, which is `added`.
 - **Nothing deletable is refused.** If a `phantom?` flag names road rows but none lies inside its area, `decide_flag` writes nothing and raises `NothingToDelete`, whose message says to mark it `needs_qgis`. The annotator then splits the road in QGIS.
 - **Rows already deleted are skipped.** A named row that is no longer a road keeps its own `defect` and `annotator`. If every named row is already deleted, `real` records the decision and deletes nothing.
 
@@ -74,12 +74,24 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 - **Hidden detectors count.** The report reads every flag in the `flags` layer, because the precision check is what decides which detectors to hide.
 - **An unknown decision stops the report.** A value outside `pending`, `real`, `not_defect` and `needs_qgis`, which only a hand edit in QGIS can write, raises `ValueError` with the flag fids, and the command prints it and exits 1.
 
+## Switching an area to the second source
+
+`switch_to_overture` replaces the labels in a box with the zone's Overture roads, from `<zone>_overture.gpkg` beside the zone GeoPackage. [ADR 0002](../adr/0002-switch-areas-to-overture.md) records why that may be copied.
+
+- **Whole rows, not cut at the box.** Every road row (`kept`, `modified` or `added`) that touches the box, even partly, becomes `deleted` with the defect `replaced`. Nothing is cut at the edge, so no road is broken where the box ends.
+- **Overture roads come in whole too.** Those that touch the box are added, and so are those with at least half their length within the match tolerance of a switched-out row. Without the second rule, a 2 km CDNGI row that grazes the box would be deleted along its full length, but replaced only inside the box. Each copied road is an `added` row with defect `replaced`, no `raw_id`, and a class from `source_switch.OVERTURE_TO_LABEL_CLASS`, with the `buffer` and `scale_class` of that class.
+- **The same road classes as `missing?`.** The Overture classes switched on in `missing_classes`, and the match tolerance, come from the zone's latest `detect` run, or the default detector config before any run.
+- **Overlapping switches double nothing.** Rows an active switch added are never switched out, and an Overture road an active switch added is never added again. A second box over the same area switches only what the first left.
+- **Every row is logged whole.** `source_switches` holds one row per switch with its box. `source_switch_rows` holds each row the switch changed or added, with its role, the Overture fid of an added road, and the whole row before and after, as JSON, like `proposal_rows`.
+- **Switching back undoes whole switches.** `switch_back` undoes every switch with a logged row that touches the box. A row still as the switch left it goes back to its logged state, and an added row is removed. A row that changed since is left alone and returned in `kept`. Then the switch's log rows go.
+- **Refusals.** A zone with no Overture file raises `NoSecondSource`. A box with nothing to switch, or no switch to undo, raises `NothingToSwitch`. Both write nothing.
+
 ## Details that matter
 
 - **A decision clears the position in the core, and the service moves on.** Through the core or CLI alone, the annotator lands on the first item not done after a decision. Through the plugin, the service then stores the next item in order, so a change made by going back is followed by the items after it, not a jump to the first item not done. A pending item skipped with `.` stays pending until `F` or `B` finds it, or the walk reaches the end of the queue and falls back to the first item not done.
 - **The position names a layer and fid.** `review_position` holds at most one row. A position whose item has left the queue, because a filter or hiding drops it or a re-run removed the flag, is ignored. The annotator then lands on the first item not done. The position is per zone, not per annotator or per filter.
 - **`go_back` when every item is done** goes to the last item. `go_back` at the first item and `go_forward` at the last return None and leave the position as it is.
-- **The review tables are created on first use.** `_ensure_review_tables` creates `flag_deletions`, `review_position`, `proposal_rows` and `connector_vertices` and registers them in `gpkg_contents` as attribute tables, so GDAL and QGIS list them. Zones packaged before KEL-54 need no repackaging.
+- **The review tables are created on first use.** `_ensure_review_tables` creates `flag_deletions`, `review_position`, `proposal_rows`, `connector_vertices`, `source_switches` and `source_switch_rows` and registers them in `gpkg_contents` as attribute tables, so GDAL and QGIS list them. Zones packaged before KEL-54 need no repackaging.
 - **Refusals write nothing.** A `pending` or unknown decision, a blank annotator, an unknown flag fid, and a tile that is not `kept` all raise `ValueError` before any write.
 - **Writes go through plain SQLite.** GDAL's R-tree triggers call `ST_IsEmpty`, `ST_MinX`, `ST_MaxX`, `ST_MinY` and `ST_MaxY`, which plain SQLite lacks, and SQLite compiles every trigger on a table for any `UPDATE`. Accepting a proposal changes road geometries, and undoing a reject inserts a row, so these triggers do fire. `cleaning/gpkg_geometry.py` reads and writes GeoPackage geometry blobs, and `_writing` registers working versions of those functions from it, so the R-tree stays in step. On four real zones, after accepting and undoing every proposal, the R-tree held exactly one entry per labels row. `detect` avoids `UPDATE` altogether, as [detectors.md](detectors.md) explains.
 - **An open zone is not refused.** `detect` refuses a zone with a `-wal` file. The review core does not, because KEL-11 has the QGIS plugin record decisions into the GeoPackage while QGIS has the zone open. SQLite locks the file for each write, so the two writers never interleave a transaction.
@@ -121,6 +133,12 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 - **Precision mixes detector settings.** Observed. A flag does not record the config that placed it, so a share over flags from runs with different thresholds mixes those thresholds. Tuning a detector between the early check and full cleaning leaves both kinds of flag in one share.
 - **No machine-readable output.** The `precision` command prints text only. Someone copies the paper's tables from it by hand.
 
+- **Switched areas are not joined to their surroundings.** By design. CDNGI and Overture roads share no vertices, so the road graph is broken where a switched area meets CDNGI roads. Cutting at the box edge would not fix it either. The annotator joins them by hand where it matters.
+- **A copied road can double a neighbour.** Observed in the code. An Overture road that touches the box, or runs along a switched-out row, comes in whole. Where it runs on past the box beside a CDNGI row that did not touch the box, that stretch has both.
+- **Switching back takes the whole switch.** A box that touches one corner of a switch undoes all of it. To keep part, switch back, then switch smaller boxes.
+- **Flags in a switched area stay.** Pending flags keep pointing at rows that are now `deleted`. The annotator answers them, usually `N`.
+- **Older zone projects do not list `replaced`.** The defect drop-down in a `.qgs` packaged before this change lacks it, so QGIS's form shows the value as unlisted. Repackaging refuses zones with cleaning work, so they keep the old list.
+
 ## Code map
 
 - `cleaning/review.py`, `build_queue`, `FlagItem`, `TileItem`: the queue and its items.
@@ -133,6 +151,7 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 - `cleaning/review.py`, `needs_qgis_items`: the `needs_qgis` list.
 - `cleaning/review.py`, `review_tile`: tile review.
 - `cleaning/precision.py`, `zone_counts`, `pooled`, `DecisionCounts`: detector precision.
+- `cleaning/review.py`, `switch_to_overture`, `switch_back`, `overture_path`, and `cleaning/source_switch.py`, `to_add`, `switch`, `switch_back`, `OVERTURE_TO_LABEL_CLASS`: switching an area to the second source and back.
 - `cleaning/proposals.py`, `accept`, `reject`, `undo`: proposal decisions and their logs in `proposal_rows` and `connector_vertices`.
 - `cleaning/gpkg_geometry.py`, `decode`, `encode`, `register_rtree_functions`: GeoPackage geometry blobs and the R-tree trigger functions.
 - `cleaning/review.py`, `_writing`: the SQLite write path.
