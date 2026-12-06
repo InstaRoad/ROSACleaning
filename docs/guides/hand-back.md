@@ -37,6 +37,7 @@ It checks both versions, because you hand back both. It prints `<zone>: ready to
 - QGIS still has a version open, so a `-wal` file is next to it. Close QGIS as above.
 - The zone has no `basemap` file, or one that names neither `cdngi` nor `overture`. Pick the basemap in the review queue panel's **Basemap** list, which writes the file.
 - The zone is a package from before the basemap choice, one flat `<zone>.gpkg`, or a version is of an older package version. Ask kelviy to migrate it.
+- A file is missing: the project, the Sentinel-2 image, or a version's `<zone>.gpkg` or `<zone>_reference.gpkg`. Or a version's GeoPackage records the other basemap, because a file was copied into the wrong folder. Put the zone folder back as you received it, or ask kelviy to rebuild it.
 - A label row has a reason its status does not allow, or a status that does not exist. The QGIS form refuses most of these, and the check catches any that get past it. The message names the row's fid and a point on it in the zone CRS, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'; deleted allows stub, ... (at 370312.5, 6249300.0)`. Open the zone in QGIS, fix the row with the reasons in [Reason values](clean-by-hand.md#reason-values), save, quit QGIS and run the check again.
 
 `migrate-zones`, and the assembler once it is built, run the same reason check.

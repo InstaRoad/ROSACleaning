@@ -34,7 +34,7 @@ A path that a car can drive along, paved or unpaved. Hiking trails and footpaths
 _Avoid_: Track, trail, path
 
 **Raw label**:
-The road label as generated automatically from a zone version's basemap (with the excluded classes removed), before any human edit. It records its `data_source` and its `scale`, large, medium or small, next to the source's own road class. It is frozen as the snapshot for cleaning and is never modified.
+The road label as generated automatically from a zone version's basemap (with the excluded classes removed), before any human edit. It records its `data_source` and its `scale_class`, large, medium or small, next to the source's own road class. It is frozen as the snapshot for cleaning and is never modified.
 _Avoid_: Original label, ground truth
 
 **Basemap**:

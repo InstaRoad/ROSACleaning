@@ -22,6 +22,7 @@ from sentinel2data.cleaning.packager import (
     BasemapUnset,
     ZoneFolder,
     is_open_elsewhere,
+    package_basemap,
     package_version,
 )
 
@@ -98,19 +99,27 @@ def _missing(value) -> bool:
 
 def check_zone_folder(folder: ZoneFolder) -> list[str]:
     """What stops the zone folder being handed back: no basemap chosen, a
-    package from before the basemap choice, or what ``check_zone`` finds in
-    either version. Hand-back returns the whole folder, so both versions must
-    pass, though only the one the ``basemap`` file names is published."""
+    package from before the basemap choice, a missing project, imagery or
+    reference file, a version whose GeoPackage records another basemap, or
+    what ``check_zone`` finds in either version. Hand-back returns the whole
+    folder, so both versions must pass, though only the one the ``basemap``
+    file names is published."""
     if folder.flat_gpkg.is_file():
         return [f"{folder.flat_gpkg.name} is a package from before the basemap choice; migrate the zone first"]
-    problems = []
+    problems = [f"no {path.name}" for path in (folder.project, folder.s2_imagery) if not path.is_file()]
     try:
         folder.read_basemap()
     except BasemapUnset as exc:
         problems.append(str(exc))
     for version in folder.versions:
+        if not version.reference.is_file():
+            problems.append(f"{version.basemap}: no {version.reference.name}")
         if not version.gpkg.is_file():
             problems.append(f"{version.basemap}: no {version.gpkg.name}")
             continue
-        problems += [f"{version.basemap}: {problem}" for problem in check_zone(version.gpkg)]
+        found = check_zone(version.gpkg)
+        recorded = None if found else package_basemap(version.gpkg)
+        if recorded not in (None, version.basemap):
+            found.append(f"its GeoPackage records basemap {recorded!r}")
+        problems += [f"{version.basemap}: {problem}" for problem in found]
     return problems

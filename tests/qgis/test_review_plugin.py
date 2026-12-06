@@ -427,6 +427,30 @@ def test_switching_saves_open_edits_into_the_version_they_were_made_in_and_back_
     assert (labels.getFeature(kept)["status"], labels.getFeature(kept)["reason"]) == ("modified", "moved")
 
 
+def test_a_switch_whose_open_edits_cannot_be_saved_stays_on_the_current_version(
+    project, zone, labels, panel, qgis_app
+):
+    kept = next(f.id() for f in labels.getFeatures() if f["status"] == "kept")
+    labels.startEditing()
+    labels.changeAttributeValue(kept, labels.fields().indexOf("status"), "modified")
+    labels.changeAttributeValue(kept, labels.fields().indexOf("reason"), "moved")
+    # Another writer's exclusive lock makes the commit fail.
+    lock = sqlite3.connect(zone.gpkg, isolation_level=None)
+    lock.execute("BEGIN EXCLUSIVE")
+    try:
+        pick_basemap(panel, qgis_app, "overture")
+
+        assert panel.basemap.currentData() == "cdngi" and panel.zone.basemap == "cdngi"
+        assert {version_of(lyr) for lyr in project.mapLayers().values()} == {"cdngi", ""}
+        with open(os.path.join(zone.root, "basemap")) as f:
+            assert f.read().strip() == "cdngi"
+        assert "could not be saved" in panel.message.text()
+    finally:
+        lock.execute("ROLLBACK")
+        lock.close()
+        labels.rollBack()
+
+
 def test_a_project_saved_on_the_other_version_opens_on_the_one_the_basemap_file_names(project, zone):
     with open(os.path.join(zone.root, "basemap"), "w") as f:
         f.write("overture\n")

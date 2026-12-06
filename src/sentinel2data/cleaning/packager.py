@@ -254,7 +254,7 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
     packager wrote from the zone COG on the same grid, so they match what
     packaging puts in the project.
     """
-    for path in (*(v.gpkg for v in folder.versions), folder.s2_imagery):
+    for path in (*(p for v in folder.versions for p in (v.gpkg, v.reference)), folder.s2_imagery):
         if not path.is_file():
             raise ZoneProjectIncomplete(folder.root, path)
     active = folder.active

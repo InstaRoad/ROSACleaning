@@ -125,3 +125,22 @@ def test_a_package_from_before_the_basemap_choice_is_refused(folders, tmp_path):
 
     assert result.exit_code == 1
     assert f"Not ready {TRAIN_ZONE}: {TRAIN_ZONE}.gpkg is a package from before the basemap choice" in result.output
+
+
+def test_a_version_missing_its_reference_roads_is_refused(folders):
+    reference = gpkg(folders, basemap="overture").with_name(f"{TRAIN_ZONE}_reference.gpkg")
+    reference.unlink()
+
+    result = run_check(folders, "--zone", TRAIN_ZONE)
+
+    assert result.exit_code == 1
+    assert f"Not ready {TRAIN_KEY}: overture: no {TRAIN_ZONE}_reference.gpkg" in result.output
+
+
+def test_a_version_holding_the_other_basemaps_geopackage_is_refused(folders):
+    update(gpkg(folders, basemap="cdngi"), "UPDATE package_metadata SET basemap = 'overture'")
+
+    result = run_check(folders, "--zone", TRAIN_ZONE)
+
+    assert result.exit_code == 1
+    assert f"Not ready {TRAIN_KEY}: cdngi: its GeoPackage records basemap 'overture'" in result.output
