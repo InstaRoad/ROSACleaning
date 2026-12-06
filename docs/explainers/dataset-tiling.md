@@ -18,7 +18,7 @@ Each zone is one large image. Lay the road vectors directly on top of it and bur
    - `dropped_nan`: the imagery has at least one NaN pixel.
    - `kept`: everything else. The generator writes its five artifacts.
 6. **Tag over the whole dataset.** After every zone is done, each kept tile gets a Low, Medium or High road density class. The class boundaries are Jenks breaks over all tiles. Then the generator writes the metadata table, the split CSVs and the generation report.
-7. **Check the contract.** The generator writes `manifest.json` with `labels: raw`, then runs the full contract validator over the dataset. If it finds a violation, it prints the report and `generate` exits with 1. The [contract spec](../contract/spec.md) lists the files, the columns and the rules.
+7. **Check the contract.** The generator writes `manifest.json` with `labels: raw` and `licence: ODbL-1.0`, and the `LICENSE` and `ATTRIBUTION` files beside it. Then it runs the full contract validator over the dataset. If it finds a violation, it prints the report and `generate` exits with 1. The [contract spec](../contract/spec.md) lists the files, the columns and the rules.
 
 ## Details that matter
 
@@ -42,7 +42,7 @@ Each zone is one large image. Lay the road vectors directly on top of it and bur
 - **Split per zone, not per tile.** Reason unknown, see KEL-14.
 - **Drop road-free tiles, and drop a tile for a single NaN pixel.** Reason unknown, see KEL-15.
 - **Per-tile contrast stretch for the enhanced RGB.** Reason unknown, see KEL-16.
-- **Naive overlay.** The raw labels are the frozen baseline that cleaning starts from, so they must be reproducible from the source layer alone. Correcting labels against the imagery is the cleaning spec's job, as ADR 0001 sets out.
+- **Naive overlay.** The raw labels are the frozen baseline that cleaning starts from, so they must be reproducible from the source layer alone. Correcting labels against the imagery is the cleaning spec's job, as [ADR 0004](../adr/0004-satellite-existence-basemap-per-zone-and-odbl.md) sets out.
 
 ## Weak spots and ideas
 

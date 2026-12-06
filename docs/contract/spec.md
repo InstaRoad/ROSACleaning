@@ -1,4 +1,4 @@
-# Dataset contract 1.0.0
+# Dataset contract 1.1.0
 
 This page defines the tiled ROSA dataset: the files `generate` writes, what each one holds, and the rules a consumer can rely on. It is enough to write a loader for ROSA tiles, or a producer of them, without reading the generator's code. [ADR 0002](../adr/0002-split-from-geosamroad-and-dataset-contract.md) records why the contract exists.
 
@@ -18,7 +18,9 @@ With pip, use `pip install` and the same quoted requirement. To keep your result
 
 ```text
 <dataset>/
-  manifest.json            format facts and the contract version
+  manifest.json            format facts, the contract version and the licence
+  LICENSE                  the ODbL 1.0 notice
+  ATTRIBUTION              the sources the labels come from
   metadata.parquet         one row per tile
   splits/
     train.csv              one row per tile of the split
@@ -167,15 +169,31 @@ Column types are `int`, `float`, `str`, `str_list` and `geometry`. A `str_list` 
 | `border_eps` | `BORDER_EPS`. |
 | `keypoint_radius` | `KEYPOINT_RADIUS`. |
 | `artifacts` | The five artifacts. Each entry has the `folder`, `extension`, `format`, `column`, `dtype` and `values` from the tiles table. |
+| `licence` | The SPDX identifier of the dataset's licence, `ODbL-1.0`. Added in 1.1.0. A 1.0.0 manifest has no `licence`, and `read_manifest` returns `None` for it. |
+
+Every field except `licence` is required.
 
 Check `labels` before comparing two models. A model trained on raw labels and a baseline from cleaned labels are not comparable.
+
+## Licence
+
+Every dataset is released under the [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Its labels hold road geometry from Overture Maps and OpenStreetMap, which are ODbL, so the dataset is a derivative database. [ADR 0004](../adr/0004-satellite-existence-basemap-per-zone-and-odbl.md) records the decision.
+
+`write_manifest` writes two files next to `manifest.json`:
+
+- **`LICENSE`** holds the ODbL notice.
+- **`ATTRIBUTION`** credits Overture Maps Foundation, OpenStreetMap contributors and CDNGI.
+
+If you use the dataset publicly, credit the sources in `ATTRIBUTION`. If you share an adapted version, share it under ODbL.
 
 ## Versioning
 
 The contract follows semantic versioning.
 
-- **Minor version.** Adding a column or an optional manifest field is a minor bump.
+- **Minor version.** Adding a column, an optional manifest field or a file at the dataset root is a minor bump.
 - **Major version.** Removing or renaming anything, or changing its meaning, unit, order or format, is a major bump.
+
+Version 1.1.0 added the optional `licence` manifest field and the `LICENSE` and `ATTRIBUTION` files.
 
 A consumer must refuse a dataset whose major version it does not know. It must ignore columns and manifest fields it does not know. `read_manifest`, `Dataset` and `validate` do both.
 
@@ -260,7 +278,7 @@ It passes the full check. This repo's tests fail if regenerating it no longer ma
 
 ## Known limitations
 
-Version 1.0.0 describes the layout as `generate` writes it today. Fixing any of these is a future contract version.
+Version 1.1.0 describes the layout as `generate` writes it today. Fixing any of these is a future contract version.
 
 - **`satellite_image_dates` is hard-coded.** Every tile says 2020-01-01 to 2021-01-01, whatever the imagery's real dates.
 - **The enhanced RGB is stretched per tile.** Each tile is rescaled with its own minimum and maximum, so its brightness cannot be compared with a neighbouring tile's.

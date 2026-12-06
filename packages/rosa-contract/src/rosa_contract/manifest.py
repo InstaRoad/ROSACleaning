@@ -14,6 +14,7 @@ from rosa_contract.constants import (
     CONTRACT_VERSION,
     CRS_RULE,
     KEYPOINT_RADIUS,
+    LICENCE,
     PIXEL_SIZE,
     TILE_SIZE,
     Artifact,
@@ -22,6 +23,8 @@ from rosa_contract.errors import ManifestError, UnknownVersionError
 from rosa_contract.schema import schema_errors
 
 MANIFEST_NAME = "manifest.json"
+# Files written next to the manifest: the licence notice and the source credits.
+LICENCE_FILES = ("LICENSE", "ATTRIBUTION")
 SUPPORTED_MAJOR = int(CONTRACT_VERSION.split(".")[0])
 _VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -39,6 +42,7 @@ class Manifest:
     border_eps: float
     keypoint_radius: int
     artifacts: tuple[Artifact, ...]
+    licence: str | None = None  # absent from 1.0.x manifests
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -61,12 +65,16 @@ def build_manifest(labels: Labels, tile_size: int = TILE_SIZE) -> Manifest:
         border_eps=BORDER_EPS,
         keypoint_radius=KEYPOINT_RADIUS,
         artifacts=ARTIFACTS,
+        licence=LICENCE,
     )
 
 
 def write_manifest(dataset_dir: str | Path, manifest: Manifest) -> Path:
+    """Write ``manifest.json`` and the ``LICENSE`` and ``ATTRIBUTION`` files beside it."""
     path = Path(dataset_dir) / MANIFEST_NAME
     path.write_text(json.dumps(manifest.to_json(), indent=2) + "\n")
+    for name in LICENCE_FILES:
+        (path.parent / name).write_text(files("rosa_contract").joinpath("licence", name).read_text())
     return path
 
 
@@ -113,4 +121,5 @@ def read_manifest(dataset_dir: str | Path) -> Manifest:
             })
             for a in data["artifacts"]
         ),
+        licence=data.get("licence"),
     )

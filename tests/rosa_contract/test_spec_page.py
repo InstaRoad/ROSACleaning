@@ -61,7 +61,7 @@ def test_the_column_tables_are_the_contract_columns():
 
 def test_the_manifest_table_lists_the_schema_fields():
     fields = [row[0] for row in table_under("Manifest")]
-    assert fields == rosa_contract.manifest_schema()["required"]
+    assert fields == list(rosa_contract.manifest_schema()["properties"])
 
 
 def test_the_rule_table_is_every_validator_rule():

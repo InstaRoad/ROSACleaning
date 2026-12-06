@@ -32,6 +32,7 @@
           "values": {"type": ["array", "null"], "items": {"type": "integer"}}
         }
       }
-    }
+    },
+    "licence": {"type": "string", "description": "SPDX identifier of the dataset licence. Added in 1.1.0."}
   }
 }

@@ -1,6 +1,10 @@
 ---
-status: accepted
+status: superseded
+superseded_by: 0004
 ---
+
+!!! warning "Superseded"
+    [ADR 0004](0004-satellite-existence-basemap-per-zone-and-odbl.md) replaces this ADR. The 2020 Sentinel-2 image now decides whether a road exists, and there is no temporal reason.
 
 # Reference imagery decides road position; 2020 Sentinel-2 decides existence on a clear temporal mismatch
 

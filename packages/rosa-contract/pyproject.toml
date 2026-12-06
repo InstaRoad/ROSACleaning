@@ -1,6 +1,6 @@
 [project]
 name = "rosa-contract"
-version = "1.0.0"
+version = "1.1.0"
 description = "The ROSA dataset contract: constants, manifest, validator and tile reader for tiled ROSA datasets"
 requires-python = ">=3.12"
 dependencies = [

@@ -266,14 +266,24 @@ def test_report_counts_tile_statuses_per_zone(dataset):
 
 def test_generate_writes_a_raw_label_manifest_with_the_contract_bands(dataset, shared_synthetic_zone):
     manifest = rosa_contract.read_manifest(dataset)
-    assert manifest.contract_version == "1.0.0"
+    assert manifest.contract_version == "1.1.0"
     assert manifest.labels == "raw"
+    assert manifest.licence == "ODbL-1.0"
     assert manifest.bands == BASELINE_BANDS
     assert manifest.tile_size == shared_synthetic_zone.tile_size
     assert manifest.pixel_size == 10.0
     assert (manifest.border_eps, manifest.keypoint_radius) == (1.0, 1)
     assert [a.folder for a in manifest.artifacts] == list(SUBDIR_SUFFIXES)
     assert [a.extension for a in manifest.artifacts] == list(SUBDIR_SUFFIXES.values())
+
+
+def test_generate_licenses_the_dataset_under_odbl_with_attribution(dataset):
+    licence = (dataset / "LICENSE").read_text()
+    assert "Open Database License" in licence
+    assert "https://opendatacommons.org/licenses/odbl/1-0/" in licence
+    attribution = (dataset / "ATTRIBUTION").read_text()
+    for credit in ("Overture Maps Foundation", "OpenStreetMap contributors", "CDNGI"):
+        assert credit in attribution
 
 
 def test_generated_dataset_meets_the_contract(dataset):

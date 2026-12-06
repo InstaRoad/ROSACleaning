@@ -6,7 +6,12 @@ from typing import Literal
 
 # Version of the dataset contract this package describes. See the semver rules
 # on the contract spec page.
-CONTRACT_VERSION = "1.0.0"
+CONTRACT_VERSION = "1.1.0"
+
+# SPDX identifier of the licence every dataset is released under. Overture and
+# OpenStreetMap roads are ODbL, so their geometry in the labels makes the
+# dataset an ODbL derivative database (ADR 0004).
+LICENCE = "ODbL-1.0"
 
 # Bands of a zone COG, in order. Zone COGs name some bands differently (``B4``
 # for ``B4_R``), so these names map onto the bands by position.

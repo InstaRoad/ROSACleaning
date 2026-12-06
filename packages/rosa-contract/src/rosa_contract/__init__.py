@@ -16,6 +16,7 @@ from rosa_contract.constants import (
     ENHANCED_RGB_BANDS,
     GRAPH_COLUMNS,
     KEYPOINT_RADIUS,
+    LICENCE,
     METADATA_COLUMNS,
     PIXEL_SIZE,
     S1_DESCENDING_BANDS,
@@ -36,6 +37,7 @@ from rosa_contract.errors import (
     UnsafePickleError,
 )
 from rosa_contract.manifest import (
+    LICENCE_FILES,
     MANIFEST_NAME,
     Manifest,
     build_manifest,
@@ -56,6 +58,8 @@ __all__ = [
     "ENHANCED_RGB_BANDS",
     "GRAPH_COLUMNS",
     "KEYPOINT_RADIUS",
+    "LICENCE",
+    "LICENCE_FILES",
     "MANIFEST_NAME",
     "METADATA_COLUMNS",
     "PIXEL_SIZE",

@@ -33,7 +33,8 @@ zone imagery (60 COGs, pre-split) --------------+                 |             
 ## Why it's like this
 
 - **The model code moved out.** The cleaning team never ran it, and it made setup heavy. The tiled dataset is the only interface between this repo and the models. See ADR 0002. The deleted code is at the `pre-split` tag.
-- **Reference imagery decides road position during cleaning**, and 2020 Sentinel-2 decides existence when the two clearly disagree. See ADR 0001.
+- **The reference imagery decides road position during cleaning**, and the 2020 Sentinel-2 image decides whether a road exists, confirmed with the reference imagery. See ADR 0004.
+- **The dataset is released under ODbL**, because Overture geometry is in the labels. `generate` writes `LICENSE` and `ATTRIBUTION` at the dataset root. See ADR 0004.
 - **The reference source reaches the labels only through a proposal** that an annotator accepts, and the copied row records its `data_source`, `overture` or `cdngi`. See [ADR 0003](../adr/0003-overture-geometry-in-labels-with-attribution.md).
 - Most other design choices have no recorded reason yet. Each one is a sub-issue of KEL-12, linked from the explainer it belongs to.
 
