@@ -9,14 +9,14 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from rosa_contract import MANIFEST_NAME
+from rosa_contract import LICENCE_FILES, MANIFEST_NAME
 
 from tests.sentinel2data.synthetic_zone import build_synthetic_zone
 from tests.sentinel2data.test_generate import run_generate
 
 # The parts of a generated dataset the contract covers. The tile-status
 # tables and the generation report are left out.
-CONTRACT_PARTS = (MANIFEST_NAME, "metadata.parquet", "splits", "train", "val", "test")
+CONTRACT_PARTS = (MANIFEST_NAME, *LICENCE_FILES, "metadata.parquet", "splits", "train", "val", "test")
 
 
 def build_golden_fixture(out_dir: Path) -> Path:

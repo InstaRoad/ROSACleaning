@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.0.0",
+  "contract_version": "1.1.0",
   "labels": "raw",
   "bands": [
     "B4_R",
@@ -76,5 +76,6 @@
         255
       ]
     }
-  ]
+  ],
+  "licence": "ODbL-1.0"
 }

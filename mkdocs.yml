@@ -85,6 +85,7 @@ nav:
           - adr/0001-aerial-authority-with-temporal-override.md
           - adr/0002-split-from-geosamroad-and-dataset-contract.md
           - adr/0003-overture-geometry-in-labels-with-attribution.md
+          - adr/0004-satellite-existence-basemap-per-zone-and-odbl.md
   - Contract:
       - contract/spec.md
   - Glossary: glossary.md

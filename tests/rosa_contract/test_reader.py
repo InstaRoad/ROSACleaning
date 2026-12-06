@@ -52,6 +52,20 @@ def test_the_reader_refuses_an_unknown_major_version(dataset):
         rosa_contract.Dataset(dataset)
 
 
+def test_the_reader_reads_a_1_0_dataset_that_states_no_licence(dataset):
+    path = dataset / "manifest.json"
+    manifest = json.loads(path.read_text())
+    del manifest["licence"]
+    path.write_text(json.dumps(manifest | {"contract_version": "1.0.0"}))
+
+    assert rosa_contract.Dataset(dataset).manifest.licence is None
+    assert rosa_contract.validate(dataset).ok
+
+
+def test_the_golden_fixture_is_licensed_under_odbl(golden):
+    assert golden.manifest.licence == "ODbL-1.0"
+
+
 def test_the_reader_refuses_an_adjacency_pickle_with_a_disallowed_type(dataset):
     reader = rosa_contract.Dataset(dataset)
     name = reader.tile_names[0]

@@ -192,7 +192,7 @@ Every row you change gets one `reason`. Each status allows its own reasons, and 
 | --- | --- | --- |
 | `added` | `gap` | A road stops short of a road it clearly joins. Add the short connecting road. |
 | `added` | `additional_reference_road` | The reference source has a road that the labels do not, and the reference imagery shows it. Accept its proposal, or draw it from the imagery. |
-| `added` | `identified_satellite_road` | You found a road in the imagery that the labels do not have, with no flag pointing at it. This includes a road that only the 2020 Sentinel-2 image shows. See [Check a temporal mismatch](#check-a-temporal-mismatch). |
+| `added` | `identified_satellite_road` | You found a road in the imagery that the labels do not have, with no flag pointing at it. This includes a road that only the 2020 Sentinel-2 image shows. See [Check a road on Sentinel-2](#check-a-road-on-sentinel-2). |
 | `deleted` | `stub` | A short dead-end branch sticks out where the imagery shows no road. The detector looks at branches shorter than 30 m. |
 | `deleted` | `missing_reference_road` | The reference source has no road where the label has one, and the reference imagery shows none either. |
 | `deleted` | `invalid_car_reference_road` | The label is a track or path that a car can't drive, which the reference source marks as a non-car class. |
@@ -208,9 +208,9 @@ Package version 3 removed `temporally_added`, `temporally_removed` and `parallel
 
 QGIS refuses to save a row whose status and reason do not go together. If **OK** stays greyed out in the form, check the `reason`.
 
-The reference imagery decides where a road lies and whether it exists. The one exception is a clear temporal mismatch, where the 2020 Sentinel-2 image decides whether the road exists. When either source is unclear, the reference imagery decides and the raw label stands. [ADR 0001](../adr/0001-aerial-authority-with-temporal-override.md) records this rule.
+The reference imagery decides where a road lies. The 2020 Sentinel-2 image decides whether it exists, and you confirm what it shows with the reference imagery. When either image is unclear, the raw label stands. You don't have to judge whether a disagreement comes from a road built or removed after 2020. [ADR 0004](../adr/0004-satellite-existence-basemap-per-zone-and-odbl.md) records this rule.
 
-### Check a temporal mismatch
+### Check a road on Sentinel-2
 
 The aerial imagery is not from 2020, but the labels must describe the 2020 Sentinel-2 image. A road built after 2020 shows in the aerial but not in Sentinel-2.
 
@@ -223,7 +223,7 @@ The aerial imagery is not from 2020, but the labels must describe the 2020 Senti
     - If you are not sure, leave the road as the aerial shows it.
 5. Untick the Sentinel-2 layer to see the aerial again.
 
-Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. A road that is only invisible in Sentinel-2 is not a temporal mismatch.
+Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. Don't delete a road only because it is too narrow to see in Sentinel-2.
 
 !!! note "Screenshot: the same place in NGI aerial and in Sentinel-2 false colour, with a new road visible only in the aerial"
 
