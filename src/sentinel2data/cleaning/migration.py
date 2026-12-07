@@ -239,8 +239,18 @@ def _renamed(what, values, renames, noun="row", note="") -> list[str]:
         if fids:
             count = f"{len(fids)} {noun}{'' if len(fids) == 1 else 's'}"
             extra = f", {note}" if note else ""
-            lines.append(f"{what} {old} -> {new} ({count}{extra}: fid {', '.join(map(str, fids))})")
+            lines.append(f"{what} {old} -> {new} ({count}{extra}: fid {_fid_list(fids)})")
     return lines
+
+
+FID_LIST_LIMIT = 10
+
+
+def _fid_list(fids: list[int]) -> str:
+    """The first ``FID_LIST_LIMIT`` fids, then how many more, so a big rename stays one short line."""
+    shown = ", ".join(map(str, fids[:FID_LIST_LIMIT]))
+    rest = len(fids) - FID_LIST_LIMIT
+    return f"{shown}, ... and {rest} more" if rest > 0 else shown
 
 
 def _v2_flag_key(key):
