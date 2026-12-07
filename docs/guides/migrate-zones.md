@@ -9,7 +9,7 @@ Follow this page when a detector, the packager or the package format has changed
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
 - The annotator's old zones, for example the folder they handed back. A zone can be a package from before the basemap choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `basemap` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
 - A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file.
-- A folder for the result that does not hold any of the annotator's zones yet. If it holds any, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
+- A folder for the result that does not hold any of the annotator's zones yet, unless you [resume a run](#fix-and-resume). If it holds any and you did not pass `--resume`, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
 
 Close every old zone in QGIS first. The command refuses a zone whose GeoPackage has a `-wal` file.
 
@@ -119,6 +119,16 @@ Refused zones, fix these in --old then rerun with --resume:
 
 The list holds every refused zone with each of its problems. The command exits with code 1 if it refused a zone, and 0 if it wrote them all.
 
-After you fix the refused zones, run the command again into a fresh `--out`. The summary names `--resume`, but that option does not exist yet. KEL-106 adds it. A rerun into the same `--out` stops at the start, because `--out` already holds the zones the first run wrote.
+## Fix and resume
 
-You can run the migration again whenever the code changes. A rerun from the same `--old` into a fresh `--out` gives the same zones.
+When the summary lists refused zones:
+
+1. Fix each listed problem in the zone's old copy in `--old`, as [Confirm or fix](#confirm-or-fix) describes.
+2. Close QGIS.
+3. Run the same command again with `--resume` added.
+
+With `--resume`, a zone whose folder is already in `--out` counts as done. The command skips it, leaves it as it is, and counts it in the summary, for example `Written 1, skipped 1 (already in --out), refused 0.` It migrates only the other zones. Repeat until the command exits with code 0.
+
+`--resume` does not check whether a written zone's old copy changed. To migrate a written zone again, delete its folder in `--out` and rerun with `--resume`.
+
+When the code changes, run the migration again into a fresh `--out`, without `--resume`. A rerun from the same `--old` into a fresh `--out` gives the same zones.
