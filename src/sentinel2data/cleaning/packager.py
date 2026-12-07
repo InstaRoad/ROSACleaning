@@ -378,6 +378,8 @@ def write_zone_gpkg(path, raw, tiles, basemap):
     path = Path(path)
     if path.exists():
         path.unlink()
+    # Road sources can carry a constant Z; the layers are declared 2D LineString.
+    raw = raw.set_geometry(shapely.force_2d(raw.geometry.array))
     raw.to_file(path, layer=RAW_LABELS_LAYER, driver="GPKG", geometry_type="LineString")
     editable_labels(raw).to_file(path, layer=LABELS_LAYER, driver="GPKG", geometry_type="LineString")
     tiles.to_file(path, layer=TILES_LAYER, driver="GPKG", geometry_type="Polygon")

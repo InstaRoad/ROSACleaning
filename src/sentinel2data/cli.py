@@ -1,11 +1,17 @@
 from pathlib import Path
-from typing import Annotated, List, Optional, Tuple
+from typing import TYPE_CHECKING, Annotated, List, Optional, Tuple
 import typer
 import yaml
 
 from sentinel2data.supplementary.roads import RoadVectorExtractor
 from sentinel2data.generator.config import EXCLUDED_ROAD_CLASSES
 from sentinel2data.generator.pipeline import make_rosa_pipeline
+
+if TYPE_CHECKING:
+    from sentinel2data.cleaning.allocation import ZoneCopy
+    from sentinel2data.cleaning.detectors import DetectorConfig
+    from sentinel2data.cleaning.migration import OldZone
+    from sentinel2data.cleaning.packager import ZoneInputs
 
 app = typer.Typer(help="ROSA Dataset CLI")
 
@@ -196,20 +202,22 @@ def migrate_zones(
         Optional[Path],
         typer.Option(help="Detector thresholds and toggles (default src/sentinel2data/configs/detectors.yaml)"),
     ] = None,
-    yes: Annotated[bool, typer.Option("--yes", help="Write without asking")] = False,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Keep the zones already in --out and migrate only the rest"),
+    ] = False,
 ):
     """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
 
     A package from before the basemap choice has its work carried into the CDNGI version, with the
-    basemap left as CDNGI, and gets a fresh Overture version. A zone with a problem is refused and not
-    written; the other zones are."""
+    basemap left as CDNGI, and gets a fresh Overture version. Each zone is written to --out as soon as
+    it passes. A zone with a problem is refused and not written, and the summary at the end lists what
+    to fix. After fixing them in --old, rerun with --resume to migrate only the zones not yet in --out."""
     import shutil
     import tempfile
-    from collections import defaultdict
 
     from sentinel2data.cleaning.allocation import ANNOTATORS
     from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
-    from sentinel2data.cleaning.migration import find_old_copies, migrate_zone
+    from sentinel2data.cleaning.migration import find_old_copies
 
     if annotator not in ANNOTATORS:
         raise typer.BadParameter(f"not one of {', '.join(ANNOTATORS)}", param_hint="--annotator")
@@ -222,62 +230,107 @@ def migrate_zones(
     zones, plan = _build_inputs(imagery_dir, allocation, overture)
     copies = [c for name in sorted(zones) for c in plan.copies(name) if c.annotator == annotator]
 
+    leftovers = [p for p in out.rglob(_pending_name("*")) if p.is_dir()] if out.is_dir() else []
+    for leftover in sorted(leftovers):
+        shutil.rmtree(leftover)
+        typer.echo(f"Deleted {leftover}, left by an interrupted run; its zone is migrated again")
+    done = [c for c in copies if (out / c.relative_dir).exists()]
+    if done and not resume:
+        raise typer.BadParameter(
+            f"already holds {len(done)} of {annotator}'s zones; pass --resume to keep them, or pick a fresh --out",
+            param_hint="--out",
+        )
+
     old_copies = find_old_copies(old, annotator)
-
-    problems = defaultdict(list)
+    refused: dict[str, list[str]] = {}
+    written = 0
     with tempfile.TemporaryDirectory(prefix="migrate-zones-") as staging:
-        migrations = {}
         for copy in copies:
+            if copy in done:
+                continue
             label = copy.relative_dir.as_posix()
-            found = old_copies.get(copy.zone, [])
-            if len(found) > 1:
-                problems[label].append(f"several old copies: {', '.join(key for key, _ in found)}")
-                continue
-            if found and isinstance(found[0][1], str):
-                problems[label].append(found[0][1])
-                continue
-            if (out / copy.relative_dir).exists():
-                problems[label].append(f"{out / copy.relative_dir} already exists; pick a fresh --out")
-                continue
-            old_zone = found[0][1] if found else None
-            assert not isinstance(old_zone, str)
-            migration = migrate_zone(
-                zones[copy.zone], old_zone, Path(staging) / copy.relative_dir.parent,
-                config, roads_path=roads, dataset_dir=dataset_dir, overture_path=overture.expanduser(),
+            problems = _migrate_one(
+                copy, zones[copy.zone], old_copies.get(copy.zone, []), Path(staging), out, config,
+                roads_path=roads, dataset_dir=dataset_dir, overture_path=overture.expanduser(),
             )
-            problems[label] += migration.problems
-            migrations[label] = migration
-            typer.echo(f"{label}:")
-            for line in migration.report():
-                typer.echo(f"  {line}")
+            if problems:
+                refused[label] = problems
+                for problem in problems:
+                    typer.echo(f"Refused {label}: {problem}", err=True)
+            else:
+                written += 1
+                typer.echo(f"Wrote {out / copy.relative_dir}")
 
-        refused = {label: p for label, p in problems.items() if p}
-        for label, zone_problems in refused.items():
-            for problem in zone_problems:
-                typer.echo(f"Refused {label}: {problem}", err=True)
-            migrations.pop(label, None)
-        if refused:
-            typer.echo(f"{len(refused)} zone(s) refused and not written to {out}", err=True)
-        if not migrations:
-            raise typer.Exit(1)
-        if not yes and not typer.confirm(f"Write {len(migrations)} zone(s) to {out}?", default=False):
-            typer.echo("Nothing written.")
-            raise typer.Exit(1)
-        # Copy every zone next to its place first, then rename them all in,
-        # so a failed copy leaves nothing in --out.
-        pending = {label: (out / label).with_name(f".{Path(label).name}.migrating") for label in migrations}
-        try:
-            for label, migration in migrations.items():
-                shutil.copytree(migration.staged.root, pending[label])
-        except BaseException:
-            for partial in pending.values():
-                shutil.rmtree(partial, ignore_errors=True)
-            raise
-        for label, partial in pending.items():
-            partial.rename(out / label)
-            typer.echo(f"Wrote {out / label}")
-        if refused:
-            raise typer.Exit(1)
+    typer.echo(f"Written {written}, skipped {len(done)} (already in --out), refused {len(refused)}.", err=True)
+    if refused:
+        typer.echo("Refused zones, fix these in --old then rerun with --resume:", err=True)
+        for label, problems in refused.items():
+            typer.echo(f"  {label}:", err=True)
+            for problem in problems:
+                typer.echo(f"    - {problem}", err=True)
+        raise typer.Exit(1)
+
+
+def _pending_name(zone_folder: str) -> str:
+    """The hidden name a zone folder is copied into ``--out`` under before it
+    is renamed into place. ``"*"`` gives the glob for every leftover."""
+    return f".{zone_folder}.migrating"
+
+
+def _migrate_one(
+    copy: "ZoneCopy",
+    zone: "ZoneInputs",
+    old_candidates: "list[tuple[str, OldZone | str]]",
+    staging: Path,
+    out: Path,
+    config: "DetectorConfig",
+    *,
+    roads_path: Path,
+    dataset_dir: Path,
+    overture_path: Path,
+) -> list[str]:
+    """Migrate ``copy`` of ``zone`` from its one old copy in ``old_candidates``
+    (none for a fresh build) through ``staging`` and, if it has no problems,
+    write it to ``out``. Returns its problems. The staged folder is deleted
+    either way."""
+    import shutil
+
+    from sentinel2data.cleaning.migration import migrate_zone
+
+    if len(old_candidates) > 1:
+        return [f"several old copies: {', '.join(key for key, _ in old_candidates)}"]
+    old_zone = old_candidates[0][1] if old_candidates else None
+    if isinstance(old_zone, str):
+        return [old_zone]
+    migration = migrate_zone(
+        zone, old_zone, staging / copy.relative_dir.parent, config,
+        roads_path=roads_path, dataset_dir=dataset_dir, overture_path=overture_path,
+    )
+    typer.echo(f"{copy.relative_dir.as_posix()}:")
+    for line in migration.report():
+        typer.echo(f"  {line}")
+    try:
+        if migration.problems:
+            return migration.problems
+        _write_zone(migration.staged.root, out / copy.relative_dir)
+        return []
+    finally:
+        shutil.rmtree(migration.staged.root, ignore_errors=True)
+
+
+def _write_zone(staged: Path, target: Path) -> None:
+    """Copy ``staged`` to ``target`` under its hidden pending name, then
+    rename it into place, so ``target`` is complete whenever it exists. A
+    partial copy is removed when the copy fails."""
+    import shutil
+
+    pending = target.with_name(_pending_name(target.name))
+    try:
+        shutil.copytree(staged, pending)
+    except BaseException:
+        shutil.rmtree(pending, ignore_errors=True)
+        raise
+    pending.rename(target)
 
 
 ZONES_DIR_HELP = "Directory `build-zones` wrote, or any folder under it; zone folders are found at any depth"
