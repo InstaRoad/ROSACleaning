@@ -52,8 +52,7 @@ def _answer(request: dict) -> dict:
                 annotator=request["annotator"],
             )
             answer["deleted"] = list(deleted)
-            # Walk on to the next item in order, done or not.
-            review.go_past(gpkg, review.FLAGS_LAYER, request["fid"], queue_filter)
+            _after_decision(gpkg, review.FLAGS_LAYER, request, queue_filter)
         case "review_tile":
             review.review_tile(
                 gpkg,
@@ -61,7 +60,7 @@ def _answer(request: dict) -> dict:
                 annotator=request["annotator"],
                 note=request.get("note"),
             )
-            review.go_past(gpkg, review.TILES_LAYER, request["fid"], queue_filter)
+            _after_decision(gpkg, review.TILES_LAYER, request, queue_filter)
         case "previous":
             answer["moved"] = review.go_back(gpkg, queue_filter) is not None
         case "next":
@@ -77,6 +76,13 @@ def _answer(request: dict) -> dict:
         case op:
             raise ValueError(f"unknown op {op!r}")
     return answer | {"state": _state(gpkg, queue_filter)}
+
+
+def _after_decision(gpkg, layer, request, queue_filter):
+    """Walk on to the next item in order, done or not. With ``stay``, for an
+    item the annotator picked on the map, stay on the decided item instead."""
+    move = review.stay_on if request.get("stay") else review.go_past
+    move(gpkg, layer, request["fid"], queue_filter)
 
 
 def _state(gpkg, queue_filter) -> dict:

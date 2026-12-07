@@ -1,10 +1,12 @@
 """The docked review queue panel: one key per decision, over the review
 service. It holds no review logic: every key sends one request and the panel
 shows the state that comes back. Its road tools edit the labels layer in
-QGIS's edit buffer (see ``roads``)."""
+QGIS's edit buffer (see ``roads``). Its chip keys step through the chips
+overlay, which stands apart from the review (see ``chips``)."""
 
 from qgis.core import QgsApplication, QgsTolerance
 from qgis.PyQt.QtCore import QEvent, Qt, QTimer
+from qgis.PyQt.QtGui import QCursor
 from qgis.PyQt.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -14,14 +16,15 @@ from qgis.PyQt.QtWidgets import (
     QGridLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from . import roads
+from . import chips, roads
 from .client import ReviewClient, ServiceError
-from .zone import BASEMAPS, LABELS, HandEditsNotSaved, Zone
+from .zone import BASEMAPS, LABELS, TILES, HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
 # What it does is a decision for a flag, "tile", or one of MOVES.
@@ -44,6 +47,17 @@ MOVES = ("previous", "next", "back", "forward")
 
 # Turns the Sentinel-2 RGB on or off.
 S2_KEY = "S"
+
+# The map tool that picks the flag or tile clicked on the map and offers its
+# decisions at the mouse. An item picked so stays current after its decision
+# and the map stays put, for working through a zone tile by tile.
+MARK_KEY = "M"
+
+# Chip key -> button label. The keys sit side by side on the keyboard: back
+# a chip, mark it done and go on, or go on without marking.
+CHIP_KEYS = {"G": "Previous chip", "H": "Chip done", "J": "Next chip"}
+# Mark on map's menu choices for the chip under the click.
+CHIP_DONE, CHIP_NOT_DONE = "chip done", "chip not done"
 
 # Road tool key -> button label. Cut and pick are map tools; keep and delete
 # act on the picked labels rows.
@@ -89,6 +103,13 @@ class ReviewPanel(QDockWidget):
         self._draw_tool = None
         self.zone: Zone | None = None
         self.state: dict | None = None
+        # The (kind, fid) of the item last picked on the map with Mark on
+        # map, while it is the current item.
+        self._picked: tuple[str, int] | None = None
+        # The zone's chips overlay, once its file exists, and the chip the
+        # annotator is on.
+        self.overlay: chips.Chips | None = None
+        self.chip: int | None = None
 
         body = QWidget()
         body.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -151,6 +172,24 @@ class ReviewPanel(QDockWidget):
             buttons.addWidget(button, n // 2, n % 2)
             self.buttons[key] = button
         layout.addLayout(buttons)
+        self.mark_button = QPushButton(f"Mark on map ({MARK_KEY})")
+        self.mark_button.setCheckable(True)
+        self.mark_button.clicked.connect(lambda _=False: self.mark())
+        layout.addWidget(self.mark_button)
+
+        # Chips: step through every kept tile a chip at a time.
+        layout.addWidget(QLabel("<b>Chips</b>"))
+        self.chip_label = QLabel()
+        self.chip_label.setWordWrap(True)
+        layout.addWidget(self.chip_label)
+        chip_buttons = QGridLayout()
+        self.chip_buttons = {}
+        for n, (key, text) in enumerate(CHIP_KEYS.items()):
+            button = QPushButton(f"{text} ({key})")
+            button.clicked.connect(lambda _=False, k=key: self.chip_key(k))
+            chip_buttons.addWidget(button, 0, n)
+            self.chip_buttons[key] = button
+        layout.addLayout(chip_buttons)
 
         self.note = QLineEdit()
         self.note.setPlaceholderText(
@@ -160,7 +199,7 @@ class ReviewPanel(QDockWidget):
         layout.addWidget(self.note)
 
         self.show_s2 = QCheckBox(f"Sentinel-2 RGB over the aerial ({S2_KEY})")
-        self.show_s2.toggled.connect(lambda _: self._show())
+        self.show_s2.toggled.connect(lambda _: self._show(zoom=self._picked is None))
         layout.addWidget(self.show_s2)
 
         # Road tools: cut a road with one click, pick a piece, keep or delete it.
@@ -191,8 +230,10 @@ class ReviewPanel(QDockWidget):
             self.tools = {
                 "C": roads.ClickTool(canvas, self._cut_at),
                 "P": roads.ClickTool(canvas, self._pick_at),
+                MARK_KEY: roads.ClickTool(canvas, self._mark_at),
             }
             canvas.mapToolSet.connect(self._tool_changed)
+        self.tool_buttons = {**self.road_buttons, MARK_KEY: self.mark_button}
 
         filters = QFormLayout()
         self.filters = {}
@@ -240,13 +281,20 @@ class ReviewPanel(QDockWidget):
             return super().eventFilter(watched, event)
         key = event.text().upper()
         if event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier or (
-            key not in ACTIONS and key not in ROAD_KEYS and key != S2_KEY
+            key not in ACTIONS
+            and key not in ROAD_KEYS
+            and key not in CHIP_KEYS
+            and key not in (S2_KEY, MARK_KEY)
         ):
             return super().eventFilter(watched, event)
         event.accept()
         if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
             if key == S2_KEY:
                 self.show_s2.toggle()
+            elif key == MARK_KEY:
+                self.mark()
+            elif key in CHIP_KEYS:
+                self.chip_key(key)
             elif key in ROAD_KEYS:
                 self.road(key)
             else:
@@ -274,6 +322,10 @@ class ReviewPanel(QDockWidget):
                 box.addItem(reason, reason)
             box.blockSignals(False)
         self.state = None
+        self._picked = None
+        self.overlay, self.chip = None, None
+        if zone is not None:
+            self._open_chips(create=False)
         self.zone_label.setText(
             f"<b>{zone.name}</b>" if zone else "Open a zone project (<zone>.qgs)."
         )
@@ -303,6 +355,192 @@ class ReviewPanel(QDockWidget):
         self.client.close()
         self.bind(zone)
         self._say(f"Basemap is now {BASEMAP_NAMES[basemap]}.")
+
+    def mark(self):
+        """Switch to the Mark on map tool."""
+        if self.zone is None or MARK_KEY not in self.tools:
+            return
+        self.canvas.setMapTool(self.tools[MARK_KEY])
+        self._say(
+            "Click a flag, or a tile away from its flags, then pick its decision. "
+            "The map stays where it is."
+        )
+
+    def _mark_at(self, map_point):
+        """Make the flag or tile clicked on the map the current item, without
+        moving the map, and offer its decisions at the mouse. Away from flags,
+        the menu also marks the chip under the click, when there are chips."""
+        if self.zone is None or self.state is None:
+            return
+        labels = self.zone.project.mapLayer(LABELS)
+        point = self.tools[MARK_KEY].toLayerCoordinates(labels, map_point)
+        tolerance = QgsTolerance.vertexSearchRadius(labels, self.canvas.mapSettings())
+        hit = self.zone.item_at(point, tolerance)
+        chip = None
+        if self.overlay is not None and (hit is None or hit[0] == "tile"):
+            chip = self.overlay.at(point)
+        if hit is None and chip is None:
+            self._say("No flag or tile there.", error=True)
+            return
+        entry = None
+        if hit is not None:
+            layer_kind, fid = hit
+            entry = next(
+                (
+                    e
+                    for e in self._entries
+                    if e[1] == fid and (e[0] == "tile") == (layer_kind == "tile")
+                ),
+                None,
+            )
+            if entry is None and chip is None:
+                self._say(
+                    f"Flag #{fid} is not in this queue: its detector is hidden, or "
+                    "a filter leaves it out."
+                    if layer_kind == "flag"
+                    else "That tile is not in this queue: only kept tiles are "
+                    "reviewed, and a filter may leave tiles out.",
+                    error=True,
+                )
+                return
+        # The chips stand apart from the queue: a click on a chip moves the
+        # queue to its tile only when a tile decision is picked.
+        if entry is not None and chip is None and not self._pick(entry):
+            return
+        choice = self._choose(entry[0] if entry else None, chip)
+        if choice in (CHIP_DONE, CHIP_NOT_DONE):
+            self._mark_chip(chip, choice == CHIP_DONE)
+        elif choice is not None:
+            if chip is not None and not self._pick(entry):
+                return
+            self.act(choice)
+
+    def _pick(self, entry: list) -> bool:
+        """Make queue entry ``entry``, clicked on the map, the current item."""
+        kind, fid, name, _ = entry
+        if not self._send("go_to", zoom=False, kind=kind, fid=fid):
+            return False
+        self._picked = (kind, fid)
+        name = f"tile {name}" if kind == "tile" else f"#{fid} {name}"
+        self._say(f"Picked {name}. Pick its decision, or press its key.")
+        return True
+
+    def decision_menu(self, kind: str | None, chip: int | None = None) -> QMenu:
+        """The decisions on an item of ``kind``, each named with its key, after
+        marking ``chip`` done or not, when the click is on one."""
+        menu = QMenu(self)
+        if chip is not None:
+            if self.overlay.is_done(chip):
+                menu.addAction("Chip not done").setData(CHIP_NOT_DONE)
+            else:
+                menu.addAction("Chip done (H)").setData(CHIP_DONE)
+            if kind is not None:
+                menu.addSeparator()
+        for key, (text, kinds, what) in ACTIONS.items():
+            if kind is not None and kind in kinds and what not in MOVES:
+                menu.addAction(f"{text} ({key})").setData(key)
+        return menu
+
+    def _choose(self, kind: str | None, chip: int | None) -> str | None:
+        """Ask at the mouse which decision to make on the picked item. None
+        when the annotator closes the menu; the item's keys still work."""
+        chosen = self.decision_menu(kind, chip).exec(QCursor.pos())
+        return chosen.data() if chosen is not None else None
+
+    def chip_key(self, key: str):
+        """Run chip key ``key``: step back or on a chip, or mark the chip done
+        and step on. The first key shows the first chip not done, so no chip
+        is marked before the annotator has seen it."""
+        if self.zone is None or not self._open_chips(create=True):
+            return
+        if self.chip is None:
+            first = self.overlay.first_not_done()
+            self.chip = first if first is not None else self.overlay.order[0]
+            self._show_chip()
+            self._say(f"On {self.overlay.name(self.chip)}. H when it is checked.")
+            return
+        if key == "H" and not self._write_chip(self.chip, True):
+            return
+        step = self.overlay.step(self.chip, -1 if key == "G" else 1)
+        if step is None:
+            self._render_chip()
+            self._say(
+                "That was the zone's last chip."
+                if key != "G"
+                else "That is the zone's first chip."
+            )
+            return
+        self.chip = step
+        self._show_chip()
+        self._say("")
+
+    def _mark_chip(self, chip: int, done: bool):
+        """Mark ``chip``, picked on the map, done or not, without moving the map."""
+        if self._write_chip(chip, done):
+            self.chip = chip
+            self.overlay.select(chip)
+            self._render_chip()
+            self._say(
+                f"Marked {self.overlay.name(chip)} {'done' if done else 'not done'}."
+            )
+
+    def _write_chip(self, chip: int, done: bool) -> bool:
+        try:
+            self.overlay.mark(chip, done, self.annotator)
+        except chips.ChipsError as exc:
+            self._say(str(exc), error=True)
+            return False
+        return True
+
+    def _open_chips(self, create: bool) -> bool:
+        """Open the zone's chips overlay, writing its file first with
+        ``create``. Whether the overlay is open."""
+        if self.overlay is None:
+            try:
+                self.overlay = chips.Chips.open(
+                    self.zone.project,
+                    self.zone.gpkg,
+                    self.zone.project.mapLayer(TILES),
+                    create=create,
+                )
+            except chips.ChipsError as exc:
+                self._say(str(exc), error=True)
+                return False
+            if self.overlay is not None and not self.overlay.order:
+                self.overlay = None
+                self._say("This zone has no kept tiles to cut into chips.", error=True)
+        self._render_chip()
+        return self.overlay is not None
+
+    def _show_chip(self):
+        """Zoom to the current chip, with a margin, and select it."""
+        node = self.zone.project.layerTreeRoot().findLayer(self.overlay.layer.id())
+        if node is not None:
+            node.setItemVisibilityChecked(True)
+        self.overlay.select(self.chip)
+        extent = self.overlay.extent(self.chip)
+        margin = 0.05 * max(extent.width(), extent.height())
+        self.zone.zoom(self.canvas, extent.buffered(margin))
+        self._render_chip()
+        self.body.setFocus()
+
+    def _render_chip(self):
+        overlay = self.overlay
+        for button in self.chip_buttons.values():
+            button.setEnabled(self.zone is not None)
+        if overlay is None:
+            self.chip_label.setText(
+                "Press H to check the kept tiles chip by chip."
+                if self.zone is not None
+                else ""
+            )
+            return
+        done, total = overlay.counts()
+        here = ""
+        if self.chip is not None:
+            mark = "done" if overlay.is_done(self.chip) else "not done"
+            here = f"On {overlay.name(self.chip)}, {mark}. "
+        self.chip_label.setText(f"{here}{done}/{total} chips done.")
 
     def road(self, key: str):
         """Run road tool ``key``: switch to the cut or pick map tool, or keep
@@ -356,7 +594,7 @@ class ReviewPanel(QDockWidget):
 
     def _tool_changed(self, tool, *_):
         for key, own in self.tools.items():
-            self.road_buttons[key].setChecked(tool is own)
+            self.tool_buttons[key].setChecked(tool is own)
         if tool is not self._draw_tool or tool is None:
             self._drawing = False
         self.road_buttons["L"].setChecked(self._drawing)
@@ -486,26 +724,50 @@ class ReviewPanel(QDockWidget):
             self._say(f"{key} does not apply to {_kind_name(kind)}.", error=True)
             return
         if what in MOVES:
+            self._picked = None
             self._send(what)
             return
         assert item is not None  # only previous acts with no item
+        # An item picked on the map stays current, and the map stays put.
+        stay = self._picked == (kind, item["fid"])
         if what == "tile":
             note = self.note.text().strip() or None
-            if self._send("review_tile", writes=True, fid=item["fid"], note=note):
+            sent = self._send(
+                "review_tile",
+                writes=True,
+                zoom=not stay,
+                fid=item["fid"],
+                note=note,
+                stay=stay,
+            )
+            if sent:
                 self.note.clear()
         else:
-            self._send("decide", writes=True, fid=item["fid"], decision=what)
+            sent = self._send(
+                "decide",
+                writes=True,
+                zoom=not stay,
+                fid=item["fid"],
+                decision=what,
+                stay=stay,
+            )
+        if sent and stay:
+            name = f"Tile {item['tile_id']}" if kind == "tile" else f"#{item['fid']}"
+            done = "reviewed" if what == "tile" else what
+            self._say(f"Marked {name} {done}. {self.message.text()}".strip())
 
     def _jump(self, index: int):
         """Go to the item picked in the jump list."""
         if self.zone is None or not 0 <= index < len(self._entries):
             return
         kind, fid, _, _ = self._entries[index]
+        self._picked = None
         self._send("go_to", kind=kind, fid=fid)
 
-    def _send(self, op: str, writes: bool = False, **args) -> bool:
-        """Send one request and show the state it answers with. A write saves
-        the annotator's open edits first and reloads the layers after."""
+    def _send(self, op: str, writes: bool = False, zoom: bool = True, **args) -> bool:
+        """Send one request and show the state it answers with, zooming to
+        the current item unless ``zoom`` is False. A write saves the
+        annotator's open edits first and reloads the layers after."""
         if self.zone is None:
             return False
         if writes:
@@ -543,7 +805,7 @@ class ReviewPanel(QDockWidget):
         else:
             self._say("")
         self._render()
-        self._show()
+        self._show(zoom)
         return True
 
     def _filter(self) -> dict:
@@ -553,11 +815,13 @@ class ReviewPanel(QDockWidget):
             if box.currentData() is not None
         }
 
-    def _show(self):
+    def _show(self, zoom: bool = True):
         if not self.isVisible():
             return
         if self.zone is not None and self.state is not None:
-            self.zone.show(self.canvas, self.state["item"], self.show_s2.isChecked())
+            self.zone.show(
+                self.canvas, self.state["item"], self.show_s2.isChecked(), zoom
+            )
             fix = self.state.get("fix")
             self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
         self.body.setFocus()
@@ -572,6 +836,8 @@ class ReviewPanel(QDockWidget):
         for key, (_, kinds, _) in ACTIONS.items():
             self.buttons[key].setEnabled(state is not None and kind in kinds)
         self.note.setEnabled(kind == "tile")
+        self.mark_button.setEnabled(state is not None and MARK_KEY in self.tools)
+        self._render_chip()
         self._render_jump(state)
         for key, button in self.road_buttons.items():
             button.setEnabled(

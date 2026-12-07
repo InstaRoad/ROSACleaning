@@ -15,6 +15,8 @@ from qgis.core import (
     QgsCoordinateTransform,
     QgsFeatureRequest,
     QgsFillSymbol,
+    QgsGeometry,
+    QgsPointXY,
     QgsProject,
     QgsRectangle,
     QgsVectorLayer,
@@ -220,9 +222,10 @@ class Zone:
         self._highlights.clear()
         self.highlighted.clear()
 
-    def show(self, canvas, item: dict | None, show_s2: bool):
+    def show(self, canvas, item: dict | None, show_s2: bool, zoom: bool = True):
         """Zoom ``canvas`` to the item's extent, select its feature, and turn
-        on the layers an annotator needs to judge it."""
+        on the layers an annotator needs to judge it. With ``zoom`` False the
+        map stays where it is, for an item the annotator picked on it."""
         root = self.project.layerTreeRoot()
         for layer_id in ALWAYS_SHOWN:
             node = root.findLayer(layer_id)
@@ -246,7 +249,46 @@ class Zone:
                 # it: each flags layer shows one geometry type of the table.
                 request = QgsFeatureRequest(item["fid"]).setNoAttributes()
                 layer.selectByIds([f.id() for f in layer.getFeatures(request)])
-        canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
+        if zoom:
+            canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
+        canvas.refresh()
+
+    def item_at(self, point: QgsPointXY, tolerance: float) -> tuple[str, int] | None:
+        """The flag or tile under ``point``, in the zone's CRS, as ``("flag",
+        fid)`` or ``("tile", fid)``: the nearest point flag within
+        ``tolerance``, else the smallest area flag within it, else the tile
+        that holds the point. A flag wins over the tile it lies in."""
+        here = QgsGeometry.fromPointXY(point)
+        near = QgsRectangle(
+            point.x() - tolerance,
+            point.y() - tolerance,
+            point.x() + tolerance,
+            point.y() + tolerance,
+        )
+
+        def within(layer_id, distance):
+            layer = self.project.mapLayer(layer_id)
+            if not isinstance(layer, QgsVectorLayer):
+                return []
+            request = QgsFeatureRequest().setFilterRect(near).setNoAttributes()
+            return [
+                f
+                for f in layer.getFeatures(request)
+                if f.hasGeometry() and f.geometry().distance(here) <= distance
+            ]
+
+        if points := within(FLAG_POINTS, tolerance):
+            best = min(points, key=lambda f: (f.geometry().distance(here), f.id()))
+            return "flag", best.id()
+        if areas := within(FLAG_AREAS, tolerance):
+            return "flag", min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
+        if tiles := within(TILES, 0):
+            return "tile", min(f.id() for f in tiles)
+        return None
+
+    def zoom(self, canvas, extent: QgsRectangle):
+        """Zoom ``canvas`` to ``extent``, given in the zone's CRS."""
+        canvas.setExtent(self._on_canvas(canvas, extent))
         canvas.refresh()
 
     def _on_canvas(self, canvas, extent: QgsRectangle) -> QgsRectangle:

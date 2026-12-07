@@ -131,6 +131,30 @@ def test_a_decision_on_the_last_item_goes_to_the_first_not_done(zone):
     assert answer["state"]["item"]["fid"] == queue[0].fid
 
 
+def test_a_decision_with_stay_stays_on_the_item_picked_on_the_map(zone):
+    queue = review.build_queue(zone)
+    flag = next(i for i in queue if i.kind == "flag")
+    tile = next(i for i in queue if i.kind == "tile")
+    ask(zone, "go_to", kind=flag.kind, fid=flag.fid)
+
+    decided = ask(
+        zone,
+        "decide",
+        fid=flag.fid,
+        decision="not_defect",
+        annotator="Thandi",
+        stay=True,
+    )
+    assert decided["state"]["item"]["fid"] == flag.fid
+    assert decided["state"]["item"]["decision"] == "not_defect"
+    reviewed = ask(zone, "review_tile", fid=tile.fid, annotator="Thandi", stay=True)
+    assert (reviewed["state"]["item"]["kind"], reviewed["state"]["item"]["fid"]) == (
+        "tile",
+        tile.fid,
+    )
+    assert reviewed["state"]["item"]["reviewed"] is True
+
+
 def test_reviewing_a_tile_stores_the_note_under_the_filter_given(zone):
     tile = review.build_queue(zone, review.QueueFilter(kind="tile"))[0]
     answer = ask(

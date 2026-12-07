@@ -10,7 +10,7 @@ _Avoid_: Region, area, sample
 
 **Tile**:
 A 512×512 px (10 m) square cut from a zone, together with its labels. It is the unit the dataset ships in.
-_Avoid_: Image, patch, chip
+_Avoid_: Image, patch, chip (a chip is a 16th of a tile)
 
 **Split**:
 The train, val or test partition. Splits are assigned per zone, so all tiles of a zone share a split.
@@ -178,6 +178,10 @@ _Avoid_: Review server, review API
 **Review position**:
 The queue item an annotator stepped to by going back or forward, stored in the zone GeoPackage so that reopening the zone resumes there. A decision clears it, and the queue then continues at the first item not done.
 _Avoid_: Cursor, bookmark
+
+**Chip**:
+One of the 16 squares, 4 across and 4 down, that the review panel cuts a kept tile into, so an annotator can check the tile a square at a time and mark each one done. Chips are a viewing aid kept in their own file beside the zone GeoPackage. They are not part of the dataset or the review queue.
+_Avoid_: Subtile, cell
 
 **Hidden detector**:
 A detector whose flags the review queue and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.

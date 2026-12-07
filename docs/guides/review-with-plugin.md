@@ -37,7 +37,7 @@ The panel shows, from top to bottom:
 - the item's place in the queue, for example "Item 4 of 37"
 - the jump list, which lists every item in the queue. See [Jump to an item](#jump-to-an-item)
 - progress: items done, flags decided, kept tiles reviewed, and how many flags are marked `needs_qgis`
-- one button per key, the tile note field, the Sentinel-2 checkbox, the road tools, the filters and **Reload queue**
+- one button per key, **Mark on map**, the **Chips** buttons, the tile note field, the Sentinel-2 checkbox, the road tools, the filters and **Reload queue**
 
 For each item, the map zooms to it and selects it. A flag gets a 50 m margin on every side. A tile fills the view. A selected area flag or tile is drawn as a yellow outline with no fill, so you can see the imagery inside it.
 
@@ -81,6 +81,46 @@ A jump writes no decision. Your next decision takes you on to the item after the
 On each item, the panel turns these layers back on: NGI aerial, raw labels, labels, both flag layers and tiles. A layer you hid comes back on the next item. The Sentinel-2 RGB starts off and follows the checkbox and `S`. It lies above the aerial imagery, so while it is on, it hides the aerial imagery.
 
 !!! note "Screenshot: the panel's filters set to one flag type, with the hidden detectors line below them"
+
+## Mark items on the map
+
+To work through a zone tile by tile instead of in queue order, decide each item where you see it on the map.
+
+1. Press `M`, or click **Mark on map**.
+2. Click a flag on the map. A menu of its decisions opens at the mouse: **Real**, **Not a defect** and **Needs QGIS** for a flag, or **Accept**, **Reject** and **Needs QGIS** for a proposal.
+3. Pick one. It is written exactly as if you had pressed its key.
+
+The map stays where it is. The panel stays on the item you marked and says, for example, "Marked #12 not_defect." A flag decided `real` or `not_defect` turns grey, so the flags left in the tile keep their colour. Click the next flag.
+
+When the tile's flags are done, click inside the tile away from its flags and pick **Reviewed**. A click inside an area flag picks that flag, not the tile.
+
+Press Esc to close the menu without deciding. The item you clicked stays the current one, and its key still decides it without moving the map. Use this for an `additional_reference_road` flag with no proposal: press `L` to draw the road, then press `R`.
+
+A flag the queue leaves out cannot be marked, and the panel says why: its detector is hidden, or a filter excludes it. To leave the map tool, choose another, such as **Pan Map**.
+
+The queue order still works alongside it. `,`, `.`, `B`, `F` and the jump list return to it, and decisions after that walk on and zoom as usual.
+
+!!! note "Screenshot: the decision menu open over a flag, with decided flags grey around it"
+
+## Check tiles chip by chip
+
+The **Chips** buttons cut every kept tile into 16 chips, 4 across and 4 down, and step through them one at a time. On a full 1280 m tile, each chip is 320 m square. Use them to sweep a tile without missing a part of it.
+
+The chips are a viewing aid, separate from the review. Marking a chip done does not mark its tile reviewed, decide a flag or move the queue. They are saved in their own file, `<zone>_chips.gpkg`, beside the zone GeoPackage in the version's folder (`cdngi/` or `overture/`), never in the zone GeoPackage. Each version has its own chips.
+
+1. Press `H`, or click **Chip done**. The first time, the panel writes the chips file, adds a **Chips** layer to the project, and zooms to the first chip not done. It marks nothing yet.
+2. Check the chip. Fix what you find, and decide its flags with `M`, which leaves the map where it is.
+3. Press `H`. The chip is marked done and gets a see-through green fill, and the panel zooms to the next chip.
+
+Chips go in the queue's tile order, row by row from the zone's north-west corner. Inside a tile they are numbered 1 to 16 from its north-west corner, row by row, and each shows its number on the map. `J` goes to the next chip and `G` to the previous one, without marking. The panel shows where you are, for example "On chip 7 of 16 in tile r2c3, not done. 41/640 chips done."
+
+When the last chip of a tile is done, mark the tile itself reviewed with `T` as before, if you want it counted in the queue's progress.
+
+To mark one chip without stepping to it, press `M` and click the chip away from flags. The menu offers **Chip done**, or **Chip not done** on a chip already done, above the tile's own **Reviewed**. A chip choice leaves the map and the queue where they are.
+
+The chips file is saved the moment you mark a chip. Save the project once to keep the **Chips** layer in it. Otherwise, the panel adds the layer again the next time you open the zone.
+
+!!! note "Screenshot: a tile cut into 16 chips, the first few washed green as done"
 
 
 ## Check the fix before you press `R`
@@ -201,6 +241,10 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `B` | Any | Back to the nearest earlier item that is not done |
 | `F` | Any | Forward to the nearest later item that is not done |
 | `S` | Any | Sentinel-2 RGB on or off |
+| `M` | Any | Mark on map: click a flag or kept tile, then pick its decision. See [Mark items on the map](#mark-items-on-the-map) |
+| `H` | Any | Chip done, then on to the next chip. The first press shows the first chip not done. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
+| `J` | Any | Next chip, without marking |
+| `G` | Any | Previous chip, without marking |
 
 Each key also has a button in the panel. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." The panel ignores keys pressed with Ctrl, Alt or Shift, and QGIS gets them.
 
@@ -252,14 +296,14 @@ Every write records your computer account's full name as the annotator. If the a
 
 To change a decision:
 
-1. Pick the item in the jump list, or press `,` until you reach it.
-2. Press the key for the new decision.
+1. Pick the item in the jump list, or press `,` until you reach it. Or press `M` and click it on the map.
+2. Press the key for the new decision, or pick it from the menu.
 
 The panel undoes the old decision first. A road the old `R` deleted comes back, and a connector you accepted turns back into a proposal. A road you edited in QGIS after the old decision keeps your edit.
 
 `,`, `.`, `B`, `F` and the jump list write no decision.
 
-After a decision, the panel goes to the next item in queue order, even one that is already done. So after you change a decision, you carry on through the items after it. Press `F` to skip ahead to the next item that is not done. After the last item, the panel goes to the first item that is not done, or says that every item is done.
+After a decision, the panel goes to the next item in queue order, even one that is already done. The exception is an item you marked on the map, where the panel stays. So after you change a decision, you carry on through the items after it. Press `F` to skip ahead to the next item that is not done. After the last item, the panel goes to the first item that is not done, or says that every item is done.
 
 ## Items that need QGIS
 

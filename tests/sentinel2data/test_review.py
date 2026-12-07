@@ -699,6 +699,19 @@ def test_going_to_an_item_stores_it_as_the_position_until_a_decision(zone):
         review.go_to(zone, "tile", tile.fid, review.QueueFilter(kind="flag"))
 
 
+def test_staying_on_a_decided_item_keeps_it_current_unless_it_left_the_queue(zone):
+    queue = review.build_queue(zone)
+    review.decide_flag(zone, queue[2].fid, "not_defect", annotator="Thandi")
+    stayed = review.stay_on(zone, review.FLAGS_LAYER, queue[2].fid)
+    assert (stayed.fid, stayed.decision) == (queue[2].fid, "not_defect")
+    assert review.current_item(zone) == stayed
+    # A tile the filter leaves out clears the position: the first not done.
+    tile = next(i for i in queue if i.kind == "tile")
+    stubs = review.QueueFilter(flag_type="stub")
+    assert review.stay_on(zone, review.TILES_LAYER, tile.fid, stubs) is None
+    assert review.current_item(zone) == queue[0]
+
+
 def test_going_back_under_a_filter_steps_through_the_filtered_queue(zone):
     tiles = review.QueueFilter(kind="tile")
     first, second = kept_tiles(zone)
