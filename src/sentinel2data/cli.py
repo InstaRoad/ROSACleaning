@@ -203,6 +203,7 @@ def migrate_zones(
     basemap left as CDNGI, and gets a fresh Overture version. Each zone is written to --out as soon as
     it passes. A zone with a problem is refused and not written, and the summary at the end lists what
     to fix. --out must not hold any of the annotator's zones yet."""
+    import shutil
     import tempfile
 
     from sentinel2data.cleaning.allocation import ANNOTATORS
@@ -220,6 +221,9 @@ def migrate_zones(
     zones, plan = _build_inputs(imagery_dir, allocation, overture)
     copies = [c for name in sorted(zones) for c in plan.copies(name) if c.annotator == annotator]
 
+    for leftover in sorted(out.rglob(".*.migrating")) if out.is_dir() else []:
+        shutil.rmtree(leftover)
+        typer.echo(f"Deleted {leftover}, left by an interrupted run; its zone is migrated again")
     done = [c for c in copies if (out / c.relative_dir).exists()]
     if done:
         raise typer.BadParameter(

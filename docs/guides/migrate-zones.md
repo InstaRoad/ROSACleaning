@@ -106,7 +106,7 @@ This case is a warning. It is listed in the summary and does not stop the run:
 
 - **A changed row with no `annotator`.** A `modified`, `added` or `deleted` row, or a piece of a split, has no annotator. The row is carried as it is.
 
-A zone with no problems is written to `<out>/<code>/<folder>/<zone>/` as soon as it passes, before the next zone starts, and the command prints `Wrote <path>`. If the run crashes or you stop it, the zones already written stay.
+A zone with no problems is written to `<out>/<code>/<folder>/<zone>/` as soon as it passes, before the next zone starts, and the command prints `Wrote <path>`. If the run crashes or you stop it, the zones already written stay. If the process is killed while it copies a zone, that zone can leave a hidden `.<zone>.migrating` folder. The next run into that `--out` deletes the folder first and prints `Deleted <path>, left by an interrupted run; its zone is migrated again`. That zone then counts as not yet in `--out`.
 
 At the end the command prints a summary, for example:
 

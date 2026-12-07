@@ -410,6 +410,23 @@ def test_without_resume_a_run_into_an_out_with_the_annotators_zones_stops_before
     assert tree_digest(out) == before
 
 
+def test_a_half_copied_zone_left_by_an_interrupted_run_is_deleted_and_migrated_again(
+    shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
+):
+    old, _ = flat_old
+    out = tmp_path / "out"
+    leftover = out / TRAIN_DIR.parent / f".{TRAIN_DIR.name}.migrating"
+    leftover.mkdir(parents=True)
+    (leftover / "half.gpkg").write_bytes(b"partial")
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+
+    assert f"Deleted {leftover}, left by an interrupted run; its zone is migrated again" in result.output.splitlines()
+    assert not leftover.exists()
+    assert new_gpkg(out / TRAIN_DIR).is_file() and not (out / TRAIN_DIR / "half.gpkg").exists()
+    assert "Written 2, skipped 0 (already in --out), refused 0." in result.output
+
+
 def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_to_fix(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
