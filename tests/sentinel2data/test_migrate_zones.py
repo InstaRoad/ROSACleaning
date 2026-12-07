@@ -187,13 +187,12 @@ def build_args(zone, baseline, detector_config):
 
 
 def run_migrate(
-    zone, baseline, detector_config, old, out, *extra, input=None, expect_ok=True, annotator=ANNOTATOR
+    zone, baseline, detector_config, old, out, *extra, expect_ok=True, annotator=ANNOTATOR
 ):
     result = CliRunner().invoke(
         app,
         ["migrate-zones", "--annotator", annotator, "--old", str(old), "--out", str(out),
          *build_args(zone, baseline, detector_config), *extra],
-        input=input,
     )
     if expect_ok:
         assert result.exit_code == 0, result.output + repr(result.exception)
@@ -221,7 +220,7 @@ def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_rea
     before = read_labels(gpkg_in(old / TRAIN_ZONE))
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     version = pyogrio.read_dataframe(gpkg, layer="package_metadata")
@@ -311,7 +310,7 @@ def test_a_v1_package_with_a_problem_is_refused_and_not_written(
     edit(gpkg_in(old / TRAIN_ZONE))
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes", expect_ok=False)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, expect_ok=False)
 
     assert result.exit_code == 1
     for message in messages:
@@ -342,7 +341,7 @@ def test_a_package_newer_than_the_code_is_refused_and_not_written(
     set_version(gpkg_in(layout_old / SHARED_DIR), 4)
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes", expect_ok=False)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
 
     assert result.exit_code == 1
     assert f"Refused {SHARED_DIR.as_posix()}:" in result.output
@@ -360,7 +359,7 @@ def test_in_the_annotator_layout_each_zone_comes_from_the_annotators_own_copy(
             con.execute("UPDATE tiles SET reviewed = 1, note = ?, annotator = ? WHERE fid = 1", (note, annotator))
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
 
     tiles = pyogrio.read_dataframe(new_gpkg(out / SHARED_DIR), layer="tiles", fid_as_index=True)
     assert tiles.at[1, "note"] == "b's"
@@ -375,22 +374,6 @@ def tree_digest(root) -> dict:
             for p in sorted(Path(root).rglob("*")) if p.is_file()}
 
 
-@pytest.mark.parametrize("answer, written", [("n\n", False), ("y\n", True)])
-def test_the_command_asks_before_writing(
-    answer, written, shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
-):
-    old, _ = flat_old
-    out = tmp_path / "out"
-
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out,
-                         input=answer, expect_ok=written)
-
-    assert "Write 2 zone(s) to" in result.output
-    assert new_gpkg(out / TRAIN_DIR).is_file() == written
-    if not written:
-        assert result.exit_code == 1 and not out.exists()
-
-
 def table(gpkg, layer):
     rows = pyogrio.read_dataframe(gpkg, layer=layer, fid_as_index=True)
     return rows.to_wkb() if hasattr(rows, "to_wkb") else rows
@@ -402,8 +385,8 @@ def test_old_is_unchanged_and_a_rerun_into_a_fresh_out_gives_the_same_result(
     old, _ = flat_old
     before = tree_digest(old)
 
-    run_migrate(shared_synthetic_zone, baseline, detector_config, old, tmp_path / "first", "--yes")
-    run_migrate(shared_synthetic_zone, baseline, detector_config, old, tmp_path / "second", "--yes")
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, tmp_path / "first")
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, tmp_path / "second")
 
     assert tree_digest(old) == before
     for folder in (TRAIN_DIR, SHARED_DIR):
@@ -412,18 +395,39 @@ def test_old_is_unchanged_and_a_rerun_into_a_fresh_out_gives_the_same_result(
             assert table(first, layer).equals(table(second, layer)), (folder, layer)
 
 
-def test_an_existing_zone_in_out_is_refused(
+def test_without_resume_a_run_into_an_out_with_the_annotators_zones_stops_before_any_work(
     shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
 ):
     old, _ = flat_old
     out = tmp_path / "out"
-    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
     before = tree_digest(out)
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes", expect_ok=False)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, expect_ok=False)
 
-    assert result.exit_code == 1 and "already exists" in result.output
+    assert result.exit_code == 2 and "pass --resume" in result.output
+    assert "Refused" not in result.output
     assert tree_digest(out) == before
+
+
+def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_to_fix(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    # The shared zone is migrated first and passes; the train zone is refused.
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 4)
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
+
+    assert result.exit_code == 1
+    lines = result.output.splitlines()
+    wrote = lines.index(f"Wrote {out / SHARED_DIR}")
+    assert lines.index(f"{SHARED_DIR.as_posix()}:") < wrote < lines.index(f"{TRAIN_DIR.as_posix()}:")
+    assert "Written 1, skipped 0 (already in --out), refused 1." in lines
+    heading = lines.index("Refused zones, fix these in --old then rerun with --resume:")
+    assert lines[heading + 1] == f"  {TRAIN_DIR.as_posix()}:"
+    assert lines[heading + 2].startswith("    - ") and "newer than this code's 3" in lines[heading + 2]
+    assert not (out / TRAIN_DIR).exists()
 
 
 # Validation of the carried labels and tiles. These tests edit B's v2 copy of
@@ -563,7 +567,7 @@ def test_carried_work_that_breaks_a_rule_is_refused_and_not_written(
     edit(train_gpkg(layout_old))
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes", expect_ok=False)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
 
     assert result.exit_code == 1
     refusals = [line for line in result.output.splitlines() if line.startswith(f"Refused {TRAIN_DIR.as_posix()}: ")]
@@ -581,7 +585,7 @@ def test_a_valid_split_into_deleted_and_kept_pieces_is_carried(
     before = read_labels(gpkg)
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
 
     after = read_labels(new_gpkg(out / TRAIN_DIR))
     assert after.at[3, "status"] == "deleted" and after.at[kept, "status"] == "kept"
@@ -602,7 +606,7 @@ def test_a_single_kept_row_that_moved_is_carried_as_it_is(
     before = read_labels(gpkg)
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
 
     after = read_labels(new_gpkg(out / TRAIN_DIR))
     assert after.at[4, "status"] == "kept"
@@ -629,7 +633,7 @@ def test_a_v2_package_has_its_reasons_and_flag_types_renamed_and_each_rename_lis
         (flag,) = con.execute("SELECT max(fid) FROM flags").fetchone()
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
 
     reasons = read_labels(new_gpkg(out / TRAIN_DIR))["reason"].dropna().to_dict()
     assert reasons == {
@@ -663,7 +667,7 @@ def test_a_zone_with_parallel_lines_rows_is_refused_with_each_row_listed_and_the
         x, y = shapely.get_coordinates(label_geometry(con, 1).representative_point())[0]
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes", expect_ok=False)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
 
     assert result.exit_code == 1
     refusals = [line for line in result.output.splitlines() if line.startswith(f"Refused {TRAIN_DIR.as_posix()}: ")]
@@ -681,7 +685,7 @@ def test_a_zone_with_parallel_lines_rows_is_refused_with_each_row_listed_and_the
 
 @pytest.mark.filterwarnings("error")
 def test_a_clean_migration_prints_no_warnings(shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path):
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path / "out", "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path / "out")
 
     assert "warning" not in result.output.lower()
 
@@ -692,7 +696,7 @@ def test_a_changed_row_with_no_annotator_is_carried_with_a_warning(
     edit_label(status="modified", reason="misalignment")(train_gpkg(layout_old), fid=2)
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
 
     assert read_labels(new_gpkg(out / TRAIN_DIR)).at[2, "status"] == "modified"
     assert "warning: label fid 2: changed row has no annotator" in result.output
@@ -771,7 +775,7 @@ def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still
     log = deletion_log(gpkg_in(old / TRAIN_ZONE), fid)
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, config, old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, config, old, out)
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     flags = read_flags(gpkg)
@@ -810,7 +814,7 @@ def test_a_decided_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_
         )
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, config, old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, config, old, out)
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     flags = read_flags(gpkg)
@@ -842,7 +846,7 @@ def test_decided_v1_gap_proposals_are_carried_over_and_their_decisions_can_still
             con.execute("UPDATE proposal_rows SET before = ? WHERE fid = ?", (json.dumps(row), fid))
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     carried = read_flags(gpkg).loc[[accepted, rejected]]
@@ -874,7 +878,7 @@ def test_a_gap_proposal_decided_needs_qgis_keeps_its_proposed_row(
     decide_flag(old_gpkg, int(fid), "needs_qgis", annotator="ann")
     out = tmp_path / "out"
 
-    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     assert read_flags(gpkg).at[fid, "decision"] == "needs_qgis"
@@ -892,7 +896,7 @@ def test_a_flat_packages_work_lands_in_the_cdngi_version_and_the_overture_versio
     old, fids = flat_old
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     folder = out / TRAIN_DIR
     assert (folder / "basemap").read_text() == "cdngi\n"
@@ -913,7 +917,7 @@ def test_a_flat_urban_zone_keeps_cdngi_as_its_basemap(shared_synthetic_zone, bas
     make_flat(zone_dir(packaged, VAL_ZONE), gpkg_in(old / VAL_ZONE))
     out = tmp_path / "out"
 
-    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--yes", annotator="C")
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, annotator="C")
 
     folder = out / "C" / "Val" / VAL_ZONE
     assert (folder / "basemap").read_text() == "cdngi\n"
@@ -942,7 +946,7 @@ def test_a_zone_folder_carries_each_version_into_its_own_and_keeps_its_basemap(
 ):
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, folder_old, out, "--yes")
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, folder_old, out)
 
     folder = out / TRAIN_DIR
     assert (folder / "basemap").read_text() == "overture\n"
@@ -961,7 +965,7 @@ def test_a_zone_folder_with_no_basemap_file_is_refused(
     (folder_old / TRAIN_ZONE / "basemap").unlink()
     out = tmp_path / "out"
 
-    result = run_migrate(shared_synthetic_zone, baseline, detector_config, folder_old, out, "--yes", expect_ok=False)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, folder_old, out, expect_ok=False)
 
     assert result.exit_code == 1
     assert f"Refused {TRAIN_DIR.as_posix()}: " in result.output and "no basemap file" in result.output

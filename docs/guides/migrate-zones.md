@@ -9,7 +9,7 @@ Follow this page when a detector, the packager or the package format has changed
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
 - The annotator's old zones, for example the folder they handed back. A zone can be a package from before the basemap choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `basemap` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
 - A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file.
-- A folder for the result that does not hold any of the annotator's zones yet.
+- A folder for the result that does not hold any of the annotator's zones yet. If it holds any, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
 
 Close every old zone in QGIS first. The command refuses a zone whose GeoPackage has a `-wal` file.
 
@@ -30,7 +30,7 @@ Run `migrate-zones` from `<repo>`:
   --detector-config <data-dir>/detectors.yaml
 ```
 
-The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default basemap.
+The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. It never asks a question, so it can run unattended. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default basemap.
 
 The old copy's work goes into the new zone version by version:
 
@@ -87,7 +87,7 @@ B/Train/<zone>:
 
 ## Confirm or fix
 
-If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <basemap>: <problem>` for each one and does not write that zone. It still writes the other zones, then exits with code 1. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
+If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <basemap>: <problem>` for each one as soon as it finds it, and does not write that zone. The other zones are still migrated and written. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
 
 - **The raw labels differ.** The message names each `raw_id` whose geometry differs or that only one side has. The old zone was built from other roads or imagery. Run again with the inputs that built it.
 - **A value has no translation.** For example, `label fid 4: defect 'temporal' has no v2 reason`. Only `phantom`, `missing`, `stub` and `gap` have a v2 reason. Clear or fix the value on that fid.
@@ -100,14 +100,25 @@ If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <ba
 - **A bad split.** Several rows share a `raw_id`. Each piece must lie within 0.5 m of the raw line, and together the pieces must cover the raw line without overlapping. A gap or overlap of up to 0.5 m passes. The messages are `split piece off the raw line`, `split pieces overlap` and `split pieces leave a gap`.
 - **Tiles differ from the rebuild.** `tile set differs from the rebuild` names the missing or extra tile ids, and `tile status differs from the rebuild` names a tile whose status changed. Both mean the old zone was built from another baseline dataset. `non-boolean reviewed` names a tile whose `reviewed` holds something other than true or false.
 - **The package is newer than the code.** Update your copy of the repo.
-- **The zone is open elsewhere**, or **the zone is already in `--out`**. Close QGIS, or give a fresh `--out`.
+- **The zone is open elsewhere.** Close QGIS.
 
 This case is a warning. It is listed in the summary and does not stop the run:
 
 - **A changed row with no `annotator`.** A `modified`, `added` or `deleted` row, or a piece of a split, has no annotator. The row is carried as it is.
 
-For the zones with no problems, the command asks `Write N zone(s) to <out>?`. Answer `y` to write each zone folder to `<out>/<code>/<folder>/<zone>/`. Any other answer writes nothing. Pass `--yes` to skip the question in a script.
+A zone with no problems is written to `<out>/<code>/<folder>/<zone>/` as soon as it passes, before the next zone starts, and the command prints `Wrote <path>`. If the run crashes or you stop it, the zones already written stay.
 
-After you fix a refused zone, run the same command again. The zones it wrote the first time are refused as already in `--out` and left as they are, and the fixed zone is written.
+At the end the command prints a summary, for example:
+
+```text
+Written 1, skipped 0 (already in --out), refused 1.
+Refused zones, fix these in --old then rerun with --resume:
+  B/Train/<zone>:
+    - cdngi: label fid 7: illegal status/reason pair: deleted with reason 'gap'
+```
+
+The list holds every refused zone with each of its problems. The command exits with code 1 if it refused a zone, and 0 if it wrote them all.
+
+After you fix the refused zones, run the command again into a fresh `--out`. The summary names `--resume`, but that option does not exist yet. KEL-106 adds it. A rerun into the same `--out` stops at the start, because `--out` already holds the zones the first run wrote.
 
 You can run the migration again whenever the code changes. A rerun from the same `--old` into a fresh `--out` gives the same zones.
