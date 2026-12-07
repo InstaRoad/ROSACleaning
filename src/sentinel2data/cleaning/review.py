@@ -390,14 +390,30 @@ def go_past(
     position, done or not, so decisions walk the queue in order. At the last
     item, or one not in the queue, clear the position instead, so the
     current item is the first not done. Returns the stored item."""
+    return _go_from(gpkg, layer, fid, 1, queue_filter)
+
+
+def stay_on(
+    gpkg, layer: str, fid: int, queue_filter: QueueFilter | None = None
+) -> QueueItem | None:
+    """Store the item on ``layer`` with ``fid`` as the position, so a decision
+    on an item picked on the map leaves the annotator on it, where ``go_past``
+    would walk on. One not in the queue clears the position instead. Returns
+    the stored item."""
+    return _go_from(gpkg, layer, fid, 0, queue_filter)
+
+
+def _go_from(gpkg, layer, fid, step, queue_filter) -> QueueItem | None:
+    """Store the item ``step`` places after the one on ``layer`` with
+    ``fid``, or clear the position when there is no such item."""
     queue = snapshot(gpkg).queue(queue_filter)
     at = next((n for n, i in enumerate(queue) if _item_key(i) == (layer, fid)), None)
-    if at is None or at == len(queue) - 1:
+    if at is None or at + step >= len(queue):
         with _writing(gpkg) as con:
             _clear_position(con)
         return None
-    _store_position(gpkg, queue[at + 1])
-    return queue[at + 1]
+    _store_position(gpkg, queue[at + step])
+    return queue[at + step]
 
 
 def go_to(

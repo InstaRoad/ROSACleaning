@@ -139,6 +139,10 @@ _Avoid_: Review server, review API
 The queue item an annotator stepped to by going back or forward, stored in the zone GeoPackage so that reopening the zone resumes there. A decision clears it, and the queue then continues at the first item not done.
 _Avoid_: Cursor, bookmark
 
+**Chip**:
+One of the 16 squares, 4 across and 4 down, that the review panel cuts a kept tile into, so an annotator can check the tile a square at a time and mark each one done. Chips are a viewing aid kept in their own file beside the zone; they are not part of the dataset or the review queue.
+_Avoid_: Subtile, cell (a cell is a web app map square)
+
 **Hidden detector**:
 A detector whose flags the review queue and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.
 _Avoid_: Muted detector, disabled detector (a disabled detector does not run)

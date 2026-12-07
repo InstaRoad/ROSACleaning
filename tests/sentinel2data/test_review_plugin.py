@@ -211,6 +211,61 @@ def test_a_box_switches_an_area_to_overture_and_back_through_the_panel(qgis_chec
     assert switch["back_same"]
 
 
+def test_a_flag_or_tile_clicked_on_the_map_is_decided_where_it_is(qgis_check):
+    mark = qgis_check["mark"]
+    first, second = mark["flag_fids"]
+    assert mark["tool_on"]
+    assert mark["menus"] == {
+        "flag": ["Real (R)", "Not a defect (N)", "Needs QGIS (Q)"],
+        "proposal": ["Accept (A)", "Reject (X)", "Needs QGIS (Q)"],
+        "tile": ["Reviewed (T)"],
+    }
+    # Picked from the menu: decided, still the current item, map unmoved.
+    assert mark["menu_decided"] == ["flag", first, "not_defect"]
+    assert mark["menu_message"].startswith(f"Marked #{first} not_defect")
+    assert mark["map_stayed_menu"]
+    # Menu closed: the flag is picked but undecided, and its key decides it.
+    assert mark["closed_menu"] == ["flag", second, "pending"]
+    assert mark["key_decided"] == ["flag", second, "needs_qgis"]
+    assert mark["map_stayed_key"]
+    assert sorted(mark["stored"]) == sorted(
+        [[first, "not_defect", "Thandi"], [second, "needs_qgis", "Thandi"]]
+    )
+    # A click inside a tile, away from its flags, reviews the tile.
+    assert mark["tile_decided"] == ["tile", mark["tile_fid"], True]
+    # A move goes back to the queue's own walk.
+    assert mark["next_unpicks"]
+
+
+def test_the_chips_overlay_steps_through_16_chips_a_tile_on_its_own_file(qgis_check):
+    chips = qgis_check["chips"]
+    tile = chips["first_tile_id"]
+    # Written on the first chip key, beside the zone, as its own layer.
+    assert not chips["file_before"] and chips["file_after"]
+    assert chips["layer_name"] == "Chips" and chips["above_imagery"]
+    assert chips["per_tile"] == 16
+    assert chips["count"] == 16 * chips["kept_tiles"]
+    assert chips["first_chip_nw"] and chips["last_chip_se"]
+    assert chips["chips_cover_tile"]
+    # The first key shows the first chip and marks nothing.
+    assert chips["shown_first"] == [f"chip 1 of 16 in tile {tile}", True, 0]
+    assert chips["after_done"] == [f"chip 2 of 16 in tile {tile}", 1]
+    assert chips["after_next"] == [f"chip 3 of 16 in tile {tile}", 1]
+    assert chips["after_back"] == f"chip 2 of 16 in tile {tile}"
+    # Chips done get a see-through fill (alpha 90 of 255); the rest none.
+    assert chips["mask"] == {"1": 90, "0": True}
+    # Mark on map over a chip offers it before the tile's own decision.
+    assert chips["chip_menu"] == ["Chip done (H)", "Reviewed (T)"]
+    assert chips["clicked_done"] and chips["clicked_is_current"]
+    assert chips["click_kept_queue"] and chips["click_kept_map"]
+    assert chips["stored"][0] == [tile, 1, 1, "Thandi"]
+    assert len(chips["stored"]) == 2
+    assert chips["reopened_done"] == 2
+    # The overlay is independent of the review.
+    assert chips["zone_untouched"] and chips["no_chips_in_zone"]
+    assert chips["label"].endswith(f"2/{chips['count']} chips done.")
+
+
 def test_a_selected_area_flag_is_outlined_not_filled(qgis_check):
     assert qgis_check["area_selection"] == {
         "default_hides_inside": True,

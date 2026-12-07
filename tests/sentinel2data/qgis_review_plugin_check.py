@@ -22,6 +22,7 @@ from qgis.core import (
     QgsMapSettings,
     QgsPointXY,
     QgsProject,
+    QgsRasterLayer,
     QgsRectangle,
     QgsVectorLayer,
 )
@@ -33,8 +34,9 @@ from qgis.PyQt.QtWidgets import QAction, QMainWindow
 plugins_dir, project_path, service_python = sys.argv[1:4]
 sys.path.insert(0, plugins_dir)
 
+from rosa_review_queue import chips as chip_overlay
 from rosa_review_queue.client import ReviewClient
-from rosa_review_queue.panel import ReviewPanel
+from rosa_review_queue.panel import CHIP_DONE, ReviewPanel
 from rosa_review_queue.zone import FLAG_AREAS, LABELS, S2_RGB, TILES, Zone
 
 app = QgsApplication([], True)
@@ -302,6 +304,190 @@ with ReviewClient(service_python) as client:
         "map_stayed": map_stayed,
         "back_message": panel.message.text(),
         "back_same": {f.id(): f["status"] for f in labels.getFeatures()} == before,
+    }
+
+    # Mark on map: click a flag, pick a decision from the menu, and the panel
+    # stays on it with the map still; close the menu and a key decides it.
+    def pending_point_flags():
+        queued = {
+            e[1] for e in panel.state["items"] if e[0] == "flag" and e[3] == "pending"
+        }
+        points = project.mapLayer("rosa_zone_flags_points")
+        return [f for f in points.getFeatures() if f.id() in queued]
+
+    def current():
+        item = panel.state["item"]
+        return item["kind"], item["fid"], item.get("decision", item.get("reviewed"))
+
+    first_flag, second_flag = pending_point_flags()[:2]
+    at = first_flag.geometry().asPoint()
+    canvas.setExtent(
+        QgsRectangle(at.x() - 300, at.y() - 300, at.x() + 300, at.y() + 300)
+    )
+    view = canvas.extent()
+    panel.mark()
+    mark_tool_on = canvas.mapTool() is panel.tools["M"]
+    menus = {
+        k: [a.text() for a in panel.decision_menu(k).actions()]
+        for k in ("flag", "proposal", "tile")
+    }
+    panel._choose = lambda *_: "N"
+    panel._mark_at(at)
+    menu_decided = current()
+    menu_message = panel.message.text()
+    map_stayed_menu = canvas.extent() == view
+
+    panel._choose = lambda *_: None
+    panel._mark_at(second_flag.geometry().asPoint())
+    closed_menu = current()
+    panel.act("Q")
+    key_decided = current()
+    map_stayed_key = canvas.extent() == view
+
+    tile_id = next(e[1] for e in panel.state["items"] if e[0] == "tile" and not e[3])
+    # A point in the tile clear of its flags, the area flag added above
+    # included, which covers all but the tile's edge.
+    tile_box = project.mapLayer(TILES).getFeature(tile_id).geometry().boundingBox()
+    shares = (0.02, 0.1, 0.3, 0.5, 0.7, 0.9, 0.98)
+    inside = next(
+        p
+        for p in (
+            QgsPointXY(
+                tile_box.xMinimum() + tile_box.width() * i,
+                tile_box.yMinimum() + tile_box.height() * j,
+            )
+            for i in shares
+            for j in shares
+        )
+        if zone.item_at(p, 1.0) == ("tile", tile_id)
+    )
+    panel._choose = lambda *_: "T"
+    panel._mark_at(inside)
+    tile_decided = current()
+    panel.act(".")
+    report["mark"] = {
+        "tool_on": mark_tool_on,
+        "menus": menus,
+        "menu_decided": menu_decided,
+        "flag_fids": [first_flag.id(), second_flag.id()],
+        "menu_message": menu_message,
+        "map_stayed_menu": map_stayed_menu,
+        "closed_menu": closed_menu,
+        "key_decided": key_decided,
+        "map_stayed_key": map_stayed_key,
+        "tile_decided": tile_decided,
+        "tile_fid": tile_id,
+        "stored": stored(
+            "SELECT fid, decision, annotator FROM flags WHERE fid IN (?, ?)",
+            first_flag.id(),
+            second_flag.id(),
+        ),
+        "next_unpicks": panel._picked is None,
+    }
+
+    # Chips: the first chip key writes the chips file and shows the first
+    # chip; H marks it done and steps on; J and G step without marking. None
+    # of it touches the zone GeoPackage or the queue.
+    def zone_state():
+        return (
+            current(),
+            stored("SELECT fid, reviewed, annotator FROM tiles ORDER BY fid"),
+            stored("SELECT layer, item_fid FROM review_position"),
+            stored("SELECT fid, decision FROM flags ORDER BY fid"),
+        )
+
+    def chip_rows():
+        with sqlite3.connect(chips_path) as con:
+            return con.execute(
+                "SELECT tile_id, chip, done, annotator FROM chips WHERE done = 1 "
+                "ORDER BY seq"
+            ).fetchall()
+
+    chips_path = chip_overlay.path_for(zone.gpkg)
+    tiles_layer = project.mapLayer(TILES)
+    kept = sorted(
+        (f for f in tiles_layer.getFeatures() if f["status"] == "kept"),
+        key=lambda f: (f["row"], f["col"]),
+    )
+    before_chips = zone_state()
+    file_before = chips_path.exists()
+    panel.chip_key("H")
+    overlay = panel.overlay
+    first_chip = panel.chip
+    shown_first = (
+        overlay.name(first_chip),
+        canvas.extent().contains(overlay.extent(first_chip)),
+        overlay.counts()[0],
+    )
+    first_tile = kept[0].geometry().boundingBox()
+    first_tile_chips = [
+        overlay.extent(fid)
+        for fid in overlay.order
+        if overlay._chips[fid][0] == kept[0]["tile_id"]
+    ]
+    panel.chip_key("H")
+    after_done = (overlay.name(panel.chip), overlay.counts()[0])
+    panel.chip_key("J")
+    after_next = (overlay.name(panel.chip), overlay.counts()[0])
+    panel.chip_key("G")
+    after_back = overlay.name(panel.chip)
+    nodes = [n.layer() for n in project.layerTreeRoot().findLayers()]
+    at_index = nodes.index(overlay.layer)
+
+    # Mark on map over a chip in a queue tile: the chip is marked, and the
+    # queue stays where it was.
+    view = canvas.extent()
+    queue_before_click = current()
+    clicked_chip = overlay.at(inside)
+    chip_menu = [
+        a.text()
+        for a in panel.decision_menu("tile", clicked_chip).actions()
+        if not a.isSeparator()
+    ]
+    panel._choose = lambda *_: CHIP_DONE
+    panel._mark_at(inside)
+    reopened = chip_overlay.Chips.open(project, zone.gpkg, tiles_layer, create=False)
+    report["chips"] = {
+        "file_before": file_before,
+        "file_after": chips_path.exists(),
+        "layer_name": overlay.layer.name(),
+        "above_imagery": isinstance(nodes[at_index + 1], QgsRasterLayer)
+        and not any(isinstance(n, QgsRasterLayer) for n in nodes[:at_index]),
+        "count": len(overlay.order),
+        "per_tile": len(first_tile_chips),
+        "kept_tiles": len(kept),
+        "first_chip_nw": first_tile_chips[0].xMinimum() == first_tile.xMinimum()
+        and first_tile_chips[0].yMaximum() == first_tile.yMaximum(),
+        "last_chip_se": first_tile_chips[-1].xMaximum() == first_tile.xMaximum()
+        and first_tile_chips[-1].yMinimum() == first_tile.yMinimum(),
+        "chips_cover_tile": abs(
+            sum(r.area() for r in first_tile_chips) - first_tile.area()
+        )
+        < 1e-3,
+        "shown_first": shown_first,
+        "after_done": after_done,
+        "after_next": after_next,
+        "after_back": after_back,
+        "first_tile_id": kept[0]["tile_id"],
+        "mask": {
+            str(c.value()): c.symbol().symbolLayer(0).brushStyle()
+            == Qt.BrushStyle.NoBrush
+            or c.symbol().color().alpha()
+            for c in overlay.layer.renderer().categories()
+        },
+        "chip_menu": chip_menu,
+        "clicked_done": overlay.is_done(clicked_chip),
+        "clicked_is_current": panel.chip == clicked_chip,
+        "click_kept_queue": current() == queue_before_click,
+        "click_kept_map": canvas.extent() == view,
+        "stored": chip_rows(),
+        "reopened_done": reopened.counts()[0],
+        "zone_untouched": zone_state() == before_chips,
+        "no_chips_in_zone": stored(
+            "SELECT name FROM sqlite_master WHERE name = 'chips'"
+        )
+        == [],
+        "label": panel.chip_label.text(),
     }
     panel.release_tools()
 
