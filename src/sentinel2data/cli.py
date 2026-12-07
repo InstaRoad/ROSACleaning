@@ -1,11 +1,17 @@
 from pathlib import Path
-from typing import Annotated, List, Optional, Tuple
+from typing import TYPE_CHECKING, Annotated, List, Optional, Tuple
 import typer
 import yaml
 
 from sentinel2data.supplementary.roads import RoadVectorExtractor
 from sentinel2data.generator.config import EXCLUDED_ROAD_CLASSES
 from sentinel2data.generator.pipeline import make_rosa_pipeline
+
+if TYPE_CHECKING:
+    from sentinel2data.cleaning.allocation import ZoneCopy
+    from sentinel2data.cleaning.detectors import DetectorConfig
+    from sentinel2data.cleaning.migration import OldZone
+    from sentinel2data.cleaning.packager import ZoneInputs
 
 app = typer.Typer(help="ROSA Dataset CLI")
 
@@ -224,7 +230,8 @@ def migrate_zones(
     zones, plan = _build_inputs(imagery_dir, allocation, overture)
     copies = [c for name in sorted(zones) for c in plan.copies(name) if c.annotator == annotator]
 
-    for leftover in sorted(out.rglob(".*.migrating")) if out.is_dir() else []:
+    leftovers = [p for p in out.rglob(_pending_name("*")) if p.is_dir()] if out.is_dir() else []
+    for leftover in sorted(leftovers):
         shutil.rmtree(leftover)
         typer.echo(f"Deleted {leftover}, left by an interrupted run; its zone is migrated again")
     done = [c for c in copies if (out / c.relative_dir).exists()]
@@ -264,39 +271,66 @@ def migrate_zones(
         raise typer.Exit(1)
 
 
-def _migrate_one(copy, zone, found, staging: Path, out: Path, config, **build) -> list[str]:
-    """Migrate ``copy`` of ``zone``, whose old copies are ``found``, through
-    ``staging`` and, if it has no problems, write it to ``out``. Returns its
-    problems. The staged folder is deleted either way. The zone is copied in
-    under a hidden ``.<zone>.migrating`` name and renamed into place, so a
-    zone folder in ``out`` is complete whenever it exists."""
+def _pending_name(zone_folder: str) -> str:
+    """The hidden name a zone folder is copied into ``--out`` under before it
+    is renamed into place. ``"*"`` gives the glob for every leftover."""
+    return f".{zone_folder}.migrating"
+
+
+def _migrate_one(
+    copy: "ZoneCopy",
+    zone: "ZoneInputs",
+    old_candidates: "list[tuple[str, OldZone | str]]",
+    staging: Path,
+    out: Path,
+    config: "DetectorConfig",
+    *,
+    roads_path: Path,
+    dataset_dir: Path,
+    overture_path: Path,
+) -> list[str]:
+    """Migrate ``copy`` of ``zone`` from its one old copy in ``old_candidates``
+    (none for a fresh build) through ``staging`` and, if it has no problems,
+    write it to ``out``. Returns its problems. The staged folder is deleted
+    either way."""
     import shutil
 
     from sentinel2data.cleaning.migration import migrate_zone
 
-    if len(found) > 1:
-        return [f"several old copies: {', '.join(key for key, _ in found)}"]
-    old_zone = found[0][1] if found else None
+    if len(old_candidates) > 1:
+        return [f"several old copies: {', '.join(key for key, _ in old_candidates)}"]
+    old_zone = old_candidates[0][1] if old_candidates else None
     if isinstance(old_zone, str):
         return [old_zone]
-    migration = migrate_zone(zone, old_zone, staging / copy.relative_dir.parent, config, **build)
+    migration = migrate_zone(
+        zone, old_zone, staging / copy.relative_dir.parent, config,
+        roads_path=roads_path, dataset_dir=dataset_dir, overture_path=overture_path,
+    )
     typer.echo(f"{copy.relative_dir.as_posix()}:")
     for line in migration.report():
         typer.echo(f"  {line}")
     try:
         if migration.problems:
             return migration.problems
-        target = out / copy.relative_dir
-        pending = target.with_name(f".{target.name}.migrating")
-        try:
-            shutil.copytree(migration.staged.root, pending)
-        except BaseException:
-            shutil.rmtree(pending, ignore_errors=True)
-            raise
-        pending.rename(target)
+        _write_zone(migration.staged.root, out / copy.relative_dir)
         return []
     finally:
         shutil.rmtree(migration.staged.root, ignore_errors=True)
+
+
+def _write_zone(staged: Path, target: Path) -> None:
+    """Copy ``staged`` to ``target`` under its hidden pending name, then
+    rename it into place, so ``target`` is complete whenever it exists. A
+    partial copy is removed when the copy fails."""
+    import shutil
+
+    pending = target.with_name(_pending_name(target.name))
+    try:
+        shutil.copytree(staged, pending)
+    except BaseException:
+        shutil.rmtree(pending, ignore_errors=True)
+        raise
+    pending.rename(target)
 
 
 ZONES_DIR_HELP = "Directory `build-zones` wrote, or any folder under it; zone folders are found at any depth"

@@ -369,6 +369,10 @@ def test_in_the_annotator_layout_each_zone_comes_from_the_annotators_own_copy(
     ]
 
 
+def summary(written, skipped, refused) -> str:
+    return f"Written {written}, skipped {skipped} (already in --out), refused {refused}."
+
+
 def tree_digest(root) -> dict:
     return {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(Path(root).rglob("*")) if p.is_file()}
@@ -405,7 +409,10 @@ def test_without_resume_a_run_into_an_out_with_the_annotators_zones_stops_before
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, expect_ok=False)
 
-    assert result.exit_code == 2 and "pass --resume" in result.output
+    assert result.exit_code == 2
+    message = " ".join(result.output.split())
+    assert f"already holds 2 of {ANNOTATOR}'s zones" in message
+    assert "pass --resume" in message and "fresh --out" in message
     assert "Refused" not in result.output
     assert tree_digest(out) == before
 
@@ -418,13 +425,17 @@ def test_a_half_copied_zone_left_by_an_interrupted_run_is_deleted_and_migrated_a
     leftover = out / TRAIN_DIR.parent / f".{TRAIN_DIR.name}.migrating"
     leftover.mkdir(parents=True)
     (leftover / "half.gpkg").write_bytes(b"partial")
+    # Only folders are leftovers; a file with that name is not the command's.
+    not_a_leftover = out / TRAIN_DIR.parent / ".notes.migrating"
+    not_a_leftover.write_text("mine")
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     assert f"Deleted {leftover}, left by an interrupted run; its zone is migrated again" in result.output.splitlines()
     assert not leftover.exists()
     assert new_gpkg(out / TRAIN_DIR).is_file() and not (out / TRAIN_DIR / "half.gpkg").exists()
-    assert "Written 2, skipped 0 (already in --out), refused 0." in result.output
+    assert summary(2, 0, 0) in result.output.splitlines()
+    assert not_a_leftover.read_text() == "mine"
 
 
 def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_to_fix(
@@ -440,11 +451,18 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     lines = result.output.splitlines()
     wrote = lines.index(f"Wrote {out / SHARED_DIR}")
     assert lines.index(f"{SHARED_DIR.as_posix()}:") < wrote < lines.index(f"{TRAIN_DIR.as_posix()}:")
-    assert "Written 1, skipped 0 (already in --out), refused 1." in lines
+    assert summary(1, 0, 1) in lines
     heading = lines.index("Refused zones, fix these in --old then rerun with --resume:")
     assert lines[heading + 1] == f"  {TRAIN_DIR.as_posix()}:"
     assert lines[heading + 2].startswith("    - ") and "newer than this code's 3" in lines[heading + 2]
     assert not (out / TRAIN_DIR).exists()
+    # The refusals and the summary go to stderr; the zone reports and writes to stdout.
+    stderr, stdout = result.stderr.splitlines(), result.stdout.splitlines()
+    for line in (summary(1, 0, 1), lines[heading], lines[heading + 1], lines[heading + 2]):
+        assert line in stderr and line not in stdout
+    refusal = next(line for line in lines if line.startswith(f"Refused {TRAIN_DIR.as_posix()}: "))
+    assert refusal in stderr and refusal not in stdout
+    assert f"Wrote {out / SHARED_DIR}" in stdout
 
 
 def test_after_fixing_a_refused_zone_a_resume_run_writes_it_and_leaves_the_written_one_alone(
@@ -459,7 +477,7 @@ def test_after_fixing_a_refused_zone_a_resume_run_writes_it_and_leaves_the_writt
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--resume")
 
     lines = result.output.splitlines()
-    assert "Written 1, skipped 1 (already in --out), refused 0." in lines
+    assert summary(1, 1, 0) in lines
     assert f"{SHARED_DIR.as_posix()}:" not in lines
     assert tree_digest(out / SHARED_DIR) == shared_before
     assert new_gpkg(out / TRAIN_DIR).is_file()
@@ -475,7 +493,7 @@ def test_a_written_zone_whose_folder_is_deleted_is_migrated_again_by_a_resume_ru
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--resume")
 
-    assert "Written 1, skipped 1 (already in --out), refused 0." in result.output.splitlines()
+    assert summary(1, 1, 0) in result.output.splitlines()
     assert f"Wrote {out / TRAIN_DIR}" in result.output.splitlines()
     assert new_gpkg(out / TRAIN_DIR).is_file()
 
