@@ -196,13 +196,16 @@ def migrate_zones(
         Optional[Path],
         typer.Option(help="Detector thresholds and toggles (default src/sentinel2data/configs/detectors.yaml)"),
     ] = None,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Keep the zones already in --out and migrate only the rest"),
+    ] = False,
 ):
     """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
 
     A package from before the basemap choice has its work carried into the CDNGI version, with the
     basemap left as CDNGI, and gets a fresh Overture version. Each zone is written to --out as soon as
     it passes. A zone with a problem is refused and not written, and the summary at the end lists what
-    to fix. --out must not hold any of the annotator's zones yet."""
+    to fix. After fixing them in --old, rerun with --resume to migrate only the zones not yet in --out."""
     import shutil
     import tempfile
 
@@ -225,7 +228,7 @@ def migrate_zones(
         shutil.rmtree(leftover)
         typer.echo(f"Deleted {leftover}, left by an interrupted run; its zone is migrated again")
     done = [c for c in copies if (out / c.relative_dir).exists()]
-    if done:
+    if done and not resume:
         raise typer.BadParameter(
             f"already holds {len(done)} of {annotator}'s zones; pass --resume to keep them, or pick a fresh --out",
             param_hint="--out",
@@ -236,6 +239,8 @@ def migrate_zones(
     written = 0
     with tempfile.TemporaryDirectory(prefix="migrate-zones-") as staging:
         for copy in copies:
+            if copy in done:
+                continue
             label = copy.relative_dir.as_posix()
             problems = _migrate_one(
                 copy, zones[copy.zone], old_copies.get(copy.zone, []), Path(staging), out, config,
@@ -249,7 +254,7 @@ def migrate_zones(
                 written += 1
                 typer.echo(f"Wrote {out / copy.relative_dir}")
 
-    typer.echo(f"Written {written}, skipped 0 (already in --out), refused {len(refused)}.", err=True)
+    typer.echo(f"Written {written}, skipped {len(done)} (already in --out), refused {len(refused)}.", err=True)
     if refused:
         typer.echo("Refused zones, fix these in --old then rerun with --resume:", err=True)
         for label, problems in refused.items():

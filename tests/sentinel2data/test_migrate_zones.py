@@ -447,6 +447,39 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     assert not (out / TRAIN_DIR).exists()
 
 
+def test_after_fixing_a_refused_zone_a_resume_run_writes_it_and_leaves_the_written_one_alone(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 4)
+    out = tmp_path / "out"
+    run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
+    shared_before = tree_digest(out / SHARED_DIR)
+
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 2)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, "--resume")
+
+    lines = result.output.splitlines()
+    assert "Written 1, skipped 1 (already in --out), refused 0." in lines
+    assert f"{SHARED_DIR.as_posix()}:" not in lines
+    assert tree_digest(out / SHARED_DIR) == shared_before
+    assert new_gpkg(out / TRAIN_DIR).is_file()
+
+
+def test_a_written_zone_whose_folder_is_deleted_is_migrated_again_by_a_resume_run(
+    shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
+):
+    old, _ = flat_old
+    out = tmp_path / "out"
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+    shutil.rmtree(out / TRAIN_DIR)
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, "--resume")
+
+    assert "Written 1, skipped 1 (already in --out), refused 0." in result.output.splitlines()
+    assert f"Wrote {out / TRAIN_DIR}" in result.output.splitlines()
+    assert new_gpkg(out / TRAIN_DIR).is_file()
+
+
 # Validation of the carried labels and tiles. These tests edit B's v2 copy of
 # the train zone in an annotator-layout --old, as QGIS would. In a fresh
 # package, labels fid n is the single kept row of raw_id n.
