@@ -134,6 +134,22 @@ ADDED_ROAD_CLASSES = {
 }
 _CLASSIFICATIONS = {"cdngi": CDNGI_ROAD_CLASSIFICATION, "overture": OVERTURE_ROAD_CLASSIFICATION}
 
+# Overture road_class -> the added-road class a copy of that Overture road
+# takes in a CDNGI version's labels. Any other class is
+# OVERTURE_TO_LABEL_DEFAULT.
+OVERTURE_TO_LABEL_CLASS = {
+    "motorway": "Main Road",
+    "motorway_link": "Main Road",
+    "trunk": "Main Road",
+    "trunk_link": "Main Road",
+    "primary": "Main Road",
+    "primary_link": "Main Road",
+    "secondary": "Main Road",
+    "residential": "Street",
+    "living_street": "Street",
+}
+OVERTURE_TO_LABEL_DEFAULT = "Other Road"
+
 
 def added_road_classes(basemap: str) -> list[tuple[str, str, float]]:
     """``(road_class, scale_class, buffer)`` of each class an added road of a
