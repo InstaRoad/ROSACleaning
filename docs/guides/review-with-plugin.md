@@ -21,7 +21,7 @@ Every decision recorded on plugin is recorded into the zone GeoPackage and tagge
 
 1. Open the zone's `<zone>.qgs` in QGIS.
 2. The **ROSA review queue** panel docks on the right.
-3. Click inside the panel so that it has focus. The keys work only while the panel has focus.
+3. Click the grey **Click panel for keys** bar at the top of the panel. It turns green and reads **Keys active**. The keys work only while the panel has focus.
 
 The project opens on the road label base that the zone's `label_base` file names. See [Choose the road label base](#choose-the-road-label-base).
 
@@ -29,19 +29,34 @@ If you closed the panel, select **Plugins > ROSA review queue > Review queue pan
 
 A project that is not a zone project leaves the panel idle. It shows "Open a zone project (`<zone>.qgs`)."
 
-The panel shows, from top to bottom:
+The panel has these parts, from top to bottom:
 
-- the zone name, the **Road label base** list, and your name as the annotator
-- the current item, for example "Flag: stub from stub (labels), flag 12, pending". That number is the
-  flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on
-- the item's place in the queue, for example "Item 4 of 37"
-- the jump list, which lists every item in the queue. See [Jump to an item](#jump-to-an-item)
-- progress: items done, flags decided and kept tiles reviewed
-- one button per key, **Mark on map**, the **Chips** buttons, the tile note field, the Sentinel-2 checkbox, the road tools, the filters and **Reload queue**
+- **Focus bar.** Green **Keys active** while the panel has focus, grey **Click panel for keys** otherwise. See [The keys need the panel to have focus](#the-keys-need-the-panel-to-have-focus).
+- **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
+- **Chips.** Where you are in the chip sweep, and the **Previous chip**, **Chip done** and **Next chip** buttons. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
+- **Flags.** The filters, any hidden detectors, the jump list, the item's place in the queue, for example "Item 4 of 37", progress, the buttons that move through the queue, and **Reload queue**.
+- **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, pending", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the decision buttons, the tile note field and **Mark on map**.
+- **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
+- **Search**, **View** and **Undo.** The Sentinel-2 checkbox works. The search box, the four view buttons and **Undo** and **Redo** are greyed out. They are coming later.
+- **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
+- **Message line.** What the last key did, or why it was refused, in red.
+
+The sections scroll. The focus bar and the message line stay in view.
 
 For each item, the map zooms to it and selects it. A flag gets a 50 m margin on every side. A tile fills the view. A selected area flag or tile is drawn as a yellow outline with no fill, so you can see the imagery inside it.
 
 !!! note "Screenshot: QGIS with a zone project open and the review queue panel docked on the right"
+
+## Arrange the panel
+
+The **Layout** section has two buttons:
+
+- **Tabs** makes the panel one tab among the other panels on the right of the QGIS window, such as **Identify Results** and **Layer Styling**. The panel takes the full height.
+- **Split** opens the **Labels** attribute table docked below the panel. The table is set to **Show Selected Features**, so it lists only the roads you have selected, for example a piece you picked with `P`. The other panels on the right become tabs behind the review panel.
+
+The table in **Split** is QGIS's own attribute table, with its toolbar. You can edit a road's attributes in it. Your own settings for new attribute tables stay as they were.
+
+The panel remembers your choice in your QGIS settings and opens in it next time. With **Split**, the table opens when you open a zone project. If you close the table, click **Split** again to open it.
 
 
 ## Choose the road label base
@@ -246,17 +261,19 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `J` | Any | Next chip, without marking |
 | `G` | Any | Previous chip, without marking |
 
-Each key also has a button in the panel. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." The panel ignores keys pressed with Ctrl, Alt or Shift, and QGIS gets them.
+Each key also has a button in the panel. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." No key uses Ctrl, Alt or Shift yet, so QGIS gets those.
 
 ### The keys need the panel to have focus
 
-The panel takes its keys only while focus is inside it. While it has focus, its keys come before QGIS's own shortcuts. QGIS binds `S` to snapping, `T` to tracing and `R` to stream digitizing.
+The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. QGIS binds `S` to snapping, `T` to tracing and `R` to stream digitizing.
 
-A click on the map moves focus to the map. The keys then go back to QGIS, so `S` toggles snapping instead of Sentinel-2. Click the panel again before your next key.
+A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS, so `S` toggles snapping instead of Sentinel-2. Click the focus bar, or anywhere in the panel, before your next key.
+
+In a text field, such as the jump list or the tile note, letters are typed, not run as keys. The bar stays green there.
 
 ## Edit roads from the panel
 
-The **Edit roads** buttons cut a road and delete or keep a piece of it, without QGIS's editing toolbars. They edit the **Labels** layer and turn editing on for it.
+The buttons in the **Selected roads** section cut a road and delete or keep a piece of it, without QGIS's editing toolbars. They edit the **Labels** layer and turn editing on for it.
 
 | Key | Button | What it does |
 | --- | --- | --- |

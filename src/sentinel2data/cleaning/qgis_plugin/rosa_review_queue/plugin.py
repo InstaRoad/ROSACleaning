@@ -32,6 +32,7 @@ class ReviewQueuePlugin:
             self.iface.mapCanvas(), self.client, self.iface.mainWindow(), self.iface
         )
         self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
+        self.panel.apply_layout()
         self.action = self.panel.toggleViewAction()
         self.action.setText("Review queue panel")
         self.iface.addPluginToMenu(MENU, self.action)

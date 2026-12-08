@@ -13,6 +13,7 @@ from qgis.core import (
     QgsPointXY,
     QgsRasterLayer,
     QgsRectangle,
+    QgsSettings,
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
@@ -29,7 +30,7 @@ from qgis.PyQt.QtWidgets import (
 )
 from rosa_review_queue import chips as chip_overlay
 from rosa_review_queue.client import ReviewClient
-from rosa_review_queue.panel import CHIP_DONE, ReviewPanel
+from rosa_review_queue.panel import CHIP_DONE, LAYOUT_SETTING, ReviewPanel
 from rosa_review_queue.zone import FLAG_AREAS, FLAG_POINTS, LABELS, S2_RGB, TILES, Zone
 
 from tests.qgis.conftest import only_dir, open_copy
@@ -336,6 +337,47 @@ def test_tabs_makes_the_panel_one_full_height_tab_of_the_right_dock_area(
     assert browser.visibleRegion().isEmpty()
     assert panel.height() > 0.9 * window.height()
     assert panel.layout_buttons["tabs"].isChecked()
+
+
+@pytest.fixture(autouse=True)
+def layout_setting():
+    """The annotator's remembered layout, put back after each test, so a
+    layout one test picks is not the next panel's."""
+    settings = QgsSettings()
+    saved = settings.value(LAYOUT_SETTING)
+    yield settings
+    if saved is None:
+        settings.remove(LAYOUT_SETTING)
+    else:
+        settings.setValue(LAYOUT_SETTING, saved)
+
+
+def test_the_layout_chosen_is_remembered_and_reapplied_when_the_panel_opens(
+    zone, canvas, client, window, browser, layout_setting, qgis_app
+):
+    first = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, first)
+    first.bind(zone)
+    first.layout_buttons["split"].click()
+    assert layout_setting.value(LAYOUT_SETTING) == "split"
+    first.release_tools()
+    window.removeDockWidget(first.table_dock)
+    window.removeDockWidget(first)
+
+    # The panel opens with no zone, as when QGIS starts, and lays itself out
+    # once a zone project opens.
+    reopened = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, reopened)
+    reopened.bind(None)
+    reopened.bind(zone)
+    qgis_app.processEvents()
+    assert reopened.layout_buttons["split"].isChecked()
+    table = reopened.table_dock
+    assert table is not None and table.geometry().top() >= reopened.geometry().bottom()
+
+    reopened.layout_buttons["tabs"].click()
+    assert layout_setting.value(LAYOUT_SETTING) == "tabs"
+    reopened.release_tools()
 
 
 def test_the_panel_shows_and_highlights_the_fix_of_the_current_flag(

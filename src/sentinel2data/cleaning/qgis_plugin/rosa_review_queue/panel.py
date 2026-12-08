@@ -4,7 +4,7 @@ shows the state that comes back. Its road tools edit the labels layer in
 QGIS's edit buffer (see ``roads``). Its chip keys step through the chips
 overlay, which stands apart from the review (see ``chips``)."""
 
-from qgis.core import QgsApplication, QgsTolerance
+from qgis.core import QgsApplication, QgsSettings, QgsTolerance
 from qgis.PyQt.QtCore import QEvent, Qt, QTimer
 from qgis.PyQt.QtGui import QCursor
 from qgis.PyQt.QtWidgets import (
@@ -88,6 +88,9 @@ ROAD_GRID = {
     "L": (2, 0, 2),
 }
 
+
+# The annotator's own QGIS setting for the panel's layout, Tabs or Split.
+LAYOUT_SETTING = "rosa_review_queue/layout"
 
 # The view mode placeholders, on keys 1 to 4 once they work.
 VIEW_MODES = ("Sentinel-2 RGB", "NGI aerial", "False colour", "Final preview")
@@ -307,6 +310,9 @@ class ReviewPanel(QDockWidget):
             group.addButton(button)
             layout_box.addWidget(button)
             self.layout_buttons[mode] = button
+        saved = QgsSettings().value(LAYOUT_SETTING)
+        self.layout_mode = saved if saved in docks.LAYOUTS else docks.TABS
+        self.layout_buttons[self.layout_mode].setChecked(True)
         self.table_dock: QDockWidget | None = None
         layout.addStretch()
 
@@ -396,17 +402,24 @@ class ReviewPanel(QDockWidget):
     def set_layout(self, mode: str):
         """Arrange the panel in its main window: one tab of the right dock
         area, or above a docked Labels attribute table that shows the
-        selected roads."""
+        selected roads. The choice is the annotator's own QGIS setting, so
+        the panel opens in it next time."""
+        self.layout_mode = mode
+        self.layout_buttons[mode].setChecked(True)
+        QgsSettings().setValue(LAYOUT_SETTING, mode)
+        self.apply_layout()
+
+    def apply_layout(self):
+        """Arrange the panel in the layout chosen last, once it is docked."""
         window = self.parentWidget()
         if not isinstance(window, QMainWindow):
             return
-        self.layout_buttons[mode].setChecked(True)
-        if mode == docks.TABS:
+        if self.layout_mode == docks.TABS:
             docks.tabs(window, self)
             return
+        # Split waits for a zone project, whose Labels the table shows.
         labels = self.zone.project.mapLayer(LABELS) if self.zone else None
         if labels is None:
-            self._say("Open a zone project to show its Labels table.", error=True)
             return
         if not docks.is_open(self.table_dock, window):
             self.table_dock = docks.labels_table(
@@ -451,6 +464,14 @@ class ReviewPanel(QDockWidget):
             self.refresh()
         else:
             self._render()
+        # Split's table opens with the first zone project, and again after
+        # the annotator closes it and opens another zone.
+        if (
+            zone is not None
+            and self.layout_mode == docks.SPLIT
+            and not docks.is_open(self.table_dock, self.parentWidget())
+        ):
+            self.apply_layout()
 
     def refresh(self):
         self._send("state")
