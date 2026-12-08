@@ -6,8 +6,10 @@ the cleaning work of its old package over.
 carried version by version: a package from before the road label base choice, one
 flat GeoPackage, holds CDNGI raw labels, so its work goes into ``cdngi/`` and
 ``overture/`` stays fresh; a zone folder carries each ``<label_base>/`` into its
-own. The ``label_base`` file is the old one's, ``cdngi`` for a flat package
-whatever the zone's suffix, so the work never hides behind a new default.
+own. The ``label_base`` file names the old folder's road label base, read
+from its ``basemap`` file up to package version 3, and ``cdngi`` for a flat
+package whatever the zone's suffix, so the work never hides behind a new
+default.
 
 Into each version, given its old package:
 
@@ -70,6 +72,7 @@ from sentinel2data.cleaning.packager import (
     ZoneFolder,
     ZoneInputs,
     is_open_elsewhere,
+    read_label_base_file,
     package_version,
     package_zone,
     zone_folder_of,
@@ -287,8 +290,15 @@ def _flat_flag_key(key):
     return f"{FLAT_RENAMES.get(detector, detector)}:{rest}"
 
 
+def _v3_to_v4(package: OldPackage) -> StepResult:
+    """Nothing to translate yet. Version 4 renames ``basemap`` to
+    ``label_base``, but the folder's file and the ``package_metadata`` column
+    are written fresh by the rebuild: ``_old_label_base`` reads the old file."""
+    return StepResult()
+
+
 # Package version -> the step that translates a package of that version to the next.
-VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3}
+VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4}
 assert set(VERSION_STEPS) == set(range(1, PACKAGE_VERSION)), "every old version needs a step"
 
 
@@ -403,8 +413,8 @@ def find_old_copies(old_dir, annotator: str) -> dict[str, list[tuple[str, "OldZo
     """zone filename -> the (key, old zone) of each zone in ``old_dir`` that
     can be ``annotator``'s old copy of it: one outside the annotator layout,
     as in a flat folder, or one under the annotator's code. A zone folder
-    whose ``label_base`` file is missing or names no road label base is a problem
-    string in place of the old zone."""
+    whose ``label_base`` file (``basemap`` up to version 3) is missing or
+    names no road label base is a problem string in place of the old zone."""
     by_folder: dict[Path, dict[str, Path]] = defaultdict(dict)
     keys: dict[Path, str] = {}
     for key, gpkg in find_packaged_zones(old_dir).items():
@@ -426,10 +436,22 @@ def _old_zone(folder: ZoneFolder, versions: dict[str, Path]) -> "OldZone | str":
             return f"{folder.root} holds both a flat GeoPackage and road label base versions"
         return OldZone({"cdngi": versions[""]}, "cdngi", flat=True)
     try:
-        label_base = folder.read_label_base()
+        label_base = _old_label_base(folder)
     except LabelBaseUnset as exc:
         return str(exc)
     return OldZone({b: versions[b] for b in LABEL_BASES if b in versions}, label_base, flat=False)
+
+
+# The name of the zone folder's ``label_base`` file up to package version 3.
+V3_LABEL_BASE_FILE = "basemap"
+
+
+def _old_label_base(folder: ZoneFolder) -> str:
+    """The road label base an old zone folder names: in its ``label_base``
+    file, or in its ``basemap`` file if it is from version 3 or before."""
+    if folder.label_base_file.exists():
+        return folder.read_label_base()
+    return read_label_base_file(folder.root / V3_LABEL_BASE_FILE)
 
 
 def migrate_zone(

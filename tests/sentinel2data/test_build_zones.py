@@ -186,9 +186,9 @@ def test_each_version_has_exactly_the_contract_layers_and_fields(packaged, label
 
 
 @pytest.mark.parametrize("label_base", ["cdngi", "overture"])
-def test_a_fresh_version_records_package_version_3_and_its_label_base(packaged, label_base):
+def test_a_fresh_version_records_package_version_4_and_its_label_base(packaged, label_base):
     metadata = pyogrio.read_dataframe(gpkg_path(packaged, label_base=label_base), layer="package_metadata")
-    assert metadata[["package_version", "label_base"]].values.tolist() == [[3, label_base]]
+    assert metadata[["package_version", "label_base"]].values.tolist() == [[4, label_base]]
 
 
 def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):

@@ -71,8 +71,9 @@ LABEL_REASONS = {
 }
 
 # The package format the code writes. A package with no package_metadata
-# table is version 1, which had ``defect`` where v2 has ``reason``.
-PACKAGE_VERSION = 3
+# table is version 1, which had ``defect`` where v2 has ``reason``. Version 4
+# names the road label base ``label_base`` where v3 named it ``basemap``.
+PACKAGE_VERSION = 4
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
 # rows; write single-part geometries).

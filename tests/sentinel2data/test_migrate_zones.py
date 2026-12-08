@@ -213,7 +213,7 @@ def read_labels(gpkg):
     return pyogrio.read_dataframe(gpkg, layer="labels", fid_as_index=True)
 
 
-def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_reasons(
+def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_reasons(
     shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
 ):
     old, fids = flat_old
@@ -224,7 +224,7 @@ def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_rea
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     version = pyogrio.read_dataframe(gpkg, layer="package_metadata")
-    assert version["package_version"].tolist() == [3]
+    assert version["package_version"].tolist() == [4]
     after = read_labels(gpkg)
     carried = after.loc[after.index <= fids["proposal"]]
     # Every old row but the unsaved proposal, with its fid, raw_id and status.
@@ -254,7 +254,7 @@ def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_rea
     # the translations, and the dropped decided flag.
     assert "split 1" in result.output and "raw_id 3: deleted, kept" in result.output
     assert "added 1" in result.output and "deleted 1" in result.output and "modified 1" in result.output
-    # v1 -> v2, then v2 -> v3.
+    # v1 -> v2, then v2 -> v3, then v3 -> v4.
     assert "defect phantom -> reason missing_overture_road (1 row)" in result.output
     assert "flag type phantom? -> missing_overture_road" in result.output
     assert "reason missing_overture_road -> missing_reference_road (1 row: fid 1)" in result.output
@@ -338,14 +338,14 @@ def layout_old(packaged, tmp_path) -> Path:
 def test_a_package_newer_than_the_code_is_refused_and_not_written(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
-    set_version(gpkg_in(layout_old / SHARED_DIR), 4)
+    set_version(gpkg_in(layout_old / SHARED_DIR), 5)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
 
     assert result.exit_code == 1
     assert f"Refused {SHARED_DIR.as_posix()}:" in result.output
-    assert "package version 4, newer than this code's 3" in result.output
+    assert "package version 5, newer than this code's 4" in result.output
     assert not (out / SHARED_DIR).exists()
     assert new_gpkg(out / TRAIN_DIR).is_file()
 
@@ -442,7 +442,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
     # The shared zone is migrated first and passes; the train zone is refused.
-    set_version(gpkg_in(layout_old / TRAIN_DIR), 4)
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 5)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
@@ -454,7 +454,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     assert summary(1, 0, 1) in lines
     heading = lines.index("Refused zones, fix these in --old then rerun with --resume:")
     assert lines[heading + 1] == f"  {TRAIN_DIR.as_posix()}:"
-    assert lines[heading + 2].startswith("    - ") and "newer than this code's 3" in lines[heading + 2]
+    assert lines[heading + 2].startswith("    - ") and "newer than this code's 4" in lines[heading + 2]
     assert not (out / TRAIN_DIR).exists()
     # The refusals and the summary go to stderr; the zone reports and writes to stdout.
     stderr, stdout = result.stderr.splitlines(), result.stdout.splitlines()
@@ -468,7 +468,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
 def test_after_fixing_a_refused_zone_a_resume_run_writes_it_and_leaves_the_written_one_alone(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
-    set_version(gpkg_in(layout_old / TRAIN_DIR), 4)
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 5)
     out = tmp_path / "out"
     run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
     shared_before = tree_digest(out / SHARED_DIR)
@@ -996,9 +996,22 @@ def test_a_flat_urban_zone_keeps_cdngi_as_its_label_base(shared_synthetic_zone, 
     assert (out / "C" / "Shared" / TEST_ZONE / "label_base").read_text() == "cdngi\n"
 
 
+def make_v3(folder: Path) -> Path:
+    """Turn a zone folder from today's packager into package version 3,
+    undoing each version 4 change: the ``label_base`` file and metadata
+    column are named ``basemap`` again."""
+    (folder / "label_base").rename(folder / "basemap")
+    for label_base in ("cdngi", "overture"):
+        gpkg = new_gpkg(folder, label_base)
+        with connect(gpkg) as con, con:
+            con.execute("ALTER TABLE package_metadata RENAME COLUMN label_base TO basemap")
+        set_version(gpkg, 3)
+    return folder
+
+
 @pytest.fixture
 def folder_old(packaged, tmp_path) -> Path:
-    """An old folder holding B's train zone in the road label base layout, its
+    """An old folder holding B's train zone as a version 3 zone folder, its
     road label base switched to Overture, with a reviewed tile in each version."""
     old = tmp_path / "old"
     folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
@@ -1006,10 +1019,11 @@ def folder_old(packaged, tmp_path) -> Path:
     for label_base in ("cdngi", "overture"):
         with connect(new_gpkg(folder, label_base)) as con, con:
             con.execute("UPDATE tiles SET reviewed = 1, note = ? WHERE fid = 1", (f"{label_base} note",))
+    make_v3(folder)
     return old
 
 
-def test_a_zone_folder_carries_each_version_into_its_own_and_keeps_its_label_base(
+def test_a_v3_zone_folder_carries_each_version_into_its_own_and_keeps_its_road_label_base(
     shared_synthetic_zone, baseline, detector_config, folder_old, tmp_path
 ):
     out = tmp_path / "out"
@@ -1017,24 +1031,30 @@ def test_a_zone_folder_carries_each_version_into_its_own_and_keeps_its_label_bas
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, folder_old, out)
 
     folder = out / TRAIN_DIR
+    # The v3 basemap file comes out as label_base, naming the same version.
     assert (folder / "label_base").read_text() == "overture\n"
+    assert not (folder / "basemap").exists()
     for label_base in ("cdngi", "overture"):
-        tiles = pyogrio.read_dataframe(new_gpkg(folder, label_base), layer="tiles", fid_as_index=True)
+        gpkg = new_gpkg(folder, label_base)
+        tiles = pyogrio.read_dataframe(gpkg, layer="tiles", fid_as_index=True)
         assert tiles.at[1, "note"] == f"{label_base} note"
+        metadata = pyogrio.read_dataframe(gpkg, layer="package_metadata")
+        assert metadata.columns.tolist() == ["package_version", "label_base"]
+        assert metadata.values.tolist() == [[4, label_base]]
     assert "cdngi: migrated from package version 3" in result.output
     assert "overture: migrated from package version 3" in result.output
     # Only a flat package names the overture detector.
     assert "flag detector" not in result.output
 
 
-def test_a_zone_folder_with_no_label_base_file_is_refused(
+def test_a_v3_zone_folder_with_no_basemap_file_is_refused(
     shared_synthetic_zone, baseline, detector_config, folder_old, tmp_path
 ):
-    (folder_old / TRAIN_ZONE / "label_base").unlink()
+    (folder_old / TRAIN_ZONE / "basemap").unlink()
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, folder_old, out, expect_ok=False)
 
     assert result.exit_code == 1
-    assert f"Refused {TRAIN_DIR.as_posix()}: " in result.output and "no label_base file" in result.output
+    assert f"Refused {TRAIN_DIR.as_posix()}: " in result.output and "no basemap file" in result.output
     assert_only_shared_zone_written(out)

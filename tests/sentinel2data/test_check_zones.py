@@ -82,13 +82,13 @@ def test_a_reason_its_status_does_not_allow_is_refused_in_either_version_with_th
 
 
 def test_a_package_of_an_older_version_is_refused(folders):
-    update(gpkg(folders), "UPDATE package_metadata SET package_version = 2")
+    update(gpkg(folders), "UPDATE package_metadata SET package_version = 3")
 
     result = run_check(folders, "--zone", TRAIN_ZONE)
 
     assert result.exit_code == 1
     assert (
-        f"Not ready {TRAIN_KEY}: cdngi: package version 2, but this code checks version 3; migrate the zone first"
+        f"Not ready {TRAIN_KEY}: cdngi: package version 3, but this code checks version 4; migrate the zone first"
     ) in result.output
 
 

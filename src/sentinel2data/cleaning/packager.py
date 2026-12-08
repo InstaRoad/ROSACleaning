@@ -108,8 +108,20 @@ class LabelBaseUnset(Exception):
 
     def __init__(self, path, value=None):
         self.path = Path(path)
-        what = "no label_base file" if value is None else f"a label_base file holding {value!r}"
+        name = self.path.name
+        what = f"no {name} file" if value is None else f"a {name} file holding {value!r}"
         super().__init__(f"{self.path.parent} has {what}; it must hold one of {', '.join(LABEL_BASES)}.")
+
+
+def read_label_base_file(path: Path) -> str:
+    """The road label base the file at ``path`` names. Raises ``LabelBaseUnset``
+    when it is missing or names none."""
+    if not path.is_file():
+        raise LabelBaseUnset(path)
+    value = path.read_text().strip()
+    if value not in LABEL_BASES:
+        raise LabelBaseUnset(path, value)
+    return value
 
 
 @dataclass(frozen=True)
@@ -161,12 +173,7 @@ class ZoneFolder:
     def read_label_base(self) -> str:
         """The active road label base. Raises ``LabelBaseUnset`` when the file is missing
         or names no road label base."""
-        if not self.label_base_file.is_file():
-            raise LabelBaseUnset(self.label_base_file)
-        value = self.label_base_file.read_text().strip()
-        if value not in LABEL_BASES:
-            raise LabelBaseUnset(self.label_base_file, value)
-        return value
+        return read_label_base_file(self.label_base_file)
 
     def write_label_base(self, label_base: str):
         assert label_base in LABEL_BASES, label_base
