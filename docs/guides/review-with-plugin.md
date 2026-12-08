@@ -106,7 +106,7 @@ The queue order still works alongside it. `,`, `.`, `B`, `F` and the jump list r
 
 The **Chips** buttons cut every kept tile into 16 chips, 4 across and 4 down, and step through them one at a time. On a full 1280 m tile, each chip is 320 m square. Use them to sweep a tile without missing a part of it.
 
-The chips are a viewing aid, separate from the review. Marking a chip done does not mark its tile reviewed, decide a flag or move the queue. They are saved in their own file, `<zone>_chips.gpkg`, beside the zone GeoPackage in the version's folder (`cdngi/` or `overture/`), never in the zone GeoPackage. Each version has its own chips.
+The chips are a viewing aid, separate from the review. Marking a chip done does not mark its tile reviewed, decide a flag or move the queue. They are saved in their own file, `<zone>_chips.gpkg`, beside the zone GeoPackage in the version folder, `cdngi/` or `overture/`. It is never in the zone GeoPackage. Each version has its own chips.
 
 1. Press `H`, or click **Chip done**. The first time, the panel writes the chips file, adds a **Chips** layer to the project, and zooms to the first chip not done. It marks nothing yet.
 2. Check the chip. Fix what you find, and decide its flags with `M`, which leaves the map where it is.
