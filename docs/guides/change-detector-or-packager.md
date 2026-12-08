@@ -105,7 +105,7 @@ python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 
 Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone either of whose GeoPackages has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1. It also refuses a zone folder with no `label_base` file.
 
-It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`. A zone packaged before KEL-100 is version 2, with the old reason list. Neither project can be rewritten. [Migrate](migrate-zones.md) such zones to version 3 instead. The migration writes a new project.
+It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`. A zone packaged before KEL-100 is version 2, with the old reason list. A zone packaged before KEL-110 is version 3, with a `basemap` file where the current code reads `label_base`. None of these projects can be rewritten. [Migrate](migrate-zones.md) such zones to the current version instead, once version 4 is finished. The migration writes a new project.
 
 ## Tune a detector
 

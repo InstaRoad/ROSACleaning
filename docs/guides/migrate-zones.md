@@ -4,6 +4,9 @@ Rebuild one annotator's zones with the current code and carry their cleaning wor
 
 Follow this page when a detector, the packager or the package format has changed and an annotator's zones already hold cleaning work. `build-zones` refuses such zones. `migrate-zones` rebuilds them and keeps the work. Terms such as zone package, cleaning work and package version are defined in the [glossary](../glossary.md).
 
+!!! warning "Package version 4 is in progress"
+    The code on `main` is starting package version 4. Don't migrate a teammate's zones until KEL-118, the flag list ticket of the review plugin redesign, has landed. Until then version 4 will still change. A version-3 zone can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code either. Ask kelviy before you migrate.
+
 ## What you need
 
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
@@ -35,7 +38,7 @@ The command builds every zone the allocation gives `--annotator`, the zones they
 The old copy's work goes into the new zone version by version:
 
 - **A flat package** holds CDNGI raw labels. Its work goes into the new `cdngi/` version, and `overture/` is built fresh. The `label_base` file says `cdngi`, even for an `_Urban` zone, so the annotator's work stays in front of them. They can switch to Overture in the review panel.
-- **A zone folder** carries each version into the new version of the same road label base, and keeps its `label_base` file. A zone folder with no `label_base` file is refused.
+- **A zone folder** carries each version into the new version of the same road label base, and keeps its road label base. A version-3 folder names it in a file called `basemap`, and the new folder has a `label_base` file in its place. A zone folder with neither file is refused.
 
 For each version with old work, the command:
 

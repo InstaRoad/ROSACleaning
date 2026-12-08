@@ -40,11 +40,11 @@ import yaml
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
-    LABEL_BASES,
     DETECTOR_RUN_FIELDS,
     DETECTOR_RUNS_LAYER,
     FLAG_FIELDS,
     FLAGS_LAYER,
+    LABEL_BASES,
     LABEL_REASONS,
     LABEL_REASONS_LAYER,
     LABELS_LAYER,

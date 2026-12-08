@@ -25,10 +25,10 @@ import pyogrio
 import shapely
 
 from sentinel2data.cleaning.contract import (
-    LABEL_BASES,
     DETECTOR_RUNS_LAYER,
     FLAG_FIELDS,
     FLAGS_LAYER,
+    LABEL_BASES,
     LABELS_LAYER,
     PENDING,
     RAW_LABELS_LAYER,

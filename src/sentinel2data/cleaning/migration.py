@@ -52,11 +52,11 @@ import pyogrio
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.allocation import annotator_of
 from sentinel2data.cleaning.contract import (
-    LABEL_BASES,
     CONNECTOR_VERTICES_LAYER,
     FLAG_DELETIONS_LAYER,
     FLAG_TYPES,
     FLAGS_LAYER,
+    LABEL_BASES,
     LABELS_LAYER,
     PACKAGE_VERSION,
     PENDING,
@@ -72,9 +72,9 @@ from sentinel2data.cleaning.packager import (
     ZoneFolder,
     ZoneInputs,
     is_open_elsewhere,
-    read_label_base_file,
     package_version,
     package_zone,
+    read_label_base_file,
     zone_folder_of,
 )
 from sentinel2data.cleaning.review import ensure_review_tables

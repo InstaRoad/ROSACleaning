@@ -34,15 +34,15 @@ A path that a car can drive along, paved or unpaved. Hiking trails and footpaths
 _Avoid_: Track, trail, path
 
 **Raw label**:
-The road label as generated automatically from a zone version's basemap (with the excluded classes removed), before any human edit. It records its `data_source` and its `scale_class`, large, medium or small, next to the source's own road class. It is frozen as the snapshot for cleaning and is never modified.
+The road label as generated automatically from a zone version's road label base (with the excluded classes removed), before any human edit. It records its `data_source` and its `scale_class`, large, medium or small, next to the source's own road class. It is frozen as the snapshot for cleaning and is never modified.
 _Avoid_: Original label, ground truth
 
-**Basemap**:
-The road source a zone's raw labels come from: CDNGI or Overture. Each zone package holds one version of the zone per basemap, and its `basemap` file names the one that is active: the one the QGIS project opens, the annotator cleans and the assembler publishes. A zone starts on Overture if it is `_Urban` and on CDNGI otherwise. The annotator can switch it in the review queue panel, and work in either version is kept.
-_Avoid_: Label source, base layer, reference imagery (that is the aerial image)
+**Road label base**:
+The road source a zone's raw labels come from: CDNGI or Overture. Each zone package holds one version of the zone per road label base, and its `label_base` file names the one that is active: the one the QGIS project opens, the annotator cleans and the assembler publishes. A zone starts on Overture if it is `_Urban` and on CDNGI otherwise. The annotator can switch it in the review queue panel, and work in either version is kept. In code it is `label_base`.
+_Avoid_: Basemap (its old name; in GIS a basemap is background imagery), label source, base layer, reference imagery (that is the aerial image)
 
 **Reference source**:
-The road source that is not a zone version's basemap: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal, with its `data_source`.
+The road source that is not a zone version's road label base: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal, with its `data_source`.
 _Avoid_: Second source (its old name), alternative labels
 
 **Cleaned label**:
@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its basemap; one that doesn't is from before the basemap choice, when each zone held one flat GeoPackage of CDNGI raw labels.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4, still in progress, renames the zone folder's `basemap` file and the metadata column to `label_base`.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -192,7 +192,7 @@ The written rules annotators follow when deciding what counts as a defect and ho
 _Avoid_: Guidelines, rules, SOP
 
 **Zone package**:
-The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-2 RGB, its `basemap` file and one version per basemap, each a zone GeoPackage and its reference roads. Hand-back returns the whole folder.
+The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-2 RGB, its `label_base` file and one version per road label base, each a zone GeoPackage and its reference roads. Hand-back returns the whole folder.
 _Avoid_: Zone bundle, workspace
 
 **Cleaning work**:
@@ -200,7 +200,7 @@ Any change an annotator has made to a zone package since it was packaged, includ
 _Avoid_: Edits, progress
 
 **Migration**:
-Rebuilding a zone package with the current code and carrying the old package's cleaning work into it, after bringing the old package up to the current package version. `migrate-zones` does it for one annotator's zones. A package from before the basemap choice has its work carried into the CDNGI version, with the basemap left as CDNGI.
+Rebuilding a zone package with the current code and carrying the old package's cleaning work into it, after bringing the old package up to the current package version. `migrate-zones` does it for one annotator's zones. A package from before the road label base choice has its work carried into the CDNGI version, with the road label base left as CDNGI.
 _Avoid_: Upgrade
 
 **Pending detector output**:
