@@ -51,8 +51,8 @@ class ChipsError(Exception):
 
 def path_for(gpkg: str) -> Path:
     """The chips GeoPackage beside zone GeoPackage ``gpkg``."""
-    gpkg = Path(gpkg)
-    return gpkg.with_name(f"{gpkg.stem}_chips.gpkg")
+    zone = Path(gpkg)
+    return zone.with_name(f"{zone.stem}_chips.gpkg")
 
 
 def boxes(tile: QgsRectangle) -> list[QgsRectangle]:
@@ -95,7 +95,9 @@ class Chips:
     ) -> "Chips | None":
         """The zone's chips, adding the layer to ``project`` when it is not
         there yet. A missing chips file is written from the kept ``tiles``,
-        or with ``create`` False, None is returned."""
+        or with ``create`` False, None is returned. Each version has its own
+        chips, and a basemap switch points the layer at the other version's
+        file: when that file is not written yet, the layer is removed."""
         path = path_for(gpkg)
         layer = next(
             (
@@ -106,6 +108,9 @@ class Chips:
             ),
             None,
         )
+        if layer is not None and not path.exists():
+            project.removeMapLayer(layer.id())
+            layer = None
         if layer is None:
             if not path.exists():
                 if not create:

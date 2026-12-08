@@ -11,6 +11,8 @@ from qgis.core import (
     QgsMapRendererParallelJob,
     QgsMapSettings,
     QgsPointXY,
+    QgsRasterLayer,
+    QgsRectangle,
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
@@ -18,8 +20,9 @@ from qgis.gui import QgsMapCanvas
 from qgis.PyQt.QtCore import QSize, Qt
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import QAction, QApplication, QMainWindow
+from rosa_review_queue import chips as chip_overlay
 from rosa_review_queue.client import ReviewClient
-from rosa_review_queue.panel import ReviewPanel
+from rosa_review_queue.panel import CHIP_DONE, ReviewPanel
 from rosa_review_queue.zone import FLAG_AREAS, FLAG_POINTS, LABELS, S2_RGB, TILES, Zone
 
 from tests.qgis.conftest import only_dir, open_copy
@@ -344,6 +347,200 @@ def test_a_road_drawn_from_the_panel_takes_the_panels_add_reason(
     labels.rollBack()
 
 
+# --- Mark on map and the chips overlay ----------------------------------
+
+
+def current(panel):
+    item = panel.state["item"]
+    return item["kind"], item["fid"], item.get("decision", item.get("reviewed"))
+
+
+def pending_point_flags(panel, project):
+    queued = {
+        e[1] for e in panel.state["items"] if e[0] == "flag" and e[3] == "pending"
+    }
+    return [f for f in project.mapLayer(FLAG_POINTS).getFeatures() if f.id() in queued]
+
+
+def point_in_tile(zone, tile_fid):
+    """A point inside tile ``tile_fid`` that Mark on map takes for the tile,
+    clear of its flags."""
+    box = zone.project.mapLayer(TILES).getFeature(tile_fid).geometry().boundingBox()
+    shares = (0.02, 0.1, 0.3, 0.5, 0.7, 0.9, 0.98)
+    return next(
+        p
+        for p in (
+            QgsPointXY(
+                box.xMinimum() + box.width() * i, box.yMinimum() + box.height() * j
+            )
+            for i in shares
+            for j in shares
+        )
+        if zone.item_at(p, 1.0) == ("tile", tile_fid)
+    )
+
+
+def test_a_flag_or_tile_clicked_on_the_map_is_decided_where_it_is(
+    project, zone, canvas, panel
+):
+    first, second = pending_point_flags(panel, project)[:2]
+    at = first.geometry().asPoint()
+    canvas.setExtent(
+        QgsRectangle(at.x() - 300, at.y() - 300, at.x() + 300, at.y() + 300)
+    )
+    view = canvas.extent()
+    panel.mark()
+    assert canvas.mapTool() is panel.tools["M"]
+    assert {
+        k: [a.text() for a in panel.decision_menu(k).actions()]
+        for k in ("flag", "proposal", "tile")
+    } == {
+        "flag": ["Real (R)", "Not a defect (N)", "Needs QGIS (Q)"],
+        "proposal": ["Accept (A)", "Reject (X)", "Needs QGIS (Q)"],
+        "tile": ["Reviewed (T)"],
+    }
+
+    # Picked from the menu: decided, still the current item, map unmoved.
+    panel._choose = lambda *_: "N"
+    panel._mark_at(at)
+    assert current(panel) == ("flag", first.id(), "not_defect")
+    assert panel.message.text().startswith(f"Marked #{first.id()} not_defect")
+    assert canvas.extent() == view
+
+    # Menu closed: the flag is picked but undecided, and its key decides it.
+    panel._choose = lambda *_: None
+    panel._mark_at(second.geometry().asPoint())
+    assert current(panel) == ("flag", second.id(), "pending")
+    panel.act("Q")
+    assert current(panel) == ("flag", second.id(), "needs_qgis")
+    assert canvas.extent() == view
+    assert sorted(
+        stored(
+            zone,
+            "SELECT fid, decision, annotator FROM flags WHERE fid IN (?, ?)",
+            first.id(),
+            second.id(),
+        )
+    ) == sorted(
+        [
+            (first.id(), "not_defect", panel.annotator),
+            (second.id(), "needs_qgis", panel.annotator),
+        ]
+    )
+
+    # A click inside a tile, away from its flags, reviews the tile.
+    tile = next(e[1] for e in panel.state["items"] if e[0] == "tile" and not e[3])
+    panel._choose = lambda *_: "T"
+    panel._mark_at(point_in_tile(zone, tile))
+    assert current(panel) == ("tile", tile, True)
+    # A move goes back to the queue's own walk.
+    panel.act(".")
+    assert panel._picked is None
+
+
+def test_the_chips_overlay_steps_through_16_chips_a_tile_on_its_own_file(
+    project, zone, canvas, panel
+):
+    def zone_state():
+        return (
+            current(panel),
+            stored(zone, "SELECT fid, reviewed, annotator FROM tiles ORDER BY fid"),
+            stored(zone, "SELECT name FROM sqlite_master ORDER BY name"),
+            stored(zone, "SELECT fid, decision FROM flags ORDER BY fid"),
+        )
+
+    chips_path = chip_overlay.path_for(zone.gpkg)
+    tiles = project.mapLayer(TILES)
+    kept = sorted(
+        (f for f in tiles.getFeatures() if f["status"] == "kept"),
+        key=lambda f: (f["row"], f["col"]),
+    )
+    tile_id = kept[0]["tile_id"]
+    before = zone_state()
+    assert not chips_path.exists()
+
+    # The first chip key writes the chips file and shows the first chip,
+    # marking nothing.
+    panel.chip_key("H")
+    overlay = panel.overlay
+    assert chips_path.exists()
+    assert overlay.layer.name() == "Chips"
+    assert overlay.name(panel.chip) == f"chip 1 of 16 in tile {tile_id}"
+    assert canvas.extent().contains(overlay.extent(panel.chip))
+    assert overlay.counts() == (0, 16 * len(kept))
+    # The layer lies over the imagery, under the labels and flags.
+    nodes = [n.layer() for n in project.layerTreeRoot().findLayers()]
+    at = nodes.index(overlay.layer)
+    assert isinstance(nodes[at + 1], QgsRasterLayer)
+    assert not any(isinstance(n, QgsRasterLayer) for n in nodes[:at])
+
+    # 16 chips per tile, numbered from the north-west corner, covering it.
+    box = kept[0].geometry().boundingBox()
+    first_tile = [
+        overlay.extent(fid)
+        for fid in overlay.order
+        if overlay._chips[fid][0] == tile_id
+    ]
+    assert len(first_tile) == 16
+    assert (first_tile[0].xMinimum(), first_tile[0].yMaximum()) == (
+        box.xMinimum(),
+        box.yMaximum(),
+    )
+    assert (first_tile[-1].xMaximum(), first_tile[-1].yMinimum()) == (
+        box.xMaximum(),
+        box.yMinimum(),
+    )
+    assert abs(sum(r.area() for r in first_tile) - box.area()) < 1e-3
+
+    # H marks the chip done and steps on; J and G step without marking.
+    panel.chip_key("H")
+    assert (overlay.name(panel.chip), overlay.counts()[0]) == (
+        f"chip 2 of 16 in tile {tile_id}",
+        1,
+    )
+    panel.chip_key("J")
+    assert (overlay.name(panel.chip), overlay.counts()[0]) == (
+        f"chip 3 of 16 in tile {tile_id}",
+        1,
+    )
+    panel.chip_key("G")
+    assert overlay.name(panel.chip) == f"chip 2 of 16 in tile {tile_id}"
+    # Chips done get a see-through green fill (alpha 90 of 255); the rest none.
+    assert {
+        str(c.value()): c.symbol().symbolLayer(0).brushStyle() == Qt.BrushStyle.NoBrush
+        or c.symbol().color().alpha()
+        for c in overlay.layer.renderer().categories()
+    } == {"1": 90, "0": True}
+
+    # Mark on map over a chip offers it before the tile's own decision, and
+    # marks it without moving the queue or the map.
+    inside = point_in_tile(zone, kept[0].id())
+    clicked = overlay.at(inside)
+    assert [
+        a.text()
+        for a in panel.decision_menu("tile", clicked).actions()
+        if not a.isSeparator()
+    ] == ["Chip done (H)", "Reviewed (T)"]
+    view, queue_at = canvas.extent(), current(panel)
+    panel._choose = lambda *_: CHIP_DONE
+    panel._mark_at(inside)
+    assert overlay.is_done(clicked) and panel.chip == clicked
+    assert current(panel) == queue_at and canvas.extent() == view
+
+    with sqlite3.connect(chips_path) as con:
+        done = con.execute(
+            "SELECT tile_id, chip, done, annotator FROM chips WHERE done = 1 "
+            "ORDER BY seq"
+        ).fetchall()
+    assert len(done) == 2 and done[0] == (tile_id, 1, 1, panel.annotator)
+    reopened = chip_overlay.Chips.open(project, zone.gpkg, tiles, create=False)
+    assert reopened.counts()[0] == 2
+    # The overlay stands apart from the review.
+    assert zone_state() == before
+    assert stored(zone, "SELECT name FROM sqlite_master WHERE name = 'chips'") == []
+    assert panel.chip_label.text().endswith(f"2/{16 * len(kept)} chips done.")
+
+
 # --- the basemap switch ----------------------------------------------------
 
 
@@ -459,3 +656,29 @@ def test_a_project_saved_on_the_other_version_opens_on_the_one_the_basemap_file_
 
     assert followed.basemap == "overture"
     assert {version_of(lyr) for lyr in project.mapLayers().values()} == {"overture", ""}
+
+
+def test_the_chips_layer_follows_the_basemap_switch_to_each_versions_own_chips(
+    project, panel, qgis_app
+):
+    def chips_layers():
+        return [
+            lyr
+            for lyr in project.mapLayers().values()
+            if lyr.name() == chip_overlay.NAME
+        ]
+
+    panel.chip_key("H")
+    panel.chip_key("H")  # chip 1 of the CDNGI version done
+    pick_basemap(panel, qgis_app, "overture")
+
+    # The Overture version has no chips file yet, so no chips layer shows.
+    assert chips_layers() == []
+    panel.chip_key("H")
+    (layer,) = chips_layers()
+    assert version_of(layer) == "overture" and panel.overlay.counts()[0] == 0
+
+    pick_basemap(panel, qgis_app, "cdngi")
+    (layer,) = chips_layers()
+    assert version_of(layer) == "cdngi" and layer.isValid()
+    assert panel.overlay.counts()[0] == 1
