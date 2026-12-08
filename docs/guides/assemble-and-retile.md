@@ -39,7 +39,7 @@ Other parts of the zone are read like this:
 
 - **The `data_source` and `scale_class` fields.** Every row records its source, `cdngi` or `overture`, and its scale, large, medium or small. An accepted `additional_reference_road` proposal carries the reference source, so a zone can mix both. The published labels can count and separate the two, as ODbL attribution needs, and a consumer can treat both sources' classes alike by their scale.
 - **The `reason` field** does not reach the tiles. It feeds the raw versus cleaned statistics that KEL-5 plans: label revisions by status and reason, and km added, deleted and modified, per zone, split and urbanisation class.
-- **Flags** never become roads. A flag holds only a location. Its `decision` feeds the detector precision report, which the review core already computes.
+- **Flags** never become roads. A flag holds only a location.
 - **Proposals.** Accepting a proposal turns its row into `added`, and rejecting it removes the row. A proposal still `proposed` at assembly is a pending decision.
 - **Tiles.** The `reviewed` field shows that someone looked at every kept tile. The assembler uses it to check that the zone is finished. `generate` decides each tile's status again from the cleaned roads.
 

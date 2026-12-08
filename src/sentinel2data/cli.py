@@ -492,26 +492,6 @@ def progress(
         )
 
 
-@app.command("needs-qgis")
-def needs_qgis(
-    zones_dir: Annotated[
-        Path,
-        typer.Option(help=ZONES_DIR_HELP),
-    ],
-    zone: Annotated[
-        Optional[List[str]],
-        typer.Option(help=ZONE_HELP),
-    ] = None,
-):
-    """List every flag marked needs_qgis, with a point on it in the zone CRS, to fix in QGIS."""
-    from sentinel2data.cleaning import review
-
-    for name, gpkg in _packaged_zones(zones_dir, zone).items():
-        for item in review.needs_qgis_items(gpkg):
-            x, y = item.location
-            typer.echo(f"{name}: flag {item.fid} {item.type} at {x:.1f}, {y:.1f}")
-
-
 @app.command("check-zones")
 def check_zones(
     zones_dir: Annotated[
@@ -538,70 +518,6 @@ def check_zones(
     if refused:
         typer.echo(f"{refused} zone(s) not ready to hand back", err=True)
         raise typer.Exit(1)
-
-
-@app.command()
-def precision(
-    zones_dir: Annotated[
-        Path,
-        typer.Option(help=ZONES_DIR_HELP),
-    ],
-    zone: Annotated[
-        Optional[List[str]],
-        typer.Option(help=ZONE_HELP),
-    ] = None,
-    by_annotator: Annotated[
-        bool,
-        typer.Option(help="Also pool the flags of each annotator's zones, the annotator read from "
-                          "the zone path <code>/<Shared|Train|Val|Test>/<zone>"),
-    ] = False,
-):
-    """Print detector precision, the share of decided flags marked real, by basemap, per zone version
-    and over all of them."""
-    from sentinel2data.cleaning import precision as prec
-    from sentinel2data.cleaning.allocation import annotator_of
-    from sentinel2data.cleaning.packager import zone_folder_of
-
-    def line(label, group, c):
-        basemap, detector, flag_type = group
-        share = (
-            f"{c.precision:.1%} ({c.real} real / {c.judged} judged)"
-            if c.precision is not None
-            else "no decisions"
-        )
-        return (
-            f"{label}: basemap {basemap} {detector}:{flag_type} {share}, "
-            f"needs_qgis {c.needs_qgis}, pending {c.pending}"
-        )
-
-    def report(label, groups):
-        if not groups:
-            typer.echo(f"{label}: no flags")
-        for group, c in groups.items():
-            typer.echo(line(label, group, c))
-
-    zones = _packaged_zones(zones_dir, zone)
-    try:
-        per_zone = {name: prec.zone_counts(gpkg) for name, gpkg in zones.items()}
-    except ValueError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1)
-    overall = "All zones" if not zone else f"{len(per_zone)} selected zone(s)"
-    typer.echo(
-        "Precision = real / (real + not_defect). needs_qgis and pending flags are left out "
-        f"of it and counted apart. {overall} pools every zone's flags; it does not average "
-        "the zone shares."
-    )
-    for name, groups in per_zone.items():
-        report(name, groups)
-    if by_annotator:
-        owners = {name: annotator_of(zone_folder_of(gpkg).root) for name, gpkg in zones.items()}
-        # Annotators by code, then the zones outside the layout.
-        for code in sorted(set(owners.values()), key=lambda c: (c is None, c or "")):
-            label = f"Annotator {code}" if code else "No annotator"
-            report(label, prec.pooled(per_zone[n] for n in per_zone if owners[n] == code))
-    for group, c in prec.pooled(per_zone.values()).items():
-        typer.echo(line(overall, group, c))
 
 
 @app.command("install-qgis-plugin")

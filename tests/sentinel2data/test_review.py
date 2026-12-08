@@ -728,39 +728,6 @@ def test_going_back_under_a_filter_steps_through_the_filtered_queue(zone):
     assert review.current_item(zone, stubs) == flag_of_type(zone, "stub")
 
 
-def test_the_needs_qgis_list_has_every_such_flag_with_its_location(zones):
-    zone = detect_with_stub_hidden(zones)
-    flags = read(zone, "flags")
-    stub = int(flags.index[flags["detector"] == "stub"][0])
-    other = review.build_queue(zone)[0].fid
-    for fid in (stub, other):
-        update_in_place(zones, "flags", "decision", "needs_qgis", [fid])
-    review.decide_flag(zone, review.build_queue(zone)[1].fid, "real", annotator="T")
-
-    items = review.needs_qgis_items(zone)
-
-    # A hidden detector's flag still needs fixing.
-    assert sorted(i.fid for i in items) == sorted([stub, other])
-    for item in items:
-        assert shapely.Point(item.location).within(
-            flags.geometry.loc[item.fid].buffer(1e-6)
-        )
-
-
-def test_the_needs_qgis_command_lists_each_zones_flags(zone, zones):
-    (flag, *_) = review.build_queue(zone, review.QueueFilter(flag_type="stub"))
-    assert isinstance(flag, review.FlagItem)
-    review.decide_flag(zone, flag.fid, "needs_qgis", annotator="Thandi")
-    x, y = flag.location
-
-    result = CliRunner().invoke(app, ["needs-qgis", "--zones-dir", str(zones)])
-
-    assert result.exit_code == 0, result.output
-    assert f"B/Train/{TRAIN_ZONE}/cdngi: flag {flag.fid} {flag.type} at {x:.1f}, {y:.1f}" in (
-        result.output.splitlines()
-    )
-
-
 def test_undo_keeps_a_row_another_real_flag_also_deletes(
     zone, zones, shared_synthetic_zone
 ):

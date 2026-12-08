@@ -209,30 +209,3 @@ Run each check from `<repo>`:
     It fails on a broken link or anchor, a local path, a Google Drive or Docs link, or a credential.
 
 In the same change, update the explainer for the feature: [detectors](../explainers/detectors.md) for a detector, [zone cleaning](../explainers/zone-cleaning.md) for the packager. If you changed a command, a flag or a file that this page names, update this page too. After a change, migrate the zones that hold cleaning work, as [Migrate an annotator's zones](migrate-zones.md) describes.
-
-## Measure detector precision
-
-Detector precision is `real / (real + not_defect)` for one detector and flag type. Read it after annotators have reviewed some flags:
-
-```sh
-.venv/bin/python -m sentinel2data.cli precision \
-  --zones-dir <data-dir>/<zones folder> \
-  --zone <zone filename stem>
-```
-
-Without `--zone`, the report covers every zone under `--zones-dir`. It prints one line per zone, detector and flag type, labelled by the zone's path, for example:
-
-```text
-B/Train/Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4
-```
-
-With `--by-annotator`, it also prints the counts of each annotator's zones together, labelled `Annotator A`, `Annotator B` and `Annotator C`. The annotator comes from the zone path `<code>/<folder>/<zone>`. A zone outside that layout counts as `No annotator`. Each copy of a shared zone counts for the annotator who cleaned it. The `All zones` lines add up every copy, so a shared zone's flags count once per annotator.
-
-Then it prints the same lines for all the zones together, labelled `All zones`, or `N selected zone(s)` under `--zone`. The overall lines add up the counts over the zones before they divide, so a zone with many flags counts for more.
-
-- The share leaves out `needs_qgis` and `pending` flags. The report prints their counts, so you can recompute the share either way.
-- Hidden detectors are counted. The report reads every flag in the zone.
-- A flag does not record the config that placed it. If you tuned a detector between reviews, one share mixes flags from both configs.
-- A `decision` value outside `pending`, `real`, `not_defect` and `needs_qgis` stops the report with exit code 1.
-
-Use the shares to decide which detectors to tune, or to mark `hidden`.

@@ -869,8 +869,7 @@ class ReviewPanel(QDockWidget):
         self.progress_label.setText(
             f"{p['done']}/{p['total']} done, {p['remaining']} remaining: "
             f"flags {p['flags_decided']}/{p['flags_total']} decided, kept tiles "
-            f"{p['tiles_reviewed']}/{p['tiles_kept']} reviewed. "
-            f"{state['needs_qgis']} flag(s) marked needs_qgis."
+            f"{p['tiles_reviewed']}/{p['tiles_kept']} reviewed."
         )
         hidden = ", ".join(state["hidden"])
         self.hidden_label.setText(f"Hidden detectors: {hidden}" if hidden else "")
