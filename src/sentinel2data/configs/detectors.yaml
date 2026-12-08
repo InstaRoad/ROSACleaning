@@ -31,7 +31,7 @@ stub:
   max_length_m: 30.0
 
 # Reference source: compare the labels with the source that is not the
-# zone's basemap (Overture for a CDNGI version, CDNGI for an Overture one).
+# zone's road label base (Overture for a CDNGI version, CDNGI for an Overture one).
 #   additional_reference_road  a stretch where the reference has a road and
 #                              the labels don't.
 #   missing_reference_road     a stretch of label with no reference road nearby.
@@ -93,7 +93,7 @@ reference:
       service: false
       unknown: false
 
-# Not a car road: a stretch of label of a class in the basemap's
+# Not a car road: a stretch of label of a class in the road label base's
 # label_classes where every reference road within reference.match_tolerance_m
 # is of a class in the reference's non_car_classes. Reads the reference's
 # full layer, tolerance and spacing of the reference section. A label with no
@@ -105,7 +105,7 @@ invalid_car_reference_road:
   # Shorter stretches get no flag. Longer than phantom_min_length_m: where a
   # track meets a car road, the label lies on the track alone for a short way.
   min_length_m: 100.0
-  # Per source: label_classes, its classes checked when it is the basemap;
+  # Per source: label_classes, its classes checked when it is the road label base;
   # non_car_classes, its classes no car drives on, when it is the reference.
   # Every other class counts as a car road.
   cdngi:

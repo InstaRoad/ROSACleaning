@@ -3,15 +3,15 @@
 The project opens ready to edit in plain QGIS 3 (no plugin): every local
 layer is referenced relative to the zone folder, so the folder can be copied
 between annotators' machines. The zone layers read one version of the zone,
-``<basemap>/``. Nothing in the project depends on which: the review plugin
-switches basemap by pointing the same layers at the other version, styles
+``<label_base>/``. Nothing in the project depends on which: the review plugin
+switches road label base by pointing the same layers at the other version, styles
 kept. Layers, top to bottom:
 
 * Flags (points), Flags (areas): two views of the one ``flags`` table.
 * Labels: editable, styled by ``status``, with value lists for ``status``,
   ``reason`` and ``road_class``. The ``reason`` list offers only the reasons
   the row's status allows, and a constraint refuses any other pair. A new road
-  defaults to ``added`` and the basemap's first added road class, and its
+  defaults to ``added`` and the road label base's first added road class, and its
   ``scale_class`` and ``buffer`` follow its ``road_class``.
 * Raw labels: read-only.
 * Reference roads: the reference source's roads, read-only, drawn as a line
@@ -24,7 +24,7 @@ kept. Layers, top to bottom:
 
 The ``label_reasons`` and ``added_road_classes`` tables are in the project
 for the ``reason`` and ``road_class`` lists but not in the layer tree. Both
-are read from the version's GeoPackage, so the lists follow the basemap.
+are read from the version's GeoPackage, so the lists follow the road label base.
 
 QGIS fills every element left out here with its defaults.
 """
@@ -300,7 +300,7 @@ def _added_class(attribute):
 
 def _road_class_rule():
     """Existing roads are never reclassified: a row with a raw_id keeps its raw
-    label's class. A road added by an annotator takes one of the basemap's
+    label's class. A road added by an annotator takes one of the road label base's
     added road classes."""
     raw_class = f"attribute(get_feature('{_layer_id('raw_labels')}', 'raw_id', \"raw_id\"), 'road_class')"
     return f'if("raw_id" IS NULL, {_added_class("road_class")} IS NOT NULL, "road_class" = {raw_class})'
@@ -337,7 +337,7 @@ def _road_fields(columns, gpkg_src):
                 "widget": _road_class_widget(gpkg_src),
                 "default": (_first_added_class(), False),
                 "constraint": (_road_class_rule(), "Existing roads keep their raw class; "
-                               "added roads take one of the basemap's added road classes"),
+                               "added roads take one of the road label base's added road classes"),
             }
         elif col in ("buffer", "scale_class"):
             # Follows road_class on every save, so choosing a class sets it.

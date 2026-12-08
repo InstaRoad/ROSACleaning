@@ -3,7 +3,7 @@ the QGIS tests in ``tests/qgis`` read them, so this module imports nothing."""
 
 NGI_AERIAL_URL = "https://aerial.openstreetmap.org.za/layer/ngi-aerial/{z}/{x}/{y}.png"
 LABEL_STATUSES = ["kept", "modified", "added", "deleted", "proposed"]
-# Per basemap, (road_class, scale_class, buffer) of each class an added road
+# Per road label base, (road_class, scale_class, buffer) of each class an added road
 # may take, the default first.
 ADDED_ROAD_CLASSES = {
     "cdngi": [("Other Road", "medium", 5.0), ("Main Road", "large", 8.0), ("Street", "small", 4.0)],

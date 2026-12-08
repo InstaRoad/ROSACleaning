@@ -1,9 +1,9 @@
 """The open zone project as the panel sees it: its GeoPackage, its layers,
 and what the panel does to them around each review core call.
 
-A zone folder holds one version of the zone per basemap, ``<zone>/<basemap>/``,
-and the project's zone layers read one of them. The ``basemap`` file in the
-zone folder names the one the annotator chose; switching basemap rewrites it
+A zone folder holds one version of the zone per road label base, ``<zone>/<label_base>/``,
+and the project's zone layers read one of them. The ``label_base`` file in the
+zone folder names the one the annotator chose; switching road label base rewrites it
 and points the layers at the other version, styles kept.
 """
 
@@ -54,9 +54,9 @@ FIX_HIGHLIGHT_WIDTH_MM = 1.2
 ALWAYS_SHOWN = (AERIAL, RAW_LABELS, LABELS, *FLAG_LAYERS, TILES)
 
 # The road sources a zone version's raw labels can come from, as the
-# packager names the version folders (``contract.BASEMAPS``).
-BASEMAPS = ("cdngi", "overture")
-BASEMAP_FILE = "basemap"
+# packager names the version folders (``contract.LABEL_BASES``).
+LABEL_BASES = ("cdngi", "overture")
+LABEL_BASE_FILE = "label_base"
 
 
 class HandEditsNotSaved(Exception):
@@ -76,9 +76,9 @@ class Zone:
         self.project = project
         self.gpkg = _gpkg_of(labels)
         version_dir = os.path.dirname(self.gpkg)
-        # None for a package from before the basemap choice, which has one.
-        self.basemap = os.path.basename(version_dir) if os.path.basename(version_dir) in BASEMAPS else None
-        self.root = os.path.dirname(version_dir) if self.basemap else version_dir
+        # None for a package from before the road label base choice, which has one.
+        self.label_base = os.path.basename(version_dir) if os.path.basename(version_dir) in LABEL_BASES else None
+        self.root = os.path.dirname(version_dir) if self.label_base else version_dir
         self.crs = labels.crs()
         self._highlights: list[QgsHighlight] = []
         # The labels fids drawn as the current flag's fix.
@@ -104,34 +104,34 @@ class Zone:
             return []
         return [str(f["reason"]) for f in layer.getFeatures() if f["status"] == status]
 
-    def chosen_basemap(self) -> str | None:
-        """The basemap the zone folder's ``basemap`` file names, None when it
-        has none or names no basemap."""
+    def chosen_label_base(self) -> str | None:
+        """The road label base the zone folder's ``label_base`` file names, None when it
+        has none or names no road label base."""
         try:
-            with open(os.path.join(self.root, BASEMAP_FILE)) as f:
+            with open(os.path.join(self.root, LABEL_BASE_FILE)) as f:
                 chosen = f.read().strip()
         except OSError:
             return None
-        return chosen if chosen in BASEMAPS else None
+        return chosen if chosen in LABEL_BASES else None
 
-    def switch_basemap(self, basemap: str) -> "Zone":
-        """Make ``basemap`` the zone's basemap and return the zone on it: save
-        and close every open edit, write the ``basemap`` file, and point every
+    def switch_label_base(self, label_base: str) -> "Zone":
+        """Make ``label_base`` the zone's road label base and return the zone on it: save
+        and close every open edit, write the ``label_base`` file, and point every
         layer that reads the current version at the same file in the other,
         keeping its style, value lists and id. Marks the project changed, so
         QGIS offers to save it on the new version."""
-        assert basemap in BASEMAPS and self.basemap is not None, basemap
-        if basemap != self.basemap:
+        assert label_base in LABEL_BASES and self.label_base is not None, label_base
+        if label_base != self.label_base:
             self.save_hand_edits()
             for layer in self.vector_layers():
                 if layer.isEditable() and not layer.commitChanges(stopEditing=True):
                     raise HandEditsNotSaved(layer.name(), layer.commitErrors())
-        with open(os.path.join(self.root, BASEMAP_FILE), "w") as f:
-            f.write(basemap + "\n")
-        if basemap == self.basemap:
+        with open(os.path.join(self.root, LABEL_BASE_FILE), "w") as f:
+            f.write(label_base + "\n")
+        if label_base == self.label_base:
             return self
-        old_dir = os.path.join(self.root, self.basemap)
-        new_dir = os.path.join(self.root, basemap)
+        old_dir = os.path.join(self.root, self.label_base)
+        new_dir = os.path.join(self.root, label_base)
         for layer in self.project.mapLayers().values():
             path, sep, options = layer.source().partition("|")
             if os.path.dirname(path) != old_dir:
@@ -144,14 +144,14 @@ class Zone:
         assert isinstance(labels, QgsVectorLayer)
         return Zone(self.project, labels)
 
-    def follow_basemap_file(self) -> "Zone":
-        """The zone on the basemap its ``basemap`` file names. A project saved
+    def follow_label_base_file(self) -> "Zone":
+        """The zone on the road label base its ``label_base`` file names. A project saved
         before the last switch opens on the other version; this points it at
         the chosen one."""
-        chosen = self.chosen_basemap()
-        if self.basemap is None or chosen is None or chosen == self.basemap:
+        chosen = self.chosen_label_base()
+        if self.label_base is None or chosen is None or chosen == self.label_base:
             return self
-        return self.switch_basemap(chosen)
+        return self.switch_label_base(chosen)
 
     def vector_layers(self) -> list[QgsVectorLayer]:
         """Every layer of the project on the zone GeoPackage."""

@@ -140,7 +140,7 @@ def build_zones(
     ] = False,
 ):
     """Build fresh zone packages into one folder per annotator: per copy, a CDNGI and an Overture
-    version of the zone and one QGIS project. The basemap starts as Overture for _Urban zones and
+    version of the zone and one QGIS project. The road label base starts as Overture for _Urban zones and
     CDNGI otherwise."""
     from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, package_zone
 
@@ -164,7 +164,7 @@ def build_zones(
                 refused.append(label)
                 typer.echo(f"Refused {label}: {exc}", err=True)
                 continue
-            typer.echo(f"Built {label} -> {folder.root} (basemap {folder.read_basemap()})")
+            typer.echo(f"Built {label} -> {folder.root} (road label base {folder.read_label_base()})")
 
     if refused:
         typer.echo(f"{len(refused)} zone(s) not rebuilt (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
@@ -208,8 +208,8 @@ def migrate_zones(
 ):
     """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
 
-    A package from before the basemap choice has its work carried into the CDNGI version, with the
-    basemap left as CDNGI, and gets a fresh Overture version. Each zone is written to --out as soon as
+    A package from before the road label base choice has its work carried into the CDNGI version, with the
+    road label base left as CDNGI, and gets a fresh Overture version. Each zone is written to --out as soon as
     it passes. A zone with a problem is refused and not written, and the summary at the end lists what
     to fix. After fixing them in --old, rerun with --resume to migrate only the zones not yet in --out."""
     import shutil
@@ -340,7 +340,7 @@ ZONE_HELP = "Zone filename stem (every copy of it) or zone path under --zones-di
 def _packaged_zones(zones_dir, names) -> dict:
     """zone package key under ``zones_dir`` -> zone GeoPackage, for ``names``
     or every zone when none are given. Each version of a zone is a package,
-    keyed ``<zone path>/<basemap>``. A name matches a package key, a zone
+    keyed ``<zone path>/<label_base>``. A name matches a package key, a zone
     path, or a zone filename, so a zone filename picks both versions of
     every copy of a shared zone. A name that matches nothing stops the
     command."""
@@ -364,7 +364,7 @@ def _packaged_zones(zones_dir, names) -> dict:
 def _zone_folders(zones_dir, names) -> dict:
     """zone path under ``zones_dir`` -> ZoneFolder, for every zone with any
     package that ``_packaged_zones`` picks for ``names``. A package from
-    before the basemap choice is a zone folder too, with no versions."""
+    before the road label base choice is a zone folder too, with no versions."""
     from sentinel2data.cleaning.packager import zone_folder_of
 
     folders = {}
@@ -408,8 +408,8 @@ def detect(
 
     def ratio(run):
         if run.length_ratio is None:
-            return "no reference length ratio (no reference layer or no basemap roads)"
-        return f"{reference_of(run.basemap)}/{run.basemap} road length ratio {run.length_ratio:.2f}"
+            return "no reference length ratio (no reference layer or no road label base roads)"
+        return f"{reference_of(run.label_base)}/{run.label_base} road length ratio {run.length_ratio:.2f}"
 
     total, refused = Counter(), []
     for name, gpkg in zones.items():
@@ -441,7 +441,7 @@ def rewrite_qgis_project(
 ):
     """Write each zone's QGIS project again with the current styling. Close the zone in QGIS first."""
     from sentinel2data.cleaning.packager import (
-        BasemapUnset,
+        LabelBaseUnset,
         ZoneIsOpen,
         ZoneProjectIncomplete,
         ZoneVersionMismatch,
@@ -452,7 +452,7 @@ def rewrite_qgis_project(
     for name, folder in _zone_folders(zones_dir, zone).items():
         try:
             project = rewrite_zone_project(folder)
-        except (ZoneIsOpen, ZoneProjectIncomplete, ZoneVersionMismatch, BasemapUnset) as exc:
+        except (ZoneIsOpen, ZoneProjectIncomplete, ZoneVersionMismatch, LabelBaseUnset) as exc:
             refused.append(name)
             typer.echo(f"Refused {name}: {exc}", err=True)
             continue
@@ -461,7 +461,7 @@ def rewrite_qgis_project(
     if refused:
         typer.echo(
             f"{len(refused)} project(s) not rewritten (open elsewhere, another package version, "
-            "no basemap, or missing a file): "
+            "no road label base, or missing a file): "
             f"{', '.join(refused)}",
             err=True,
         )
@@ -523,7 +523,7 @@ def check_zones(
         typer.Option(help=ZONE_HELP),
     ] = None,
 ):
-    """Check zones before hand-back: a basemap chosen, and in both versions closed in QGIS, current
+    """Check zones before hand-back: a road label base chosen, and in both versions closed in QGIS, current
     package version, and every reason allowed for its row's status. Hand back the whole zone folder."""
     from sentinel2data.cleaning.zone_check import check_zone_folder
 
@@ -534,7 +534,7 @@ def check_zones(
         for problem in problems:
             typer.echo(f"Not ready {name}: {problem}", err=True)
         if not problems:
-            typer.echo(f"{name}: ready to hand back (basemap {folder.read_basemap()})")
+            typer.echo(f"{name}: ready to hand back (road label base {folder.read_label_base()})")
     if refused:
         typer.echo(f"{refused} zone(s) not ready to hand back", err=True)
         raise typer.Exit(1)
@@ -556,21 +556,21 @@ def precision(
                           "the zone path <code>/<Shared|Train|Val|Test>/<zone>"),
     ] = False,
 ):
-    """Print detector precision, the share of decided flags marked real, by basemap, per zone version
+    """Print detector precision, the share of decided flags marked real, by road label base, per zone version
     and over all of them."""
     from sentinel2data.cleaning import precision as prec
     from sentinel2data.cleaning.allocation import annotator_of
     from sentinel2data.cleaning.packager import zone_folder_of
 
     def line(label, group, c):
-        basemap, detector, flag_type = group
+        label_base, detector, flag_type = group
         share = (
             f"{c.precision:.1%} ({c.real} real / {c.judged} judged)"
             if c.precision is not None
             else "no decisions"
         )
         return (
-            f"{label}: basemap {basemap} {detector}:{flag_type} {share}, "
+            f"{label}: road label base {label_base} {detector}:{flag_type} {share}, "
             f"needs_qgis {c.needs_qgis}, pending {c.pending}"
         )
 

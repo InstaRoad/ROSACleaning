@@ -231,7 +231,7 @@ def test_labels_value_lists_restrict_status_and_road_class(project, labels):
     assert fields["status"]["widget"] == "ValueMap"
     assert fields["status"]["values"] == LABEL_STATUSES
     # The road class list is the version's added road classes, so it follows
-    # the basemap.
+    # the road label base.
     assert fields["road_class"]["widget"] == "ValueRelation"
     assert fields["road_class"]["relation"]["AllowNull"] is False
     config = labels.editorWidgetSetup(labels.fields().indexOf("road_class")).config()

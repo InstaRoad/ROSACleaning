@@ -24,7 +24,7 @@ from scipy.sparse import coo_array
 from scipy.sparse.csgraph import connected_components
 from shapely.ops import substring
 
-from sentinel2data.cleaning.contract import BASEMAPS, reference_of
+from sentinel2data.cleaning.contract import LABEL_BASES, reference_of
 from sentinel2data.generator.config import WGS84
 
 DEFAULT_CONFIG_PATH = Path(__file__).parents[1] / "configs" / "detectors.yaml"
@@ -81,7 +81,7 @@ class ReferenceConfig:
 class InvalidCarSourceConfig:
     """One road source's classes, as ``invalid_car_reference_road`` reads them."""
 
-    # road_class -> whether its labels are checked, when this is the basemap.
+    # road_class -> whether its labels are checked, when this is the road label base.
     label_classes: dict[str, bool]
     # road_class -> whether it is a road no car drives on, when this is the
     # reference. Every other class counts as a car road.
@@ -134,8 +134,8 @@ class DetectorConfig:
         config = _parse(cls, yaml.safe_load(Path(path).read_text()), str(path))
         reference = config.reference
         if reference.enabled or config.invalid_car_reference_road.enabled:
-            # Zones of either basemap may run, so both full layers are read.
-            for name in BASEMAPS:
+            # Zones of either road label base may run, so both full layers are read.
+            for name in LABEL_BASES:
                 roads = reference.source(name).roads_path
                 if not roads.is_file():
                     raise ValueError(f"{path}: reference.{name}.path: no file at {roads}")
@@ -194,18 +194,18 @@ class Zone:
     ``roads`` holds the ``raw_labels`` rows, the snapshot from before any
     cleaning, one 2D LineString each, indexed by raw_labels fid. ``kept_area``
     is the union of the kept tiles, and ``boundary`` the zone outline.
-    ``basemap`` is the source the raw labels come from.
+    ``label_base`` is the source the raw labels come from.
     """
 
     roads: gpd.GeoDataFrame
     kept_area: shapely.Geometry
     boundary: shapely.Geometry
-    basemap: str
+    label_base: str
 
     @property
     def reference(self) -> str:
         """The source the reference-source detectors compare the labels with."""
-        return reference_of(self.basemap)
+        return reference_of(self.label_base)
 
     def in_kept_tiles(self, geoms) -> np.ndarray:
         """Per geometry, whether it lies inside or touches a kept tile."""
@@ -504,7 +504,7 @@ def flag_key(detector, flag_type, raw_ids, point) -> str:
 def reference_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     """``additional_reference_road`` and ``missing_reference_road`` flags where
     the labels and the reference source disagree. The reference is the source
-    that is not the zone's basemap, read from its full layer.
+    that is not the zone's road label base, read from its full layer.
 
     Both line sets are sampled every ``sample_spacing_m`` at most. A sample is
     matched when the other set has a line within ``match_tolerance_m``.
@@ -647,7 +647,7 @@ def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     """An ``invalid_car_reference_road`` flag on each stretch of label where
     every reference road nearby is one no car drives on.
 
-    Only labels of a class switched on in the basemap's ``label_classes`` are
+    Only labels of a class switched on in the road label base's ``label_classes`` are
     checked. A sample of such a label is flagged when a reference road of a
     class switched on in the reference's ``non_car_classes`` lies within
     ``reference.match_tolerance_m`` and no road of any other class does.
@@ -663,7 +663,7 @@ def invalid_car_flags(zone: Zone, config: DetectorConfig) -> gpd.GeoDataFrame:
     non_car_classes = _on(cfg.source(zone.reference).non_car_classes)
     non_car = np.isin(np.asarray(reference["road_class"]), non_car_classes)
     checked = np.isin(
-        np.asarray(zone.roads["road_class"]), _on(cfg.source(zone.basemap).label_classes)
+        np.asarray(zone.roads["road_class"]), _on(cfg.source(zone.label_base).label_classes)
     )
     stretches = _stretches(
         zone,

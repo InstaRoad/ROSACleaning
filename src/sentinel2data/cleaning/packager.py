@@ -5,25 +5,25 @@ per copy, with ``output_dir`` the copy's ``<out>/<code>/<folder>`` (see
 ``allocation``).
 
 * ``<zone>.qgs``: the QGIS project an annotator opens (see ``qgis_project``).
-  Its layers read the version the ``basemap`` file names.
+  Its layers read the version the ``label_base`` file names.
 * ``<zone>_s2_rgbnir.tif``: the zone's Sentinel-2 red, green, blue and NIR,
   each enhanced the way the generator's enhanced-RGB bands are (gamma +
   CLAHE), as 8-bit with 0 = no data.
-* ``basemap``: ``cdngi`` or ``overture``, the version that is active. The only
+* ``label_base``: ``cdngi`` or ``overture``, the version that is active. The only
   record of it: the QGIS plugin rewrites it, and hand-back and the assembler
   read it.
-* ``cdngi/`` and ``overture/``: one version of the zone per basemap. Each is an
+* ``cdngi/`` and ``overture/``: one version of the zone per road label base. Each is an
   ordinary zone package that knows nothing of the other:
 
-  * ``<zone>.gpkg``: the zone GeoPackage (raw labels from the basemap, labels,
+  * ``<zone>.gpkg``: the zone GeoPackage (raw labels from the road label base, labels,
     tiles, flags, detector runs, the allowed label reasons, the classes an
-    added road may take, and the package version and basemap).
+    added road may take, and the package version and road label base).
   * ``<zone>_reference.gpkg``: the reference source's roads clipped to the
     zone. A separate file, so no reference geometry ever sits in the zone
     GeoPackage that becomes the published labels.
 
 Both versions take their tiles from the frozen baseline's tile-status table,
-so the basemap choice changes labels only, never which tiles exist.
+so the road label base choice changes labels only, never which tiles exist.
 """
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,7 +40,7 @@ import yaml
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
-    BASEMAPS,
+    LABEL_BASES,
     DETECTOR_RUN_FIELDS,
     DETECTOR_RUNS_LAYER,
     FLAG_FIELDS,
@@ -56,7 +56,7 @@ from sentinel2data.cleaning.contract import (
     ROAD_FIELDS,
     TILES_LAYER,
     added_road_classes,
-    default_basemap,
+    default_label_base,
     is_pending_detector_output,
     reference_of,
 )
@@ -103,26 +103,26 @@ class ZoneInputs:
     cog_path: Path
 
 
-class BasemapUnset(Exception):
-    """The zone folder has no ``basemap`` file, or one naming no basemap."""
+class LabelBaseUnset(Exception):
+    """The zone folder has no ``label_base`` file, or one naming no road label base."""
 
     def __init__(self, path, value=None):
         self.path = Path(path)
-        what = "no basemap file" if value is None else f"a basemap file holding {value!r}"
-        super().__init__(f"{self.path.parent} has {what}; it must hold one of {', '.join(BASEMAPS)}.")
+        what = "no label_base file" if value is None else f"a label_base file holding {value!r}"
+        super().__init__(f"{self.path.parent} has {what}; it must hold one of {', '.join(LABEL_BASES)}.")
 
 
 @dataclass(frozen=True)
 class ZoneVersion:
-    """One basemap's version of a zone, ``<zone>/<basemap>/``: an ordinary zone
-    package whose raw labels come from ``basemap``."""
+    """One road label base's version of a zone, ``<zone>/<label_base>/``: an ordinary zone
+    package whose raw labels come from ``label_base``."""
     root: Path  # the zone folder
     zone_filename: str
-    basemap: str
+    label_base: str
 
     @property
     def dir(self) -> Path:
-        return self.root / self.basemap
+        return self.root / self.label_base
 
     @property
     def gpkg(self) -> Path:
@@ -148,44 +148,44 @@ class ZoneFolder:
         return self.root / f"{self.zone_filename}_s2_rgbnir.tif"
 
     @property
-    def basemap_file(self) -> Path:
-        return self.root / "basemap"
+    def label_base_file(self) -> Path:
+        return self.root / "label_base"
 
-    def version(self, basemap: str) -> ZoneVersion:
-        return ZoneVersion(self.root, self.zone_filename, basemap)
+    def version(self, label_base: str) -> ZoneVersion:
+        return ZoneVersion(self.root, self.zone_filename, label_base)
 
     @property
     def versions(self) -> tuple[ZoneVersion, ...]:
-        return tuple(self.version(b) for b in BASEMAPS)
+        return tuple(self.version(b) for b in LABEL_BASES)
 
-    def read_basemap(self) -> str:
-        """The active basemap. Raises ``BasemapUnset`` when the file is missing
-        or names no basemap."""
-        if not self.basemap_file.is_file():
-            raise BasemapUnset(self.basemap_file)
-        value = self.basemap_file.read_text().strip()
-        if value not in BASEMAPS:
-            raise BasemapUnset(self.basemap_file, value)
+    def read_label_base(self) -> str:
+        """The active road label base. Raises ``LabelBaseUnset`` when the file is missing
+        or names no road label base."""
+        if not self.label_base_file.is_file():
+            raise LabelBaseUnset(self.label_base_file)
+        value = self.label_base_file.read_text().strip()
+        if value not in LABEL_BASES:
+            raise LabelBaseUnset(self.label_base_file, value)
         return value
 
-    def write_basemap(self, basemap: str):
-        assert basemap in BASEMAPS, basemap
-        self.basemap_file.write_text(basemap + "\n")
+    def write_label_base(self, label_base: str):
+        assert label_base in LABEL_BASES, label_base
+        self.label_base_file.write_text(label_base + "\n")
 
     @property
     def active(self) -> ZoneVersion:
-        """The version the ``basemap`` file names: the one hand-back publishes."""
-        return self.version(self.read_basemap())
+        """The version the ``label_base`` file names: the one hand-back publishes."""
+        return self.version(self.read_label_base())
 
     @property
     def flat_gpkg(self) -> Path:
-        """Where a package from before the basemap choice kept its GeoPackage."""
+        """Where a package from before the road label base choice kept its GeoPackage."""
         return self.root / f"{self.zone_filename}.gpkg"
 
 
 def zone_folder_of(gpkg) -> ZoneFolder:
-    """The zone folder a zone GeoPackage belongs to: ``<zone>/<basemap>/<zone>.gpkg``
-    or, for a package from before the basemap choice, ``<zone>/<zone>.gpkg``."""
+    """The zone folder a zone GeoPackage belongs to: ``<zone>/<label_base>/<zone>.gpkg``
+    or, for a package from before the road label base choice, ``<zone>/<zone>.gpkg``."""
     gpkg = Path(gpkg)
     flat = gpkg.parent.name == gpkg.stem
     return ZoneFolder(gpkg.parent if flat else gpkg.parent.parent, gpkg.stem)
@@ -224,13 +224,13 @@ def package_version(gpkg) -> int:
     return 1 if metadata is None else int(metadata["package_version"].iloc[0])
 
 
-def package_basemap(gpkg) -> str | None:
-    """The basemap the zone GeoPackage's raw labels come from, None for a
-    package from before the basemap choice (whose raw labels are CDNGI)."""
+def package_label_base(gpkg) -> str | None:
+    """The road label base the zone GeoPackage's raw labels come from, None for a
+    package from before the road label base choice (whose raw labels are CDNGI)."""
     metadata = _package_metadata(gpkg)
-    if metadata is None or "basemap" not in metadata:
+    if metadata is None or "label_base" not in metadata:
         return None
-    return str(metadata["basemap"].iloc[0])
+    return str(metadata["label_base"].iloc[0])
 
 
 def rewrite_zone_project(folder: ZoneFolder) -> Path:
@@ -247,8 +247,8 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
     Refuses a package of another version (``ZoneVersionMismatch``), because
     the project would not fit its columns.
 
-    The project reads the version the ``basemap`` file names. A folder with
-    no ``basemap`` file is refused (``BasemapUnset``).
+    The project reads the version the ``label_base`` file names. A folder with
+    no ``label_base`` file is refused (``LabelBaseUnset``).
 
     The CRS and extent come from the zone's Sentinel-2 raster, which the
     packager wrote from the zone COG on the same grid, so they match what
@@ -300,7 +300,7 @@ def baseline_excluded_classes(dataset_dir) -> tuple:
     return tuple(labels.get("excluded_road_classes", EXCLUDED_ROAD_CLASSES))
 
 
-# Road classes each basemap's raw labels leave out. CDNGI's come from the
+# Road classes each road label base's raw labels leave out. CDNGI's come from the
 # baseline's generation report (see ``baseline_excluded_classes``).
 OVERTURE_EXCLUDED_CLASSES = tuple(OVERTURE_ROAD_CLASSIFICATION["ignored"])
 
@@ -309,7 +309,7 @@ def raw_labels(cog_path, roads_path, excluded_classes) -> gpd.GeoDataFrame:
     """The zone's roads from ``roads_path`` (as the generator labels them),
     with ``raw_id`` and the ``ROAD_FIELDS``. A field the layer lacks is
     empty, so every version of every zone has the same columns, even one
-    whose basemap has no road in the zone.
+    whose road label base has no road in the zone.
 
     Roads are clipped to the zone. A road the zone edge cuts into several
     pieces becomes one row per piece. ``raw_id`` numbers the rows from 1 in an
@@ -373,8 +373,8 @@ def empty_flags(crs) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(_empty_table(FLAG_FIELDS), geometry=gpd.GeoSeries([], crs=crs))
 
 
-def write_zone_gpkg(path, raw, tiles, basemap):
-    """Write the contract layers of a ``basemap`` version to a fresh GeoPackage at ``path``."""
+def write_zone_gpkg(path, raw, tiles, label_base):
+    """Write the contract layers of a ``label_base`` version to a fresh GeoPackage at ``path``."""
     path = Path(path)
     if path.exists():
         path.unlink()
@@ -395,11 +395,11 @@ def write_zone_gpkg(path, raw, tiles, basemap):
     # The QGIS labels form offers an added road these classes, and sets its
     # scale and buffer from them.
     pyogrio.write_dataframe(
-        pd.DataFrame(added_road_classes(basemap), columns=["road_class", "scale_class", "buffer"]),
+        pd.DataFrame(added_road_classes(label_base), columns=["road_class", "scale_class", "buffer"]),
         path, layer=ADDED_ROAD_CLASSES_LAYER, driver="GPKG",
     )
     pyogrio.write_dataframe(
-        pd.DataFrame({"package_version": [PACKAGE_VERSION], "basemap": [basemap]}),
+        pd.DataFrame({"package_version": [PACKAGE_VERSION], "label_base": [label_base]}),
         path, layer=PACKAGE_METADATA_LAYER, driver="GPKG",
     )
 
@@ -516,25 +516,25 @@ def is_open_elsewhere(gpkg) -> bool:
 
 
 @dataclass(frozen=True)
-class BasemapSource:
-    """A basemap's road layer, and the road classes its raw labels leave out."""
+class LabelBaseSource:
+    """A road label base's road layer, and the road classes its raw labels leave out."""
     roads_path: Path
     excluded_classes: tuple
 
 
 def package_zone(
-    zone: ZoneInputs, *, roads_path, overture_path, dataset_dir, output_dir, overwrite=False, basemap=None,
+    zone: ZoneInputs, *, roads_path, overture_path, dataset_dir, output_dir, overwrite=False, label_base=None,
 ) -> ZoneFolder:
-    """Write one zone's folder: both versions, the imagery, the ``basemap``
+    """Write one zone's folder: both versions, the imagery, the ``label_base``
     file and the project. ``roads_path`` is the CDNGI road layer the baseline
     was generated from and ``overture_path`` the Overture one, both dense.
-    ``basemap`` is the active one, by default ``default_basemap``.
+    ``label_base`` is the active one, by default ``default_label_base``.
 
     Refuses (``ZoneHasCleaningWork``) to replace a zone GeoPackage that holds
     cleaning work unless ``overwrite``, which first moves the old file aside
     as ``<zone>.gpkg.<timestamp>.bak``. Never replaces one that another
     program has open (``ZoneIsOpen``). A GeoPackage left at the folder's root
-    by a package from before the basemap choice counts too, and is removed."""
+    by a package from before the road label base choice counts too, and is removed."""
     folder = ZoneFolder(Path(output_dir) / zone.zone_filename, zone.zone_filename)
     tile_status = DatasetPaths(dataset_dir).tile_status_path(zone.zone_filename)
     if not tile_status.exists():
@@ -555,26 +555,26 @@ def package_zone(
         print(f"Backed up {gpkg.relative_to(folder.root)} to {_back_up(gpkg).name}")
 
     sources = {
-        "cdngi": BasemapSource(Path(roads_path), baseline_excluded_classes(dataset_dir)),
-        "overture": BasemapSource(Path(overture_path), OVERTURE_EXCLUDED_CLASSES),
+        "cdngi": LabelBaseSource(Path(roads_path), baseline_excluded_classes(dataset_dir)),
+        "overture": LabelBaseSource(Path(overture_path), OVERTURE_EXCLUDED_CLASSES),
     }
     tiles = tile_grid(tile_status)
     for version in folder.versions:
-        source, reference = sources[version.basemap], sources[reference_of(version.basemap)]
+        source, reference = sources[version.label_base], sources[reference_of(version.label_base)]
         version.dir.mkdir(parents=True, exist_ok=True)
         raw = raw_labels(zone.cog_path, source.roads_path, source.excluded_classes)
         # Build next to the target, then swap in, so a failed run leaves no half file.
         # The name ends in .gpkg, or GDAL warns that the extension is not conformant.
         tmp = version.gpkg.with_name(f".{version.gpkg.stem}.tmp.gpkg")
-        write_zone_gpkg(tmp, raw, tiles, version.basemap)
+        write_zone_gpkg(tmp, raw, tiles, version.label_base)
         tmp.replace(version.gpkg)
         write_reference_roads(zone.cog_path, reference.roads_path, reference.excluded_classes, version.reference)
-    # The files of a package from before the basemap choice.
+    # The files of a package from before the road label base choice.
     folder.flat_gpkg.unlink(missing_ok=True)
     (folder.root / f"{zone.zone_filename}_overture.gpkg").unlink(missing_ok=True)
 
     write_s2_imagery(zone.cog_path, folder.s2_imagery)
-    folder.write_basemap(basemap or default_basemap(zone.zone_filename))
+    folder.write_label_base(label_base or default_label_base(zone.zone_filename))
     with rasterio.open(zone.cog_path) as src:
         crs, extent = src.crs.to_string(), tuple(src.bounds)
     _write_project(folder, folder.active, crs, extent)

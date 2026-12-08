@@ -23,7 +23,7 @@ Every decision recorded on plugin is recorded into the zone GeoPackage and tagge
 2. The **ROSA review queue** panel docks on the right.
 3. Click inside the panel so that it has focus. The keys work only while the panel has focus.
 
-The project opens on the basemap that the zone's `basemap` file names. See [Choose the basemap](#choose-the-basemap).
+The project opens on the road label base that the zone's `label_base` file names. See [Choose the road label base](#choose-the-road-label-base).
 
 If you closed the panel, select **Plugins > ROSA review queue > Review queue panel** to show it again. When the panel is closed as you open a zone, the map keeps the project's saved view.
 
@@ -31,7 +31,7 @@ A project that is not a zone project leaves the panel idle. It shows "Open a zon
 
 The panel shows, from top to bottom:
 
-- the zone name, the **Basemap** list, and your name as the annotator
+- the zone name, the **Road label base** list, and your name as the annotator
 - the current item, for example "Flag: stub from stub (labels), flag 12, pending". That number is the
   flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on
 - the item's place in the queue, for example "Item 4 of 37"
@@ -44,17 +44,17 @@ For each item, the map zooms to it and selects it. A flag gets a 50 m margin on 
 !!! note "Screenshot: QGIS with a zone project open and the review queue panel docked on the right"
 
 
-## Choose the basemap
+## Choose the road label base
 
-Every zone comes in two versions. In one, the raw labels come from CDNGI. In the other, they come from Overture. The version you work on is the basemap. The other source is the reference source, shown in the **Reference roads** layer and used by the reference-source flags. A zone starts on Overture if its name ends in `_Urban`, where Overture usually maps the roads better, and on CDNGI otherwise.
+Every zone comes in two versions. In one, the raw labels come from CDNGI. In the other, they come from Overture. The version you work on is the road label base. The other source is the reference source, shown in the **Reference roads** layer and used by the reference-source flags. A zone starts on Overture if its name ends in `_Urban`, where Overture usually maps the roads better, and on CDNGI otherwise.
 
 Before you start cleaning a zone, compare the **Labels** with the aerial imagery and the **Reference roads**. If the reference source fits the imagery much better, switch:
 
-1. Select the other basemap in the **Basemap** list.
+1. Select the other road label base in the **Road label base** list.
 2. The panel saves your open edits into the version you made them in, and points every layer at the other version. The layers keep their styles. The queue, its progress and the **Add reason** and road class lists are now the other version's.
-3. Save the project when QGIS asks, so it opens on the new basemap next time. With the plugin it opens there anyway.
+3. Save the project when QGIS asks, so it opens on the new road label base next time. With the plugin it opens there anyway.
 
-Your work in each version stays where you made it, so switching back costs nothing. Only the version the **Basemap** list shows when you hand back is published. Clean one version. Don't split the zone's work between the two.
+Your work in each version stays where you made it, so switching back costs nothing. Only the version the **Road label base** list shows when you hand back is published. Clean one version. Don't split the zone's work between the two.
 
 ## Filters and display
 
@@ -138,7 +138,7 @@ A proposal is a flag that comes with a road, drawn as a dashed magenta line in t
 
 Look at the aerial imagery under the dashed line. Decide whether the road is there.
 
-- **The road is there.** Press `A`. The dashed line becomes a road with `status = added` and the flag type as its reason. A reference road keeps its source as `data_source`, `overture` or `cdngi`, which records where it came from. It takes the basemap's default road class. Where the road ends in the middle of another road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
+- **The road is there.** Press `A`. The dashed line becomes a road with `status = added` and the flag type as its reason. A reference road keeps its source as `data_source`, `overture` or `cdngi`, which records where it came from. It takes the road label base's default road class. Where the road ends in the middle of another road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
 - **No road is there, or it is a faint vehicle track.** Press `X`. The dashed line is removed from the labels layer.
 - **The road is there, but not along the line.** Press `Q` to mark it `needs_qgis`. The line stays as a proposal, and you draw the right road later in QGIS.
 

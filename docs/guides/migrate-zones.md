@@ -7,7 +7,7 @@ Follow this page when a detector, the packager or the package format has changed
 ## What you need
 
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
-- The annotator's old zones, for example the folder they handed back. A zone can be a package from before the basemap choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `basemap` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
+- The annotator's old zones, for example the folder they handed back. A zone can be a package from before the road label base choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `label_base` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
 - A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file.
 - A folder for the result that does not hold any of the annotator's zones yet, unless you [resume a run](#fix-and-resume). If it holds any and you did not pass `--resume`, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
 
@@ -30,12 +30,12 @@ Run `migrate-zones` from `<repo>`:
   --detector-config <data-dir>/detectors.yaml
 ```
 
-The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. It never asks a question, so it can run unattended. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default basemap.
+The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. It never asks a question, so it can run unattended. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default road label base.
 
 The old copy's work goes into the new zone version by version:
 
-- **A flat package** holds CDNGI raw labels. Its work goes into the new `cdngi/` version, and `overture/` is built fresh. The `basemap` file says `cdngi`, even for an `_Urban` zone, so the annotator's work stays in front of them. They can switch to Overture in the review panel.
-- **A zone folder** carries each version into the new version of the same basemap, and keeps its `basemap` file. A zone folder with no `basemap` file is refused.
+- **A flat package** holds CDNGI raw labels. Its work goes into the new `cdngi/` version, and `overture/` is built fresh. The `label_base` file says `cdngi`, even for an `_Urban` zone, so the annotator's work stays in front of them. They can switch to Overture in the review panel.
+- **A zone folder** carries each version into the new version of the same road label base, and keeps its `label_base` file. A zone folder with no `label_base` file is refused.
 
 For each version with old work, the command:
 
@@ -60,7 +60,7 @@ The command prints a summary for each zone, for example:
 
 ```text
 B/Train/<zone>:
-  basemap cdngi
+  label_base cdngi
   cdngi: migrated from package version 1
   cdngi: unchanged 11, deleted 1, modified 1, added 1, split 1
   cdngi: split raw_id 3: deleted, kept
@@ -75,7 +75,7 @@ B/Train/<zone>:
   overture: fresh build (no old work)
 ```
 
-`basemap` is the basemap the zone opens on. Each other line names the version it is about.
+`label_base` is the road label base the zone opens on. Each other line names the version it is about.
 
 - `unchanged`, `deleted` and `modified` count the raw roads with one row, by that row's status. `unchanged` is a `kept` row.
 - `added` counts the rows with no `raw_id`.
@@ -87,7 +87,7 @@ B/Train/<zone>:
 
 ## Confirm or fix
 
-If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <basemap>: <problem>` for each one as soon as it finds it, and does not write that zone. The other zones are still migrated and written. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
+If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <label_base>: <problem>` for each one as soon as it finds it, and does not write that zone. The other zones are still migrated and written. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
 
 - **The raw labels differ.** The message names each `raw_id` whose geometry differs or that only one side has. The old zone was built from other roads or imagery. Run again with the inputs that built it.
 - **A value has no translation.** For example, `label fid 4: defect 'temporal' has no v2 reason`. Only `phantom`, `missing`, `stub` and `gap` have a v2 reason. Clear or fix the value on that fid.

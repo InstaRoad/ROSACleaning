@@ -7,7 +7,7 @@ How cleaned zones become ROSA tiles again. This step is not built yet.
 
 Terms are defined in the [glossary](../glossary.md).
 
-After the cleaning stage is done [hand back your zone](hand-back.md), we need to combine and retile everything. The plan has two steps. The assembler, which is pending, reads the labels layer of every zone and joins the roads into one cleaned road layer. Each zone folder holds a CDNGI and an Overture version, and the assembler reads only the one the zone's `basemap` file names, so each zone ships one set of labels. `ZoneFolder.active` in `cleaning/packager.py` reads that file, and `check-zones` already refuses a zone without one. Then the existing `generate` command cuts that layer into tiles again, on the same grid and splits as the baseline. The result is a cleaned ROSA dataset that the models train on as before.
+After the cleaning stage is done [hand back your zone](hand-back.md), we need to combine and retile everything. The plan has two steps. The assembler, which is pending, reads the labels layer of every zone and joins the roads into one cleaned road layer. Each zone folder holds a CDNGI and an Overture version, and the assembler reads only the one the zone's `label_base` file names, so each zone ships one set of labels. `ZoneFolder.active` in `cleaning/packager.py` reads that file, and `check-zones` already refuses a zone without one. Then the existing `generate` command cuts that layer into tiles again, on the same grid and splits as the baseline. The result is a cleaned ROSA dataset that the models train on as before.
 
 ```mermaid
 flowchart LR
@@ -81,5 +81,5 @@ Two other rules protect the link back to the raw labels:
 
 ## Weak spots
 
-- **Pasted roads look drawn.** A road copied from the Reference roads layer into Labels has no `raw_id`, the status `added` and the basemap's `data_source`. Nothing catches it yet. The [zone cleaning explainer](../explainers/zone-cleaning.md) suggests a check against reference geometry.
+- **Pasted roads look drawn.** A road copied from the Reference roads layer into Labels has no `raw_id`, the status `added` and the road label base's `data_source`. Nothing catches it yet. The [zone cleaning explainer](../explainers/zone-cleaning.md) suggests a check against reference geometry.
 - **Nothing ties the raw labels to the baseline.** The packager trusts that it was given the same roads parquet as `generate`. If it was not, the raw versus cleaned comparison is against the wrong rows.

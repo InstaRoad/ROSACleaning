@@ -29,8 +29,8 @@ DEFAULT_CONFIG = (
 ALL_ZONES = (TRAIN_ZONE, VAL_ZONE, TEST_ZONE)
 
 
-def gpkg(zones, zone=TRAIN_ZONE, annotator=None, basemap="cdngi"):
-    return version_gpkg(zone_dir(zones, zone, annotator), basemap)
+def gpkg(zones, zone=TRAIN_ZONE, annotator=None, label_base="cdngi"):
+    return version_gpkg(zone_dir(zones, zone, annotator), label_base)
 
 
 def base_config():
@@ -449,7 +449,7 @@ def test_detect_on_a_zone_folder_runs_both_versions_and_a_version_folder_one(pac
     assert zone_lines(run_detect(folder / "overture")) == [f"{TRAIN_ZONE}/overture"]
 
 
-def test_the_summary_reports_each_versions_reference_to_basemap_length_ratio(packaged, tmp_path):
+def test_the_summary_reports_each_versions_reference_to_label_base_length_ratio(packaged, tmp_path):
     folder = shutil.copytree(zone_dir(packaged), tmp_path / TRAIN_ZONE)
     raw = gpd.read_file(version_gpkg(folder, "overture"), layer="raw_labels")
     # Half the Overture version's reference (CDNGI) roads go.
@@ -470,9 +470,9 @@ def test_the_summary_reports_each_versions_reference_to_basemap_length_ratio(pac
     assert f"{ratio:.2f}" != "1.00"
 
 
-def test_a_package_from_before_the_basemap_choice_is_refused(zones):
+def test_a_package_from_before_the_label_base_choice_is_refused(zones):
     with closing(sqlite3.connect(gpkg(zones))) as con, con:
-        con.execute("ALTER TABLE package_metadata DROP COLUMN basemap")
+        con.execute("ALTER TABLE package_metadata DROP COLUMN label_base")
 
     result = run_detect(zones, expect_ok=False)
 

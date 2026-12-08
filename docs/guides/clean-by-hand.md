@@ -17,8 +17,8 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 | **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid, its type, then its decision once it has one, for example `#12 stub · real`. The fid is the number the review panel names the flag by. |
 | **Flags (areas)** | Area flags from the reference source: `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`. | `additional_reference_road` is a red box, `missing_reference_road` a purple box and `invalid_car_reference_road` a brown box, each with a light fill. |
 | **Labels** | The layer you edit. One row per road. | Coloured by `status`. `kept` is blue, `modified` orange and `added` green. `deleted` is a grey dashed line. `proposed` is a magenta dashed line. |
-| **Raw labels** | The frozen raw labels from your basemap, CDNGI or Overture. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
-| **Reference roads** | Roads from the reference source, the one that is not your basemap, clipped to the zone. Read-only. | A line of white circles with a black outline. |
+| **Raw labels** | The frozen raw labels from your road label base, CDNGI or Overture. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
+| **Reference roads** | Roads from the reference source, the one that is not your road label base, clipped to the zone. Read-only. | A line of white circles with a black outline. |
 | **Tiles** | The tile grid of the zone. | Kept tiles have a cyan outline. `dropped_no_road` tiles are hatched grey. `dropped_nan` and `untiled` tiles are greyed out. |
 | **Sentinel-2 RGB** | The 2020 Sentinel-2 image of the zone in true colour. | Hidden at start. |
 | **Sentinel-2 false colour** | The same image with NIR shown as red. | Hidden at start. Vegetation is red. Roads, bare ground and buildings are not. |
@@ -147,14 +147,14 @@ Add a road when the reference imagery shows a road that the labels do not have.
 1. Turn editing on for **Labels**.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
 3. Click **Add Line Feature** and draw the road along its centre in the **NGI aerial** layer. Start and end on a vertex of the road it joins.
-4. Right-click to finish. The form opens with `status = added` and the basemap's default `road_class` already set: **Other Road** on CDNGI, **unclassified** on Overture.
+4. Right-click to finish. The form opens with `status = added` and the road label base's default `road_class` already set: **Other Road** on CDNGI, **unclassified** on Overture.
 5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_reference_road` for one a reference flag pointed you to, or `gap` for a short connector. A road that only the 2020 Sentinel-2 image shows is also `identified_satellite_road`.
 6. If the road is clearly a main road or a street, change `road_class` to the large or small class in the list. `scale_class` and `buffer` follow `road_class` by themselves.
 7. Click **OK**, then save layer edits.
 
-The classes come from your basemap, so a road you add matches the rest of the zone:
+The classes come from your road label base, so a road you add matches the rest of the zone:
 
-| Basemap | `road_class` | `scale_class` | `buffer` |
+| Road label base | `road_class` | `scale_class` | `buffer` |
 | --- | --- | --- | --- |
 | CDNGI | Other Road | medium | 5 m |
 | CDNGI | Main Road | large | 8 m |
@@ -231,7 +231,7 @@ Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. Don't del
 
 - **Edit only inside kept tiles.** Kept tiles have a cyan outline. Only kept tiles become part of the dataset, so edits elsewhere are lost effort.
 - **Never copy reference geometry.** Reference roads are a hint for where to look. Draw from the imagery.
-- **An existing road keeps its class.** A row with a `raw_id` keeps the `road_class` of its raw road. QGIS refuses to save a change to it. Only a road you added can take one of the basemap's added classes.
+- **An existing road keeps its class.** A row with a `raw_id` keeps the `road_class` of its raw road. QGIS refuses to save a change to it. Only a road you added can take one of the road label base's added classes.
 - **`scale_class` and `buffer` follow `road_class`.** They are read-only and are set again on every save.
 - **Never delete a row.** Set `status = deleted`.
 - **Never merge rows.** Each row traces back to at most one raw road. Splitting is fine. Joining two rows into one is not.

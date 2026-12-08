@@ -24,7 +24,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import chips, roads
 from .client import ReviewClient, ServiceError
-from .zone import BASEMAPS, LABELS, TILES, HandEditsNotSaved, Zone
+from .zone import LABEL_BASES, LABELS, TILES, HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
 # What it does is a decision for a flag, "tile", or one of MOVES.
@@ -79,7 +79,7 @@ ROAD_GRID = {
 }
 
 
-BASEMAP_NAMES = {"cdngi": "CDNGI", "overture": "Overture"}
+LABEL_BASE_NAMES = {"cdngi": "CDNGI", "overture": "Overture"}
 
 FILTER_LABELS = {
     "kind": "Any kind",
@@ -134,13 +134,13 @@ class ReviewPanel(QDockWidget):
         # The source the zone's raw labels come from. Switching it moves the
         # project and the queue to the other version of the zone; the work in
         # each version stays where it is.
-        self.basemap = QComboBox()
-        for basemap in BASEMAPS:
-            self.basemap.addItem(BASEMAP_NAMES[basemap], basemap)
-        self.basemap.activated.connect(self._switch_basemap)
-        basemap_row = QFormLayout()
-        basemap_row.addRow("Basemap", self.basemap)
-        layout.addLayout(basemap_row)
+        self.label_base = QComboBox()
+        for label_base in LABEL_BASES:
+            self.label_base.addItem(LABEL_BASE_NAMES[label_base], label_base)
+        self.label_base.activated.connect(self._switch_label_base)
+        label_base_row = QFormLayout()
+        label_base_row.addRow("Road label base", self.label_base)
+        layout.addLayout(label_base_row)
         for label in (
             self.annotator_label,
             self.item_label,
@@ -311,10 +311,10 @@ class ReviewPanel(QDockWidget):
             self.zone.clear_highlights()
         self.zone = zone
         self._watch_labels(zone)
-        # A package from before the basemap choice has one version.
-        self.basemap.setEnabled(zone is not None and zone.basemap is not None)
-        if zone is not None and zone.basemap is not None:
-            self.basemap.setCurrentIndex(self.basemap.findData(zone.basemap))
+        # A package from before the road label base choice has one version.
+        self.label_base.setEnabled(zone is not None and zone.label_base is not None)
+        if zone is not None and zone.label_base is not None:
+            self.label_base.setCurrentIndex(self.label_base.findData(zone.label_base))
         for box, status in ((self.delete_reason, "deleted"), (self.add_reason, "added")):
             box.blockSignals(True)
             box.clear()
@@ -339,22 +339,22 @@ class ReviewPanel(QDockWidget):
     def refresh(self):
         self._send("state")
 
-    def _switch_basemap(self, index: int):
-        """Move the zone to the basemap picked in the list: the zone points
+    def _switch_label_base(self, index: int):
+        """Move the zone to the road label base picked in the list: the zone points
         its layers at that version, the review service restarts on its
         GeoPackage, and the queue is rebuilt from it."""
-        basemap = self.basemap.itemData(index)
-        if self.zone is None or self.zone.basemap is None or basemap == self.zone.basemap:
+        label_base = self.label_base.itemData(index)
+        if self.zone is None or self.zone.label_base is None or label_base == self.zone.label_base:
             return
         try:
-            zone = self.zone.switch_basemap(basemap)
+            zone = self.zone.switch_label_base(label_base)
         except HandEditsNotSaved as exc:
-            self.basemap.setCurrentIndex(self.basemap.findData(self.zone.basemap))
+            self.label_base.setCurrentIndex(self.label_base.findData(self.zone.label_base))
             self._say(str(exc), error=True)
             return
         self.client.close()
         self.bind(zone)
-        self._say(f"Basemap is now {BASEMAP_NAMES[basemap]}.")
+        self._say(f"Road label base is now {LABEL_BASE_NAMES[label_base]}.")
 
     def mark(self):
         """Switch to the Mark on map tool."""

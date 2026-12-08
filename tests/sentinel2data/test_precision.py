@@ -99,9 +99,9 @@ def test_an_unknown_decision_is_refused(zones):
         precision.zone_counts(zone)
 
 
-def key(zone, annotator=None, basemap="cdngi"):
+def key(zone, annotator=None, label_base="cdngi"):
     """A zone version's key in the report: its path under the zones folder."""
-    return f"{zone_dir('.', zone, annotator).as_posix()}/{basemap}"
+    return f"{zone_dir('.', zone, annotator).as_posix()}/{label_base}"
 
 
 def run_precision(zones, *args):
@@ -127,19 +127,19 @@ def test_the_command_reports_each_zone_and_pools_flags_across_zones(zones):
 
     assert lines[0].startswith("Precision = real / (real + not_defect)")
     assert (
-        f"{key(TRAIN_ZONE)}: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0"
+        f"{key(TRAIN_ZONE)}: road label base cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0"
         in lines
     )
     assert (
-        f"{key(VAL_ZONE)}: basemap cdngi stub:stub 33.3% (1 real / 3 judged), needs_qgis 1, pending 0"
+        f"{key(VAL_ZONE)}: road label base cdngi stub:stub 33.3% (1 real / 3 judged), needs_qgis 1, pending 0"
         in lines
     )
-    assert f"{key(VAL_ZONE)}: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1" in lines
+    assert f"{key(VAL_ZONE)}: road label base cdngi gap:gap no decisions, needs_qgis 0, pending 1" in lines
     assert f"{key(TEST_ZONE)}: no flags" in lines
     # Pooled: 2 real of 4 judged, not the 66.7% mean of the two zone shares.
     assert lines[-2:] == [
-        "All zones: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1",
-        "All zones: basemap cdngi stub:stub 50.0% (2 real / 4 judged), needs_qgis 1, pending 0",
+        "All zones: road label base cdngi gap:gap no decisions, needs_qgis 0, pending 1",
+        "All zones: road label base cdngi stub:stub 50.0% (2 real / 4 judged), needs_qgis 1, pending 0",
     ]
 
 
@@ -150,8 +150,8 @@ def test_the_command_reports_one_zone(zones):
     lines = run_precision(zones, "--zone", VAL_ZONE)
 
     assert lines[1:] == [
-        f"{key(VAL_ZONE)}: basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
-        "1 selected zone(s): basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
+        f"{key(VAL_ZONE)}: road label base cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
+        "1 selected zone(s): road label base cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0",
     ]
 
 
@@ -163,16 +163,16 @@ def test_the_command_groups_flags_by_the_annotator_in_the_path(tree):
     lines = run_precision(tree, "--by-annotator")
 
     # Each copy of the shared zone is reported on its own.
-    assert f"{key(TEST_ZONE, 'A')}: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
-    assert f"{key(TEST_ZONE, 'B')}: basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert f"{key(TEST_ZONE, 'A')}: road label base cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert f"{key(TEST_ZONE, 'B')}: road label base cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
     assert f"{key(TEST_ZONE, 'C')}: no flags" in lines
     assert lines[-6:] == [
-        "Annotator A: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0",
-        "Annotator B: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1",
-        "Annotator B: basemap cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0",
+        "Annotator A: road label base cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0",
+        "Annotator B: road label base cdngi gap:gap no decisions, needs_qgis 0, pending 1",
+        "Annotator B: road label base cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0",
         "Annotator C: no flags",
-        "All zones: basemap cdngi gap:gap no decisions, needs_qgis 0, pending 1",
-        "All zones: basemap cdngi stub:stub 66.7% (2 real / 3 judged), needs_qgis 0, pending 0",
+        "All zones: road label base cdngi gap:gap no decisions, needs_qgis 0, pending 1",
+        "All zones: road label base cdngi stub:stub 66.7% (2 real / 3 judged), needs_qgis 0, pending 0",
     ]
 
 
@@ -182,7 +182,7 @@ def test_by_annotator_works_on_one_annotators_folder(tree):
 
     lines = run_precision(tree / "B", "--by-annotator")
 
-    assert "Annotator B: basemap cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert "Annotator B: road label base cdngi stub:stub 0.0% (0 real / 1 judged), needs_qgis 0, pending 0" in lines
     assert not any(line.startswith(("Annotator A", "Annotator C")) for line in lines)
 
 
@@ -194,22 +194,22 @@ def test_zones_outside_the_annotator_layout_group_as_no_annotator(packaged, tmp_
 
     lines = run_precision(flat.parent, "--by-annotator")
 
-    assert "No annotator: basemap cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
+    assert "No annotator: road label base cdngi stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in lines
 
 
-def test_precision_is_split_by_basemap(packaged, tmp_path):
+def test_precision_is_split_by_label_base(packaged, tmp_path):
     folder = shutil.copytree(zone_dir(packaged), tmp_path / "zones" / TRAIN_ZONE)
     write_flags(version_gpkg(folder, "cdngi"), [("stub", "stub", "real"), ("stub", "stub", "not_defect")])
     write_flags(version_gpkg(folder, "overture"), [("stub", "stub", "real")])
 
     lines = run_precision(tmp_path / "zones")
 
-    assert f"{TRAIN_ZONE}/cdngi: basemap cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0" in lines
-    assert f"{TRAIN_ZONE}/overture: basemap overture stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in (
+    assert f"{TRAIN_ZONE}/cdngi: road label base cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0" in lines
+    assert f"{TRAIN_ZONE}/overture: road label base overture stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0" in (
         lines
     )
-    # The basemaps are pooled apart, never together.
+    # The road label bases are pooled apart, never together.
     assert lines[-2:] == [
-        "All zones: basemap cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0",
-        "All zones: basemap overture stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0",
+        "All zones: road label base cdngi stub:stub 50.0% (1 real / 2 judged), needs_qgis 0, pending 0",
+        "All zones: road label base overture stub:stub 100.0% (1 real / 1 judged), needs_qgis 0, pending 0",
     ]

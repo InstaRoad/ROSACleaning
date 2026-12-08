@@ -96,7 +96,7 @@ class Chips:
         """The zone's chips, adding the layer to ``project`` when it is not
         there yet. A missing chips file is written from the kept ``tiles``,
         or with ``create`` False, None is returned. Each version has its own
-        chips, and a basemap switch points the layer at the other version's
+        chips, and a road label base switch points the layer at the other version's
         file: when that file is not written yet, the layer is removed."""
         path = path_for(gpkg)
         layer = next(

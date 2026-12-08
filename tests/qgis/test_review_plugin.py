@@ -541,7 +541,7 @@ def test_the_chips_overlay_steps_through_16_chips_a_tile_on_its_own_file(
     assert panel.chip_label.text().endswith(f"2/{16 * len(kept)} chips done.")
 
 
-# --- the basemap switch ----------------------------------------------------
+# --- the road label base switch ----------------------------------------------------
 
 
 def version_of(layer) -> str:
@@ -566,15 +566,15 @@ def looks(project):
     return out
 
 
-def pick_basemap(panel, qgis_app, basemap):
-    """Pick ``basemap`` in the panel's list, as an annotator does."""
-    index = panel.basemap.findData(basemap)
-    panel.basemap.setCurrentIndex(index)
-    panel.basemap.activated.emit(index)
+def pick_label_base(panel, qgis_app, label_base):
+    """Pick ``label_base`` in the panel's list, as an annotator does."""
+    index = panel.label_base.findData(label_base)
+    panel.label_base.setCurrentIndex(index)
+    panel.label_base.activated.emit(index)
     qgis_app.processEvents()
 
 
-def test_switching_the_basemap_repoints_every_zone_layer_with_its_style_and_rebuilds_the_queue(
+def test_switching_the_label_base_repoints_every_zone_layer_with_its_style_and_rebuilds_the_queue(
     project, zone, panel, client, qgis_app
 ):
     root = zone.root
@@ -585,9 +585,9 @@ def test_switching_the_basemap_repoints_every_zone_layer_with_its_style_and_rebu
     cdngi_state = client.ask("state", zone.gpkg)["state"]
     before = looks(project)
     assert {version_of(project.mapLayer(i)) for i in before} == {"cdngi"}
-    assert panel.basemap.currentData() == "cdngi" and panel.basemap.isEnabled()
+    assert panel.label_base.currentData() == "cdngi" and panel.label_base.isEnabled()
 
-    pick_basemap(panel, qgis_app, "overture")
+    pick_label_base(panel, qgis_app, "overture")
 
     after = looks(project)
     assert after.keys() == before.keys()
@@ -595,9 +595,9 @@ def test_switching_the_basemap_repoints_every_zone_layer_with_its_style_and_rebu
         layer = project.mapLayer(layer_id)
         assert layer.isValid() and version_of(layer) == "overture", layer.name()
         assert after[layer_id] == before[layer_id], layer.name()
-    with open(os.path.join(root, "basemap")) as f:
+    with open(os.path.join(root, "label_base")) as f:
         assert f.read() == "overture\n"
-    assert panel.zone.gpkg == overture_gpkg and panel.zone.basemap == "overture"
+    assert panel.zone.gpkg == overture_gpkg and panel.zone.label_base == "overture"
     assert panel.state == client.ask("state", overture_gpkg)["state"] != cdngi_state
     assert project.isDirty()
     # The road class list is the Overture version's.
@@ -615,11 +615,11 @@ def test_switching_saves_open_edits_into_the_version_they_were_made_in_and_back_
     labels.changeAttributeValue(kept, labels.fields().indexOf("status"), "modified")
     labels.changeAttributeValue(kept, labels.fields().indexOf("reason"), "moved")
 
-    pick_basemap(panel, qgis_app, "overture")
+    pick_label_base(panel, qgis_app, "overture")
 
     assert not labels.isEditable()
     assert stored(zone, "SELECT status, reason FROM labels WHERE fid = ?", kept) == [("modified", "moved")]
-    pick_basemap(panel, qgis_app, "cdngi")
+    pick_label_base(panel, qgis_app, "cdngi")
     assert version_of(labels) == "cdngi"
     assert (labels.getFeature(kept)["status"], labels.getFeature(kept)["reason"]) == ("modified", "moved")
 
@@ -635,11 +635,11 @@ def test_a_switch_whose_open_edits_cannot_be_saved_stays_on_the_current_version(
     lock = sqlite3.connect(zone.gpkg, isolation_level=None)
     lock.execute("BEGIN EXCLUSIVE")
     try:
-        pick_basemap(panel, qgis_app, "overture")
+        pick_label_base(panel, qgis_app, "overture")
 
-        assert panel.basemap.currentData() == "cdngi" and panel.zone.basemap == "cdngi"
+        assert panel.label_base.currentData() == "cdngi" and panel.zone.label_base == "cdngi"
         assert {version_of(lyr) for lyr in project.mapLayers().values()} == {"cdngi", ""}
-        with open(os.path.join(zone.root, "basemap")) as f:
+        with open(os.path.join(zone.root, "label_base")) as f:
             assert f.read().strip() == "cdngi"
         assert "could not be saved" in panel.message.text()
     finally:
@@ -648,17 +648,17 @@ def test_a_switch_whose_open_edits_cannot_be_saved_stays_on_the_current_version(
         labels.rollBack()
 
 
-def test_a_project_saved_on_the_other_version_opens_on_the_one_the_basemap_file_names(project, zone):
-    with open(os.path.join(zone.root, "basemap"), "w") as f:
+def test_a_project_saved_on_the_other_version_opens_on_the_one_the_label_base_file_names(project, zone):
+    with open(os.path.join(zone.root, "label_base"), "w") as f:
         f.write("overture\n")
 
-    followed = zone.follow_basemap_file()
+    followed = zone.follow_label_base_file()
 
-    assert followed.basemap == "overture"
+    assert followed.label_base == "overture"
     assert {version_of(lyr) for lyr in project.mapLayers().values()} == {"overture", ""}
 
 
-def test_the_chips_layer_follows_the_basemap_switch_to_each_versions_own_chips(
+def test_the_chips_layer_follows_the_label_base_switch_to_each_versions_own_chips(
     project, panel, qgis_app
 ):
     def chips_layers():
@@ -670,7 +670,7 @@ def test_the_chips_layer_follows_the_basemap_switch_to_each_versions_own_chips(
 
     panel.chip_key("H")
     panel.chip_key("H")  # chip 1 of the CDNGI version done
-    pick_basemap(panel, qgis_app, "overture")
+    pick_label_base(panel, qgis_app, "overture")
 
     # The Overture version has no chips file yet, so no chips layer shows.
     assert chips_layers() == []
@@ -678,7 +678,7 @@ def test_the_chips_layer_follows_the_basemap_switch_to_each_versions_own_chips(
     (layer,) = chips_layers()
     assert version_of(layer) == "overture" and panel.overlay.counts()[0] == 0
 
-    pick_basemap(panel, qgis_app, "cdngi")
+    pick_label_base(panel, qgis_app, "cdngi")
     (layer,) = chips_layers()
     assert version_of(layer) == "cdngi" and layer.isValid()
     assert panel.overlay.counts()[0] == 1

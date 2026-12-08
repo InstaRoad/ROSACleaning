@@ -26,18 +26,18 @@ PACKAGE_METADATA_LAYER = "package_metadata"
 REFERENCE_LAYER = "reference_roads"
 
 # The road sources a zone's raw labels can come from. Each zone package holds
-# one version of the zone per basemap; the other source is its reference.
-BASEMAPS = ("cdngi", "overture")
+# one version of the zone per road label base; the other source is its reference.
+LABEL_BASES = ("cdngi", "overture")
 
 
-def reference_of(basemap: str) -> str:
-    """The reference source of a version whose basemap is ``basemap``."""
-    (other,) = (b for b in BASEMAPS if b != basemap)
+def reference_of(label_base: str) -> str:
+    """The reference source of a version whose road label base is ``label_base``."""
+    (other,) = (b for b in LABEL_BASES if b != label_base)
     return other
 
 
-def default_basemap(zone_filename: str) -> str:
-    """The basemap a fresh zone starts on: Overture for ``_Urban`` zones, where
+def default_label_base(zone_filename: str) -> str:
+    """The road label base a fresh zone starts on: Overture for ``_Urban`` zones, where
     it maps the roads better, CDNGI otherwise."""
     return "overture" if zone_filename.endswith("_Urban") else "cdngi"
 
@@ -126,7 +126,7 @@ DETECTOR_RUN_FIELDS = {
     "config": "string",  # the run's full detector config, as JSON
 }
 
-# Per basemap, the classes an annotator may give an added road; the first is
+# Per road label base, the classes an annotator may give an added road; the first is
 # the default. One medium, one large and one small class of the source.
 ADDED_ROAD_CLASSES = {
     "cdngi": ("Other Road", "Main Road", "Street"),
@@ -151,8 +151,8 @@ OVERTURE_TO_LABEL_CLASS = {
 OVERTURE_TO_LABEL_DEFAULT = "Other Road"
 
 
-def added_road_classes(basemap: str) -> list[tuple[str, str, float]]:
+def added_road_classes(label_base: str) -> list[tuple[str, str, float]]:
     """``(road_class, scale_class, buffer)`` of each class an added road of a
-    ``basemap`` version may take, the default first."""
-    scale, buffer, _ = flatten_classification(_CLASSIFICATIONS[basemap])
-    return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[basemap]]
+    ``label_base`` version may take, the default first."""
+    scale, buffer, _ = flatten_classification(_CLASSIFICATIONS[label_base])
+    return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[label_base]]
