@@ -16,10 +16,17 @@ from qgis.core import (
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
-from qgis.gui import QgsMapCanvas
+from qgis.gui import QgsDualView, QgsMapCanvas
 from qgis.PyQt.QtCore import QSize, Qt
 from qgis.PyQt.QtTest import QTest
-from qgis.PyQt.QtWidgets import QAction, QApplication, QMainWindow
+from qgis.PyQt.QtWidgets import (
+    QAction,
+    QApplication,
+    QDockWidget,
+    QLineEdit,
+    QMainWindow,
+    QPushButton,
+)
 from rosa_review_queue import chips as chip_overlay
 from rosa_review_queue.client import ReviewClient
 from rosa_review_queue.panel import CHIP_DONE, ReviewPanel
@@ -225,6 +232,110 @@ def test_the_panel_keys_win_over_qgis_window_shortcuts_but_not_in_the_note(
     panel.note.setFocus()
     QTest.keyClicks(panel.note, "SRTB")
     assert panel.note.text() == "SRTB"
+
+
+def window_shortcuts(window, keys):
+    """Bind ``keys`` window-wide, as QGIS binds S, T and R, and list the
+    ones that fire."""
+    fired = []
+    for key in keys:
+        action = QAction(key, window)
+        action.setShortcut(key)
+        action.triggered.connect(lambda _=False, k=key: fired.append(k))
+        window.addAction(action)
+    return fired
+
+
+def test_the_focus_bar_shows_whether_keys_go_to_the_panel(
+    canvas, window, panel, qgis_app
+):
+    fired = window_shortcuts(window, "S")
+    canvas.setFocus()
+    qgis_app.processEvents()
+    assert panel.focus_bar.text() == "Click panel for keys"
+    QTest.keyClick(canvas, Qt.Key.Key_S)
+    qgis_app.processEvents()
+    assert fired == ["S"] and not panel.show_s2.isChecked()
+
+    QTest.mouseClick(panel.focus_bar, Qt.MouseButton.LeftButton)
+    qgis_app.processEvents()
+    assert panel.focus_bar.text() == "Keys active"
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_S)
+    qgis_app.processEvents()
+    assert fired == ["S"] and panel.show_s2.isChecked()
+
+    canvas.setFocus()
+    qgis_app.processEvents()
+    assert panel.focus_bar.text() == "Click panel for keys"
+
+
+def test_keys_reach_widgets_added_to_the_panel_later_but_not_text_fields(
+    window, panel, qgis_app
+):
+    fired = window_shortcuts(window, "S")
+    button, field = QPushButton("Later"), QLineEdit()
+    panel.body.layout().addWidget(button)
+    panel.body.layout().addWidget(field)
+    button.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(button, Qt.Key.Key_S)
+    qgis_app.processEvents()
+    assert panel.show_s2.isChecked() and fired == []
+    field.setFocus()
+    qgis_app.processEvents()
+    assert panel.focus_bar.text() == "Keys active"
+    QTest.keyClicks(field, "S,")
+    assert field.text() == "S," and panel.show_s2.isChecked()
+
+
+@pytest.fixture
+def browser(window):
+    """Another dock in the right area, as QGIS has its Browser there."""
+    dock = QDockWidget("Browser", window)
+    dock.setObjectName("Browser")
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+    dock.show()
+    window.resize(1400, 1000)
+    return dock
+
+
+def test_split_shows_a_docked_labels_table_of_the_selected_roads_below_the_panel(
+    window, panel, browser, labels, qgis_app
+):
+    panel.layout_buttons["split"].click()
+    qgis_app.processEvents()
+    table = panel.table_dock
+    right = Qt.DockWidgetArea.RightDockWidgetArea
+    assert window.dockWidgetArea(table) == right and table.isVisible()
+    assert window.tabifiedDockWidgets(panel) == [browser]
+    assert browser.visibleRegion().isEmpty()
+    assert table.geometry().top() >= panel.geometry().bottom()
+    assert table.geometry().left() == panel.geometry().left()
+    view = table.findChild(QgsDualView)
+    assert view.masterModel().layer() is labels
+    some = [f.id() for f in labels.getFeatures()][:3]
+    labels.selectByIds(some)
+    qgis_app.processEvents()
+    assert view.filteredFeatureCount() == len(some)
+
+    # A second Split reuses the table instead of opening another.
+    panel.layout_buttons["split"].click()
+    assert panel.table_dock is table
+
+
+def test_tabs_makes_the_panel_one_full_height_tab_of_the_right_dock_area(
+    window, panel, browser, qgis_app
+):
+    panel.layout_buttons["split"].click()
+    panel.layout_buttons["tabs"].click()
+    qgis_app.processEvents()
+    tabbed = window.tabifiedDockWidgets(panel)
+    assert browser in tabbed and panel.table_dock in tabbed
+    # Qt keeps the tabs behind the current one "visible", moved off screen.
+    assert not panel.visibleRegion().isEmpty()
+    assert browser.visibleRegion().isEmpty()
+    assert panel.height() > 0.9 * window.height()
+    assert panel.layout_buttons["tabs"].isChecked()
 
 
 def test_the_panel_shows_and_highlights_the_fix_of_the_current_flag(
@@ -560,8 +671,12 @@ def looks(project):
         renderer = layer.renderer()
         out[layer.id()] = {
             "renderer": renderer.type() if renderer else None,
-            "categories": [c.value() for c in renderer.categories()] if hasattr(renderer, "categories") else None,
-            "widgets": [layer.editorWidgetSetup(i).type() for i in range(len(layer.fields()))],
+            "categories": [c.value() for c in renderer.categories()]
+            if hasattr(renderer, "categories")
+            else None,
+            "widgets": [
+                layer.editorWidgetSetup(i).type() for i in range(len(layer.fields()))
+            ],
         }
     return out
 
@@ -581,7 +696,13 @@ def test_switching_the_label_base_repoints_every_zone_layer_with_its_style_and_r
     overture_gpkg = os.path.join(root, "overture", os.path.basename(zone.gpkg))
     # Work in the Overture version only, so its queue differs from CDNGI's.
     item = client.ask("state", overture_gpkg)["state"]["item"]
-    client.ask("decide", overture_gpkg, fid=item["fid"], decision="not_defect", annotator="Thandi")
+    client.ask(
+        "decide",
+        overture_gpkg,
+        fid=item["fid"],
+        decision="not_defect",
+        annotator="Thandi",
+    )
     cdngi_state = client.ask("state", zone.gpkg)["state"]
     before = looks(project)
     assert {version_of(project.mapLayer(i)) for i in before} == {"cdngi"}
@@ -601,9 +722,17 @@ def test_switching_the_label_base_repoints_every_zone_layer_with_its_style_and_r
     assert panel.state == client.ask("state", overture_gpkg)["state"] != cdngi_state
     assert project.isDirty()
     # The road class list is the Overture version's.
-    config = project.mapLayer(LABELS).editorWidgetSetup(project.mapLayer(LABELS).fields().indexOf("road_class")).config()
-    assert [f["road_class"] for f in project.mapLayer(config["Layer"]).getFeatures()] == [
-        "unclassified", "primary", "residential",
+    config = (
+        project.mapLayer(LABELS)
+        .editorWidgetSetup(project.mapLayer(LABELS).fields().indexOf("road_class"))
+        .config()
+    )
+    assert [
+        f["road_class"] for f in project.mapLayer(config["Layer"]).getFeatures()
+    ] == [
+        "unclassified",
+        "primary",
+        "residential",
     ]
 
 
@@ -618,10 +747,15 @@ def test_switching_saves_open_edits_into_the_version_they_were_made_in_and_back_
     pick_label_base(panel, qgis_app, "overture")
 
     assert not labels.isEditable()
-    assert stored(zone, "SELECT status, reason FROM labels WHERE fid = ?", kept) == [("modified", "moved")]
+    assert stored(zone, "SELECT status, reason FROM labels WHERE fid = ?", kept) == [
+        ("modified", "moved")
+    ]
     pick_label_base(panel, qgis_app, "cdngi")
     assert version_of(labels) == "cdngi"
-    assert (labels.getFeature(kept)["status"], labels.getFeature(kept)["reason"]) == ("modified", "moved")
+    assert (labels.getFeature(kept)["status"], labels.getFeature(kept)["reason"]) == (
+        "modified",
+        "moved",
+    )
 
 
 def test_a_switch_whose_open_edits_cannot_be_saved_stays_on_the_current_version(
@@ -637,8 +771,14 @@ def test_a_switch_whose_open_edits_cannot_be_saved_stays_on_the_current_version(
     try:
         pick_label_base(panel, qgis_app, "overture")
 
-        assert panel.label_base.currentData() == "cdngi" and panel.zone.label_base == "cdngi"
-        assert {version_of(lyr) for lyr in project.mapLayers().values()} == {"cdngi", ""}
+        assert (
+            panel.label_base.currentData() == "cdngi"
+            and panel.zone.label_base == "cdngi"
+        )
+        assert {version_of(lyr) for lyr in project.mapLayers().values()} == {
+            "cdngi",
+            "",
+        }
         with open(os.path.join(zone.root, "label_base")) as f:
             assert f.read().strip() == "cdngi"
         assert "could not be saved" in panel.message.text()
@@ -648,7 +788,9 @@ def test_a_switch_whose_open_edits_cannot_be_saved_stays_on_the_current_version(
         labels.rollBack()
 
 
-def test_a_project_saved_on_the_other_version_opens_on_the_one_the_label_base_file_names(project, zone):
+def test_a_project_saved_on_the_other_version_opens_on_the_one_the_label_base_file_names(
+    project, zone
+):
     with open(os.path.join(zone.root, "label_base"), "w") as f:
         f.write("overture\n")
 

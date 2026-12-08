@@ -8,21 +8,31 @@ from qgis.core import QgsApplication, QgsTolerance
 from qgis.PyQt.QtCore import QEvent, Qt, QTimer
 from qgis.PyQt.QtGui import QCursor
 from qgis.PyQt.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QCompleter,
     QDockWidget,
     QFormLayout,
+    QFrame,
     QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMainWindow,
     QMenu,
+    QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from . import chips, roads
+from . import chips, docks, roads
 from .client import ReviewClient, ServiceError
 from .zone import LABEL_BASES, LABELS, TILES, HandEditsNotSaved, Zone
 
@@ -79,6 +89,9 @@ ROAD_GRID = {
 }
 
 
+# The view mode placeholders, on keys 1 to 4 once they work.
+VIEW_MODES = ("Sentinel-2 RGB", "NGI aerial", "False colour", "Final preview")
+
 LABEL_BASE_NAMES = {"cdngi": "CDNGI", "overture": "Overture"}
 
 FILTER_LABELS = {
@@ -111,9 +124,12 @@ class ReviewPanel(QDockWidget):
         self.overlay: chips.Chips | None = None
         self.chip: int | None = None
 
+        # The panel's sections, top to bottom. Later tickets fill the
+        # placeholders (search, view modes, undo and redo).
         body = QWidget()
         body.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout = QVBoxLayout(body)
+        self.body = body
         self.zone_label = QLabel()
         self.annotator_label = QLabel()
         self.item_label = QLabel()
@@ -130,25 +146,50 @@ class ReviewPanel(QDockWidget):
         self.progress_label.setWordWrap(True)
         self.message = QLabel()
         self.message.setWordWrap(True)
-        layout.addWidget(self.zone_label)
-        # The source the zone's raw labels come from. Switching it moves the
-        # project and the queue to the other version of the zone; the work in
-        # each version stays where it is.
+
+        # Zone header: the zone, the annotator, and the source the zone's raw
+        # labels come from. Switching it moves the project and the queue to
+        # the other version of the zone; the work in each version stays where
+        # it is.
+        zone_box = _section(layout, "Zone")
+        zone_box.addWidget(self.zone_label)
+        zone_box.addWidget(self.annotator_label)
         self.label_base = QComboBox()
         for label_base in LABEL_BASES:
             self.label_base.addItem(LABEL_BASE_NAMES[label_base], label_base)
         self.label_base.activated.connect(self._switch_label_base)
         label_base_row = QFormLayout()
         label_base_row.addRow("Road label base", self.label_base)
-        layout.addLayout(label_base_row)
-        for label in (
-            self.annotator_label,
-            self.item_label,
-            self.fix_label,
-            self.position_label,
-        ):
-            layout.addWidget(label)
+        zone_box.addLayout(label_base_row)
 
+        # Chips: step through every kept tile a chip at a time.
+        chip_box = _section(layout, "Chips")
+        self.chip_label = QLabel()
+        self.chip_label.setWordWrap(True)
+        chip_box.addWidget(self.chip_label)
+        chip_buttons = QGridLayout()
+        self.chip_buttons = {}
+        for n, (key, text) in enumerate(CHIP_KEYS.items()):
+            button = QPushButton(f"{text} ({key})")
+            button.clicked.connect(lambda _=False, k=key: self.chip_key(k))
+            chip_buttons.addWidget(button, 0, n)
+            self.chip_buttons[key] = button
+        chip_box.addLayout(chip_buttons)
+
+        # Flag list: the filters, the list to jump in, and the moves through it.
+        list_box = _section(layout, "Flags")
+        filters = QFormLayout()
+        self.filters = {}
+        for field, label in FILTER_LABELS.items():
+            box = QComboBox()
+            box.addItem(label, None)
+            box.currentIndexChanged.connect(lambda _: self.refresh())
+            filters.addRow(field.replace("_", " ").capitalize(), box)
+            self.filters[field] = box
+        list_box.addLayout(filters)
+        self.hidden_label = QLabel()
+        self.hidden_label.setWordWrap(True)
+        list_box.addWidget(self.hidden_label)
         # Jump to any item of the queue: pick it from the list, or type part
         # of its name ("#12", "stub") and pick a match.
         self.jump = QComboBox()
@@ -160,50 +201,42 @@ class ReviewPanel(QDockWidget):
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self.jump.activated.connect(self._jump)
+        # In the jump list's text, a click selects the whole entry, so typing
+        # replaces it.
+        self.jump.lineEdit().installEventFilter(self)
         self._entries: list = []
-        layout.addWidget(self.jump)
-        layout.addWidget(self.progress_label)
-
-        buttons = QGridLayout()
+        list_box.addWidget(self.jump)
+        list_box.addWidget(self.position_label)
+        list_box.addWidget(self.progress_label)
         self.buttons = {}
-        for n, (key, (text, _, _)) in enumerate(ACTIONS.items()):
-            button = QPushButton(f"{text} ({key})")
-            button.clicked.connect(lambda _=False, k=key: self.act(k))
-            buttons.addWidget(button, n // 2, n % 2)
-            self.buttons[key] = button
-        layout.addLayout(buttons)
-        self.mark_button = QPushButton(f"Mark on map ({MARK_KEY})")
-        self.mark_button.setCheckable(True)
-        self.mark_button.clicked.connect(lambda _=False: self.mark())
-        layout.addWidget(self.mark_button)
+        list_box.addLayout(self._action_buttons(MOVES))
+        reload_button = QPushButton("Reload queue")
+        reload_button.clicked.connect(self.refresh)
+        list_box.addWidget(reload_button)
 
-        # Chips: step through every kept tile a chip at a time.
-        layout.addWidget(QLabel("<b>Chips</b>"))
-        self.chip_label = QLabel()
-        self.chip_label.setWordWrap(True)
-        layout.addWidget(self.chip_label)
-        chip_buttons = QGridLayout()
-        self.chip_buttons = {}
-        for n, (key, text) in enumerate(CHIP_KEYS.items()):
-            button = QPushButton(f"{text} ({key})")
-            button.clicked.connect(lambda _=False, k=key: self.chip_key(k))
-            chip_buttons.addWidget(button, 0, n)
-            self.chip_buttons[key] = button
-        layout.addLayout(chip_buttons)
-
+        # Selected flag: the current item, its fix, and its decisions.
+        flag_box = _section(layout, "Selected flag")
+        flag_box.addWidget(self.item_label)
+        flag_box.addWidget(self.fix_label)
+        flag_box.addLayout(
+            self._action_buttons(
+                tuple(what for _, _, what in ACTIONS.values() if what not in MOVES)
+            )
+        )
         self.note = QLineEdit()
         self.note.setPlaceholderText(
             "Tile note (optional). Enter marks the tile reviewed"
         )
         self.note.returnPressed.connect(lambda: self.act("T"))
-        layout.addWidget(self.note)
+        flag_box.addWidget(self.note)
+        self.mark_button = QPushButton(f"Mark on map ({MARK_KEY})")
+        self.mark_button.setCheckable(True)
+        self.mark_button.clicked.connect(lambda _=False: self.mark())
+        flag_box.addWidget(self.mark_button)
 
-        self.show_s2 = QCheckBox(f"Sentinel-2 RGB over the aerial ({S2_KEY})")
-        self.show_s2.toggled.connect(lambda _: self._show(zoom=self._picked is None))
-        layout.addWidget(self.show_s2)
-
-        # Road tools: cut a road with one click, pick a piece, keep or delete it.
-        layout.addWidget(QLabel("<b>Edit roads</b>"))
+        # Selected roads: cut a road with one click, pick a piece, keep or
+        # delete it, or draw one.
+        road_box = _section(layout, "Selected roads")
         road_buttons = QGridLayout()
         self.road_buttons = {}
         for key, text in ROAD_KEYS.items():
@@ -213,7 +246,7 @@ class ReviewPanel(QDockWidget):
             row, column, span = ROAD_GRID[key]
             road_buttons.addWidget(button, row, column, 1, span)
             self.road_buttons[key] = button
-        layout.addLayout(road_buttons)
+        road_box.addLayout(road_buttons)
         # Delete piece takes a deleted reason, and Keep piece on a road with no
         # raw road and Draw road take an added one. Both lists come from the
         # zone's label_reasons table. On a flag whose type is one of the
@@ -224,7 +257,7 @@ class ReviewPanel(QDockWidget):
         reason_rows = QFormLayout()
         reason_rows.addRow("Delete reason", self.delete_reason)
         reason_rows.addRow("Add reason", self.add_reason)
-        layout.addLayout(reason_rows)
+        road_box.addLayout(reason_rows)
         self.tools = {}
         if canvas is not None:
             self.tools = {
@@ -235,35 +268,93 @@ class ReviewPanel(QDockWidget):
             canvas.mapToolSet.connect(self._tool_changed)
         self.tool_buttons = {**self.road_buttons, MARK_KEY: self.mark_button}
 
-        filters = QFormLayout()
-        self.filters = {}
-        for field, label in FILTER_LABELS.items():
-            box = QComboBox()
-            box.addItem(label, None)
-            box.currentIndexChanged.connect(lambda _: self.refresh())
-            filters.addRow(field.replace("_", " ").capitalize(), box)
-            self.filters[field] = box
-        layout.addLayout(filters)
-        self.hidden_label = QLabel()
-        self.hidden_label.setWordWrap(True)
-        layout.addWidget(self.hidden_label)
+        # Search: a placeholder until fid search lands.
+        search_box = _section(layout, "Search")
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("label 123, raw 55 or flag 12 (coming soon)")
+        self.search.setEnabled(False)
+        search_box.addWidget(self.search)
 
-        reload_button = QPushButton("Reload queue")
-        reload_button.clicked.connect(self.refresh)
-        layout.addWidget(reload_button)
-        layout.addWidget(self.message)
+        # View modes: the Sentinel-2 switch, and placeholders for the views
+        # that replace it.
+        view_box = _section(layout, "View")
+        self.show_s2 = QCheckBox(f"Sentinel-2 RGB over the aerial ({S2_KEY})")
+        self.show_s2.toggled.connect(lambda _: self._show(zoom=self._picked is None))
+        view_box.addWidget(self.show_s2)
+        views = QGridLayout()
+        for n, text in enumerate(VIEW_MODES):
+            button = QPushButton(f"{text} ({n + 1})")
+            button.setEnabled(False)
+            views.addWidget(button, n // 2, n % 2)
+        view_box.addLayout(views)
+
+        # Undo and redo: placeholders for the plugin's own history.
+        undo_box = _section(layout, "Undo", QHBoxLayout)
+        for text in ("Undo (Z)", "Redo (Shift+Z)"):
+            button = QPushButton(text)
+            button.setEnabled(False)
+            undo_box.addWidget(button)
+
+        # Layout: the panel as one tab of the right dock area, or above a
+        # docked Labels attribute table.
+        layout_box = _section(layout, "Layout", QHBoxLayout)
+        self.layout_buttons = {}
+        group = QButtonGroup(self)
+        for mode in docks.LAYOUTS:
+            button = QPushButton(mode.capitalize())
+            button.setCheckable(True)
+            button.clicked.connect(lambda _=False, m=mode: self.set_layout(m))
+            group.addButton(button)
+            layout_box.addWidget(button)
+            self.layout_buttons[mode] = button
+        self.table_dock: QDockWidget | None = None
         layout.addStretch()
-        self.body = body
-        self.setWidget(body)
-        # The keys work while the panel has focus, except in the note field
-        # and the jump list, where they are typed.
-        for widget in (body, *body.findChildren(QWidget)):
-            if widget is not self.note and not (
-                widget is self.jump or self.jump.isAncestorOf(widget)
-            ):
-                widget.installEventFilter(self)
-        self.jump.lineEdit().installEventFilter(self)
+
+        # The focus bar sits above the sections and the message line below
+        # them, outside the scrolled part, so both always show.
+        self.focus_bar = FocusBar()
+        self.focus_bar.clicked.connect(lambda _=False: self.body.setFocus())
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(body)
+        # Scroll up and down only: the dock is never narrower than the sections.
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(
+            body.minimumSizeHint().width()
+            + scroll.verticalScrollBar().sizeHint().width()
+        )
+        outer = QWidget()
+        outer_layout = QVBoxLayout(outer)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        outer_layout.addWidget(self.focus_bar)
+        outer_layout.addWidget(scroll, 1)
+        outer_layout.addWidget(self.message)
+        self.setWidget(outer)
+        QApplication.instance().focusChanged.connect(self._focus_changed)
+        self._focus_changed(None, QApplication.focusWidget())
         self.bind(None)
+
+    def _action_buttons(self, whats) -> QGridLayout:
+        """A grid of the ACTIONS buttons that do one of ``whats``."""
+        grid = QGridLayout()
+        keys = [key for key, (_, _, what) in ACTIONS.items() if what in whats]
+        for n, key in enumerate(keys):
+            button = QPushButton(f"{ACTIONS[key][0]} ({key})")
+            button.clicked.connect(lambda _=False, k=key: self.act(k))
+            grid.addWidget(button, n // 2, n % 2)
+            self.buttons[key] = button
+        return grid
+
+    def _focus_changed(self, _old, new):
+        """Show in the focus bar whether keys go to the panel, and hand the
+        panel's keys to the widget that just took focus inside it. Arming
+        the focused widget, not every widget at build time, means a widget
+        any section adds later gets the keys too."""
+        inside = new is not None and (new is self or self.isAncestorOf(new))
+        self.focus_bar.show_active(inside)
+        if inside and not _takes_text(new):
+            new.installEventFilter(self)
 
     def eventFilter(self, watched, event):  # QObject calls it by this name
         """Take the panel's keys before QGIS's own shortcuts see them. QGIS
@@ -271,35 +362,57 @@ class ReviewPanel(QDockWidget):
         that match one key, so the panel claims the key instead: accepting the
         ShortcutOverride makes Qt deliver it as a key press.
 
-        In the jump list's text, a click selects the whole entry, so typing
-        replaces it, and every key is typed."""
+        Only a widget that took focus inside the panel is watched, so the keys
+        work only while the panel has focus. Text fields are never watched,
+        so typed letters stay letters there."""
         if watched is self.jump.lineEdit():
             if event.type() == QEvent.Type.FocusIn:
                 QTimer.singleShot(0, watched.selectAll)
             return super().eventFilter(watched, event)
         if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return super().eventFilter(watched, event)
-        key = event.text().upper()
-        if event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier or (
-            key not in ACTIONS
-            and key not in ROAD_KEYS
-            and key not in CHIP_KEYS
-            and key not in (S2_KEY, MARK_KEY)
-        ):
+        run = self._key_action(_key_name(event))
+        if run is None or _takes_text(watched) or not self.isAncestorOf(watched):
             return super().eventFilter(watched, event)
         event.accept()
         if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
-            if key == S2_KEY:
-                self.show_s2.toggle()
-            elif key == MARK_KEY:
-                self.mark()
-            elif key in CHIP_KEYS:
-                self.chip_key(key)
-            elif key in ROAD_KEYS:
-                self.road(key)
-            else:
-                self.act(key)
+            run()
         return True
+
+    def _key_action(self, key: str):
+        """What the panel's key ``key`` does, or None if it is not one."""
+        if key == S2_KEY:
+            return self.show_s2.toggle
+        if key == MARK_KEY:
+            return self.mark
+        if key in CHIP_KEYS:
+            return lambda: self.chip_key(key)
+        if key in ROAD_KEYS:
+            return lambda: self.road(key)
+        if key in ACTIONS:
+            return lambda: self.act(key)
+        return None
+
+    def set_layout(self, mode: str):
+        """Arrange the panel in its main window: one tab of the right dock
+        area, or above a docked Labels attribute table that shows the
+        selected roads."""
+        window = self.parentWidget()
+        if not isinstance(window, QMainWindow):
+            return
+        self.layout_buttons[mode].setChecked(True)
+        if mode == docks.TABS:
+            docks.tabs(window, self)
+            return
+        labels = self.zone.project.mapLayer(LABELS) if self.zone else None
+        if labels is None:
+            self._say("Open a zone project to show its Labels table.", error=True)
+            return
+        if not docks.is_open(self.table_dock, window):
+            self.table_dock = docks.labels_table(
+                window, labels, self.canvas, self.iface
+            )
+        docks.split(window, self, self.table_dock)
 
     @property
     def annotator(self) -> str:
@@ -315,7 +428,10 @@ class ReviewPanel(QDockWidget):
         self.label_base.setEnabled(zone is not None and zone.label_base is not None)
         if zone is not None and zone.label_base is not None:
             self.label_base.setCurrentIndex(self.label_base.findData(zone.label_base))
-        for box, status in ((self.delete_reason, "deleted"), (self.add_reason, "added")):
+        for box, status in (
+            (self.delete_reason, "deleted"),
+            (self.add_reason, "added"),
+        ):
             box.blockSignals(True)
             box.clear()
             for reason in zone.reasons(status) if zone else []:
@@ -344,12 +460,18 @@ class ReviewPanel(QDockWidget):
         its layers at that version, the review service restarts on its
         GeoPackage, and the queue is rebuilt from it."""
         label_base = self.label_base.itemData(index)
-        if self.zone is None or self.zone.label_base is None or label_base == self.zone.label_base:
+        if (
+            self.zone is None
+            or self.zone.label_base is None
+            or label_base == self.zone.label_base
+        ):
             return
         try:
             zone = self.zone.switch_label_base(label_base)
         except HandEditsNotSaved as exc:
-            self.label_base.setCurrentIndex(self.label_base.findData(self.zone.label_base))
+            self.label_base.setCurrentIndex(
+                self.label_base.findData(self.zone.label_base)
+            )
             self._say(str(exc), error=True)
             return
         self.client.close()
@@ -900,6 +1022,51 @@ class ReviewPanel(QDockWidget):
     def _say(self, text: str, error: bool = False):
         self.message.setStyleSheet("color: #c0392b;" if error else "")
         self.message.setText(text)
+
+
+class FocusBar(QPushButton):
+    """Green "Keys active" while focus is inside the panel, grey "Click panel
+    for keys" otherwise. A click on it gives the panel focus."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.show_active(False)
+
+    def show_active(self, active: bool):
+        self.setText("Keys active" if active else "Click panel for keys")
+        colour = "#2e7d32" if active else "#9e9e9e"
+        self.setStyleSheet(
+            f"QPushButton {{ background: {colour}; color: white; border: none;"
+            " padding: 6px; font-weight: bold; }"
+        )
+
+
+def _section(layout: QVBoxLayout, title: str, kind=QVBoxLayout):
+    """Add a titled section to ``layout`` and return the section's own layout."""
+    box = QGroupBox(title)
+    layout.addWidget(box)
+    return kind(box)
+
+
+def _takes_text(widget) -> bool:
+    """Whether ``widget`` is a text field, where keys are typed, not run."""
+    return isinstance(
+        widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
+    ) or (isinstance(widget, QComboBox) and widget.isEditable())
+
+
+def _key_name(event) -> str:
+    """The key pressed as the panel names it: "Z", "Shift+Z", ",". Ctrl, Alt
+    or Meta makes it a name no panel key has, so QGIS keeps those."""
+    modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+    if modifiers & ~Qt.KeyboardModifier.ShiftModifier:
+        return ""
+    text = event.text().upper()
+    if not text.strip():
+        return ""
+    shifted = bool(modifiers & Qt.KeyboardModifier.ShiftModifier) and text.isalpha()
+    return f"Shift+{text}" if shifted else text
 
 
 def _kind_name(kind: str | None) -> str:
