@@ -36,7 +36,7 @@ The panel shows, from top to bottom:
   flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on
 - the item's place in the queue, for example "Item 4 of 37"
 - the jump list, which lists every item in the queue. See [Jump to an item](#jump-to-an-item)
-- progress: items done, flags decided, kept tiles reviewed, and how many flags are marked `needs_qgis`
+- progress: items done, flags decided and kept tiles reviewed
 - one button per key, **Mark on map**, the **Chips** buttons, the tile note field, the Sentinel-2 checkbox, the road tools, the filters and **Reload queue**
 
 For each item, the map zooms to it and selects it. A flag gets a 50 m margin on every side. A tile fills the view. A selected area flag or tile is drawn as a yellow outline with no fill, so you can see the imagery inside it.
@@ -316,10 +316,4 @@ Mark an item `needs_qgis` with `Q` when one key cannot fix it:
 
 A `needs_qgis` item counts as done, so the queue moves on. On the map, the flag keeps its type colour and its label reads, for example, "stub · needs_qgis". A flag decided `real` or `not_defect` turns grey.
 
-When you have finished the queue, list the flags you marked. Run this from the repo, with the repo's Python:
-
-```sh
-python -m sentinel2data.cli needs-qgis --zones-dir <zones folder> --zone <zone>
-```
-
-It prints one line per flag, with a point on the flag in the zone's coordinate system, for example `Z: flag 12 stub at 512340.0, 6249050.0`. Go to each point in QGIS and fix the labels by hand, as [Clean by hand in QGIS](clean-by-hand.md) describes.
+When you have finished the queue, find the flags you marked and fix the labels by hand, as [Clean by hand in QGIS](clean-by-hand.md#work-through-needs_qgis-items) describes.

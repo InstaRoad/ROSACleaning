@@ -103,7 +103,6 @@ def _state(gpkg, queue_filter) -> dict:
             **dataclasses.asdict(p),
         },
         "hidden": sorted(snap.hidden),
-        "needs_qgis": len(snap.needs_qgis()),
         "choices": FILTER_CHOICES,
     }
 

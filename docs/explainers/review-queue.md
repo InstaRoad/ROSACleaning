@@ -1,8 +1,8 @@
 # Review queue
 
-How the review core in `sentinel2data.cleaning.review` steps an annotator through a zone's proposals, flags and kept tiles, and writes each decision into the zone GeoPackage. `sentinel2data.cli progress` reports how far each zone has got, `sentinel2data.cli needs-qgis` lists the flags left for plain QGIS editing, and `sentinel2data.cli precision` reports how often each detector's flags turned out real.
+How the review core in `sentinel2data.cleaning.review` steps an annotator through a zone's proposals, flags and kept tiles, and writes each decision into the zone GeoPackage. `sentinel2data.cli progress` reports how far each zone has got.
 
-> **Status, 2026-11-23.** KEL-52 built the core: the queue, flag decisions, tile review and progress. KEL-54 added going back to change a decision, resuming, filters, hidden detectors and the `needs_qgis` list. KEL-55 added the precision report. KEL-56 added accepting and rejecting proposals. KEL-57 added the QGIS plugin, which [review-plugin.md](review-plugin.md) describes. On 2026-12-02 KEL-93 replaced the label `defect` with `reason`. A deletion's reason is the flag type, and a road an accepted connector ends on stays `kept`. On 2026-12-03 KEL-98 added the Overture proposal, the `duplicate` deletion and the fix preview. [detectors.md](detectors.md) describes where the flags come from.
+> **Status, 2026-11-23.** KEL-52 built the core: the queue, flag decisions, tile review and progress. KEL-54 added going back to change a decision, resuming, filters, hidden detectors and the `needs_qgis` list. KEL-55 added the precision report. KEL-56 added accepting and rejecting proposals. KEL-57 added the QGIS plugin, which [review-plugin.md](review-plugin.md) describes. On 2026-12-02 KEL-93 replaced the label `defect` with `reason`. A deletion's reason is the flag type, and a road an accepted connector ends on stays `kept`. On 2026-12-03 KEL-98 added the Overture proposal, the `duplicate` deletion and the fix preview. On 2026-12-08 KEL-111 removed the `needs-qgis` list and the precision report, because the review redesign in KEL-108 drops verdicts on flags, so nothing would feed them. The `needs_qgis` decision itself stays until KEL-113 replaces `decision`. [detectors.md](detectors.md) describes where the flags come from.
 
 ## Core idea
 
@@ -17,8 +17,6 @@ The review queue is every proposal in the zone, then every other flag, then ever
 5. **Move.** `go_back` moves to the item before the current one, and `go_forward` to the item after it. `go_back_to_undone` and `go_forward_to_undone` move to the nearest earlier or later item that is not done. `go_to` moves to the item of a given kind and fid, and refuses one that is not in the filtered queue. `go_past` moves to the item after a given one, done or not, and clears the position after the last item. `stay_on` stores the given item itself. Each stores the new item as the position. Every decision and tile review clears the position. The review service then calls `go_past`, so in the plugin a decision walks on to the next item in order. For an item the annotator picked on the map, it calls `stay_on`, and the panel stays on it.
 6. **Review a tile.** `review_tile` sets `reviewed`, `note` and `annotator` on a kept tile. Reviewing it again replaces the annotator. It replaces the note only when a new one is given, so a second review without a note keeps the first note.
 7. **Report progress.** `progress` counts decided flags out of all queued flags and reviewed tiles out of kept tiles. Hidden detectors' flags are not counted. The `progress` command prints one line per zone, for example `Z: 3/9 done, 6 remaining (flags 2/7 decided, kept tiles 1/2 reviewed)`.
-8. **List the `needs_qgis` flags.** `needs_qgis_items` returns every flag marked `needs_qgis`, in queue order, each with a point on it and its extent. The `needs-qgis` command prints one line per flag, for example `Z: flag 12 stub at 512340.0, 6249050.0`, in the zone's CRS.
-9. **Report precision.** `precision.zone_counts` counts each zone's flags by detector, flag type and decision, and `precision.pooled` sums those counts over zones. The `precision` command prints one line per zone, detector and type, then the same lines for the zones together, labelled `All zones` or, under `--zone`, `N selected zone(s)`, for example `B/Train/Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4`. Each zone is labelled by its path under `--zones-dir`. With `--by-annotator`, it also prints the lines pooled per annotator, read from the path, as [zone cleaning](zone-cleaning.md) describes.
 
 ## Which rows `real` deletes
 
@@ -70,19 +68,6 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 
 - **`QueueFilter` has three optional fields.** `kind` is `proposal`, `flag` or `tile`. `flag_type` is one of the flag types, and `source` is one of `FLAG_SOURCES`, `labels` or `reference`. Every field given must match, so a flag type or source keeps no tiles. The kinds do not overlap. A proposal is a flag with a `proposal_fid`, and kind `flag` means the other flags. The filtered queue keeps the default order. An unknown kind, flag type or source raises `ValueError`.
 - **Hidden detectors** are set in the detector config. Each detector section has `hidden: false` next to `enabled`. `hidden_detectors` reads the config of the zone's latest `detect` run from `detector_runs`. A hidden detector still runs and writes its flags. Only the queue and `progress` leave them out. To hide or show one, the team lead edits the config and runs `detect` again.
-- **`needs_qgis_items` ignores hiding.** A flag marked `needs_qgis` before its detector was hidden still needs fixing.
-
-## Detector precision
-
-Detector precision is `real / (real + not_defect)` for one detector and flag type. The paper reports it, and the early check on about 30 flags per type in one Urban, one PeriUrban and one Rural zone uses it to pick the detectors to hide.
-
-- **`needs_qgis` is left out of the share** and counted on its own. It sends a flag to plain QGIS editing and does not record whether the flag was a defect. `NothingToDelete` tells the annotator to mark a real `missing_reference_road` flag it can't delete `needs_qgis`. If most `needs_qgis` flags are real, leaving them out lowers the share. The report prints the count, so a reader can recompute the share either way.
-- **`real` and `not_defect` flags are the judged flags.** The share is `real` over judged. `progress` counts `needs_qgis` as decided, so judged is fewer than decided.
-- **Pending flags are left out of the share** and counted on their own. A NULL decision counts as pending.
-- **Proposals have no rule of their own.** An accepted proposal marks its flag `real` and a rejected one `not_defect`, so they count like any other flag.
-- **The overall lines pool the flags.** They sum the counts over the zones and then divide, so a zone with many flags weighs more than one with few. The command prints this rule in its first line.
-- **Hidden detectors count.** The report reads every flag in the `flags` layer, because the precision check is what decides which detectors to hide.
-- **An unknown decision stops the report.** A value outside `pending`, `real`, `not_defect` and `needs_qgis`, which only a hand edit in QGIS can write, raises `ValueError` with the flag fids, and the command prints it and exits 1.
 
 ## Details that matter
 
@@ -100,7 +85,7 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 
 - **A deletion log, not derivation.** The ticket's agent notes suggest deriving the undo from the flag's type and `raw_ids`. That gives the rows but not what they were. A row the stub flag deleted may have been `modified` with its own reason and annotator, and that is lost once the row says `deleted, stub`. So `real` logs the previous values.
 - **Hidden in the detector config.** KEL-54's agent notes call the detector config the natural home, because the team lead sets it once for all zones. KEL-54 reads it from the latest run record so that the review core reads only the zone GeoPackage and the plugin needs no config path.
-- **Filters, resume, go back, hiding and the `needs_qgis` list.** KEL-11 user stories 26, 28, 29, 34 and 24.
+- **Filters, resume, go back and hiding.** KEL-11 user stories 26, 28, 29 and 34.
 - **Proposals, then flags, then kept tiles, each in spatial order.** KEL-11 user story 27.
 - **Accept and reject in one key, and `labels` holds only decisions.** KEL-11 user stories 20 and 21, and KEL-56.
 - **Accept adds the vertex to the other road.** KEL-11 user story 2 asks that accepting a connector reconnect the graph. KEL-53 found that 2,113 of 2,734 connectors on the 60 zones end mid-segment, where the vertex-only road graph would not join them, and [detectors.md](detectors.md) records that the accept has to add the vertex.
@@ -110,7 +95,6 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 - **No separate app state.** KEL-11 user story 31: a crash must lose nothing. That is why every call reopens the file and nothing is cached between calls.
 - **The annotator on every write.** KEL-11 user story 30, for the agreement study.
 - **`status = deleted`, never a removed row.** KEL-5 user story 19 says every raw row must survive for the raw versus cleaned comparison. [zone-cleaning.md](zone-cleaning.md) covers this.
-- **Precision per detector and flag type, per zone and pooled.** KEL-11 user story 33. KEL-55's agent notes ask for pooling across zones and for the output to say so.
 - **No QGIS import.** KEL-11 makes the core plain Python so that a local web app could replace the plugin if the plugin turns out to be impractical. A test runs a fresh interpreter, imports the core and checks that no `qgis` or PyQt module got loaded.
 - **Covered rows only for `missing_reference_road`.** The ticket's agent notes leave it open whether `real` deletes whole rows. Deleting whole rows would delete roads the reference source matches. Refusing only when nothing is covered still lets a fully phantom road go in one key.
 
@@ -139,27 +123,22 @@ Detector precision is `real / (real + not_defect)` for one detector and flag typ
 - **Added rows are never deleted.** By design: they have no `raw_id`, so no flag names them.
 - **The whole queue is rebuilt on every call.** `current_item` and `progress` build the full queue each time. On the densest real zone, CapeTown_Fynbos_-33p96_18p61_Urban, with no flags, that takes 27 ms. Not measured with thousands of flags.
 - **A flag's tile is the nearest tile of any status.** A flag next to a dropped tile can sort with that tile, not with the kept tile it touches. The order is still deterministic.
-- **Precision mixes detector settings.** Observed. A flag does not record the config that placed it, so a share over flags from runs with different thresholds mixes those thresholds. Tuning a detector between the early check and full cleaning leaves both kinds of flag in one share.
-- **No machine-readable output.** The `precision` command prints text only. Someone copies the paper's tables from it by hand.
 
 ## Code map
 
 - `cleaning/review.py`, `build_queue`, `FlagItem`, `TileItem`: the queue and its items.
 - `cleaning/review.py`, `QueueFilter`, `hidden_detectors`: filters and hiding.
 - `cleaning/review.py`, `current_item`, `go_back`, `go_forward`, `go_back_to_undone`, `go_forward_to_undone`, `go_to`, `go_past`, `stay_on`, `_store_position`: where the annotator is, stored in `review_position`.
-- `cleaning/review.py`, `snapshot`, `Snapshot`: one read of the zone, from which the queue, current item, progress and `needs_qgis` list come. The single-purpose functions each take their own snapshot.
+- `cleaning/review.py`, `snapshot`, `Snapshot`: one read of the zone, from which the queue, current item and progress come. The single-purpose functions each take their own snapshot.
 - `cleaning/review.py`, `progress`, `Progress`: how far through.
 - `cleaning/review.py`, `decide_flag`, `_rows_to_delete`, `DELETING_FLAG_TYPES`: flag decisions and the deletion rule.
 - `cleaning/review.py`, `_delete_row`, `_undo_deletions`, `_ensure_review_tables`: the deletion log in `flag_deletions` and its undo.
-- `cleaning/review.py`, `needs_qgis_items`: the `needs_qgis` list.
 - `cleaning/review.py`, `fix_preview`, `FixPreview`, `_deleted_raw_ids`: the fix preview, and the covered row of a duplicate.
 - `cleaning/review.py`, `review_tile`: tile review.
-- `cleaning/precision.py`, `zone_counts`, `pooled`, `DecisionCounts`: detector precision.
 - `cleaning/proposals.py`, `accept`, `reject`, `undo`: proposal decisions and their logs in `proposal_rows` and `connector_vertices`.
 - `cleaning/gpkg_geometry.py`, `decode`, `encode`, `register_rtree_functions`: GeoPackage geometry blobs and the R-tree trigger functions.
 - `cleaning/review.py`, `_writing`: the SQLite write path.
 - `cleaning/contract.py`, `parse_raw_ids`: reads a flag's `raw_ids` field.
-- `cli.py`, `progress`, `needs_qgis` and `precision`: the commands. `_packaged_zones` picks the zones for them and for `detect`.
+- `cli.py`, `progress`: the command. `_packaged_zones` picks the zones for it and for `detect`.
 - `tests/sentinel2data/test_review.py`: end-to-end tests on the packaged synthetic zone after `detect`. Phantom flags are hand-written rows.
 - `tests/sentinel2data/test_review_proposals.py`: accepting, rejecting and undoing proposals on the synthetic zone after `detect`.
-- `tests/sentinel2data/test_precision.py`: precision on hand-written decision rows in the packaged synthetic zones.

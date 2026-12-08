@@ -190,8 +190,8 @@ class Progress:
 class Snapshot:
     """One read of a zone's review state: every item, hidden detectors' flags
     included, the hidden detectors and the stored position. The queue, the
-    current item, progress and the ``needs_qgis`` list all come from it, so a
-    caller that needs several of them reads the GeoPackage once."""
+    current item and progress all come from it, so a caller that needs several
+    of them reads the GeoPackage once."""
 
     items: tuple[QueueItem, ...]
     hidden: frozenset[str]
@@ -221,14 +221,6 @@ class Snapshot:
             tiles_reviewed=sum(i.done for i in tiles),
             tiles_kept=len(tiles),
         )
-
-    def needs_qgis(self) -> list[FlagItem]:
-        """See ``needs_qgis_items``."""
-        return [
-            i
-            for i in self.items
-            if isinstance(i, FlagItem) and i.decision == "needs_qgis"
-        ]
 
 
 def snapshot(gpkg) -> Snapshot:
@@ -313,12 +305,6 @@ def _all_items(gpkg) -> list[QueueItem]:
         for fid, tile in kept.iterrows()
     ]
     return [*flag_items, *tile_items]
-
-
-def needs_qgis_items(gpkg) -> list[FlagItem]:
-    """Every flag marked ``needs_qgis``, in queue order, hidden detectors'
-    flags included: a hidden flag marked so still needs fixing in QGIS."""
-    return snapshot(gpkg).needs_qgis()
 
 
 def current_item(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:

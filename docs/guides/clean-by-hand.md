@@ -253,14 +253,7 @@ In the review queue panel, `Q` marks a flag or proposal as `needs_qgis` when the
 
 1. Find them on the map. A `needs_qgis` flag keeps its colour and its label ends in `· needs_qgis`.
 2. To list them, right-click **Flags (points)** or **Flags (areas)**, open the attribute table, and filter it on `"decision" = 'needs_qgis'`. Right-click a row and select **Zoom to Feature**.
-3. Alternatively, list them from a terminal in the repo, with the Python from [Setup](setup.md):
-
-    ```sh
-    python -m sentinel2data.cli needs-qgis --zones-dir <zones folder> --zone <zone>
-    ```
-
-    Each line gives the zone, the flag fid, its type and a point on it in the zone's coordinates, for example `Z: flag 12 stub at 512340.0, 6249050.0`.
-4. Fix each one with the recipes on this page.
+3. Fix each one with the recipes on this page.
 
 ## Troubleshooting
 

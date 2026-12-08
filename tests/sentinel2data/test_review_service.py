@@ -175,17 +175,13 @@ def test_reviewing_a_tile_stores_the_note_under_the_filter_given(zone):
     assert answer["state"]["progress"]["tiles_reviewed"] == 1
 
 
-def test_state_lists_the_filter_choices_hidden_detectors_and_needs_qgis_count(
-    zones,
-):
+def test_state_lists_the_filter_choices_and_hidden_detectors(zones):
     detect_with_stub_hidden(zones)
     zone = gpkg(zones)
-    other = next(i for i in review.build_queue(zone) if i.kind == "flag")
-    ask(zone, "decide", fid=other.fid, decision="needs_qgis", annotator="Thandi")
 
     state = ask(zone, "state")["state"]
     assert state["hidden"] == ["stub"]
-    assert state["needs_qgis"] == 1
+    assert "needs_qgis" not in state
     assert state["choices"] == {
         "kind": ["proposal", "flag", "tile"],
         "flag_type": [
