@@ -26,6 +26,7 @@ PROJECT_LAYERS = [
     "Raw labels",
     "Reference roads",
     "Tiles",
+    "Chips",
     "Sentinel-2 RGB",
     "Sentinel-2 false colour",
     "NGI aerial",
@@ -38,6 +39,7 @@ REVIEW_LAYERS = [
     "Raw labels",
     "Reference roads",
     "Tiles",
+    "Chips",
 ]
 MAP_THEMES = {
     "Sentinel-2 RGB": [*REVIEW_LAYERS, "Sentinel-2 RGB"],

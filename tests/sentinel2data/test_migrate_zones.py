@@ -77,11 +77,28 @@ def make_flat(zone_folder: Path, gpkg: Path) -> Path:
     return drop_label_base(gpkg)
 
 
+def to_v3_tiles(gpkg: Path) -> Path:
+    """Turn a version 4 package's tiles and chips back into version 3: drop the
+    ``chips`` layer and put ``reviewed``, ``note`` and ``annotator`` back on
+    ``tiles``."""
+    with connect(gpkg) as con, con:
+        con.execute('DROP TABLE IF EXISTS "chips"')
+        con.execute('DROP TABLE IF EXISTS "rtree_chips_geom"')
+        for table in ("gpkg_contents", "gpkg_geometry_columns", "gpkg_ogr_contents", "gpkg_extensions"):
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+                con.execute(f"DELETE FROM {table} WHERE table_name = 'chips'")
+        con.execute("ALTER TABLE tiles ADD COLUMN reviewed INTEGER DEFAULT 0")
+        con.execute("ALTER TABLE tiles ADD COLUMN note TEXT")
+        con.execute("ALTER TABLE tiles ADD COLUMN annotator TEXT")
+    return gpkg
+
+
 def drop_label_base(gpkg: Path) -> Path:
     """Turn a CDNGI version into a package from before the road label base choice: no
-    road label base in package_metadata, no added_road_classes table, and
-    flags with a ``decision`` (see ``to_decisions``)."""
+    road label base in package_metadata, no added_road_classes table, version 3
+    tiles, and flags with a ``decision`` (see ``to_decisions``)."""
     to_decisions(gpkg)
+    to_v3_tiles(gpkg)
     with connect(gpkg) as con, con:
         con.execute("ALTER TABLE package_metadata DROP COLUMN label_base")
         con.execute('DROP TABLE "added_road_classes"')
@@ -264,8 +281,15 @@ def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_rea
     assert len(proposed) and min(proposed) > fids["gone"]
 
     tiles = pyogrio.read_dataframe(gpkg, layer="tiles", fid_as_index=True)
-    assert bool(tiles.at[1, "reviewed"]) and tiles.at[1, "note"] == "checked" and tiles.at[1, "annotator"] == "ann"
-    assert not tiles.drop(index=1)["reviewed"].astype(bool).any()
+    assert not ({"reviewed", "note", "annotator"} & set(tiles.columns))
+    chips = pyogrio.read_dataframe(gpkg, layer="chips", fid_as_index=True)
+    tile1_chips = chips[chips["tile_fid"] == 1]
+    assert len(tile1_chips) == 16
+    assert bool(tile1_chips["reviewed"].all()) and set(tile1_chips["annotator"]) == {"ann"}
+    other_chips = chips[chips["tile_fid"] != 1]
+    assert len(other_chips) == 16
+    assert not other_chips["reviewed"].astype(bool).any() and other_chips["annotator"].isna().all()
+    assert f"translated reviewed tile {tiles.at[1, 'tile_id']} -> 16 reviewed chips" in result.output
 
     flags = pyogrio.read_dataframe(gpkg, layer="flags", read_geometry=False)
     assert not flags["reviewed"].any() and flags["annotator"].isna().all()
@@ -382,8 +406,10 @@ def test_in_the_annotator_layout_each_zone_comes_from_the_annotators_own_copy(
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
 
-    tiles = pyogrio.read_dataframe(new_gpkg(out / SHARED_DIR), layer="tiles", fid_as_index=True)
-    assert tiles.at[1, "note"] == "b's"
+    chips = pyogrio.read_dataframe(new_gpkg(out / SHARED_DIR), layer="chips", fid_as_index=True)
+    tile1_chips = chips[chips["tile_fid"] == 1]
+    assert len(tile1_chips) == 16 and bool(tile1_chips["reviewed"].all())
+    assert set(tile1_chips["annotator"]) == {"B"}
     assert "migrated from package version 2" in result.output
     assert sorted(p.relative_to(out).as_posix() for p in out.glob("*/*/*")) == [
         SHARED_DIR.as_posix(), TRAIN_DIR.as_posix(),
@@ -416,7 +442,7 @@ def test_old_is_unchanged_and_a_rerun_into_a_fresh_out_gives_the_same_result(
     assert tree_digest(old) == before
     for folder in (TRAIN_DIR, SHARED_DIR):
         first, second = new_gpkg(tmp_path / "first" / folder), new_gpkg(tmp_path / "second" / folder)
-        for layer in ("raw_labels", "labels", "tiles", "flags", "package_metadata"):
+        for layer in ("raw_labels", "labels", "tiles", "chips", "flags", "package_metadata"):
             assert table(first, layer).equals(table(second, layer)), (folder, layer)
 
 
@@ -1028,11 +1054,12 @@ def test_a_flat_urban_zone_keeps_cdngi_as_its_label_base(shared_synthetic_zone, 
 def make_v3(folder: Path) -> Path:
     """Turn a zone folder from today's packager into package version 3,
     undoing each version 4 change: the ``label_base`` file and metadata
-    column are named ``basemap`` again, and flags hold a ``decision`` (see
+    column are named ``basemap`` again, tiles hold ``reviewed``/``note``/
+    ``annotator`` with no ``chips`` layer, and flags hold a ``decision`` (see
     ``to_decisions``)."""
     (folder / "label_base").rename(folder / "basemap")
     for label_base in ("cdngi", "overture"):
-        gpkg = to_decisions(new_gpkg(folder, label_base))
+        gpkg = to_v3_tiles(to_decisions(new_gpkg(folder, label_base)))
         with connect(gpkg) as con, con:
             con.execute("ALTER TABLE package_metadata RENAME COLUMN label_base TO basemap")
         set_version(gpkg, 3)
@@ -1046,10 +1073,13 @@ def folder_old(packaged, tmp_path) -> Path:
     old = tmp_path / "old"
     folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
     (folder / "label_base").write_text("overture\n")
+    make_v3(folder)
     for label_base in ("cdngi", "overture"):
         with connect(new_gpkg(folder, label_base)) as con, con:
-            con.execute("UPDATE tiles SET reviewed = 1, note = ? WHERE fid = 1", (f"{label_base} note",))
-    make_v3(folder)
+            con.execute(
+                "UPDATE tiles SET reviewed = 1, note = ?, annotator = ? WHERE fid = 1",
+                (f"{label_base} note", f"{label_base}_ann"),
+            )
     return old
 
 
@@ -1067,7 +1097,13 @@ def test_a_v3_zone_folder_carries_each_version_into_its_own_and_keeps_its_road_l
     for label_base in ("cdngi", "overture"):
         gpkg = new_gpkg(folder, label_base)
         tiles = pyogrio.read_dataframe(gpkg, layer="tiles", fid_as_index=True)
-        assert tiles.at[1, "note"] == f"{label_base} note"
+        assert not ({"reviewed", "note", "annotator"} & set(tiles.columns))
+        chips = pyogrio.read_dataframe(gpkg, layer="chips", fid_as_index=True)
+        tile1 = chips[chips["tile_fid"] == 1]
+        assert len(tile1) == 16 and bool(tile1["reviewed"].all())
+        assert set(tile1["annotator"]) == {f"{label_base}_ann"}
+        other = chips[chips["tile_fid"] != 1]
+        assert len(other) == 16 and not other["reviewed"].astype(bool).any()
         metadata = pyogrio.read_dataframe(gpkg, layer="package_metadata")
         assert metadata.columns.tolist() == ["package_version", "label_base"]
         assert metadata.values.tolist() == [[4, label_base]]
@@ -1124,3 +1160,28 @@ def test_a_v3_flags_decision_becomes_reviewed_and_keeps_its_annotator(
         "carried over 2 reviewed flag(s)",
     ):
         assert line in result.output, result.output
+
+
+def test_a_v4_zone_folder_carries_reviewed_chips_over(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
+    old_gpkg = new_gpkg(folder)
+    chips_before = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
+    picked = [int(chips_before.index[2]), int(chips_before.index[20])]
+    with connect(old_gpkg) as con, con:
+        con.executemany(
+            "UPDATE chips SET reviewed = 1, annotator = ? WHERE fid = ?",
+            [("Thandi", picked[0]), ("Sipho", picked[1])],
+        )
+    out = tmp_path / "out"
+
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+
+    chips_after = pyogrio.read_dataframe(new_gpkg(out / TRAIN_DIR), layer="chips", fid_as_index=True)
+    assert len(chips_after) == 32
+    assert (bool(chips_after.at[picked[0], "reviewed"]), chips_after.at[picked[0], "annotator"]) == (True, "Thandi")
+    assert (bool(chips_after.at[picked[1], "reviewed"]), chips_after.at[picked[1], "annotator"]) == (True, "Sipho")
+    rest = chips_after.drop(index=picked)
+    assert not rest["reviewed"].astype(bool).any() and rest["annotator"].isna().all()

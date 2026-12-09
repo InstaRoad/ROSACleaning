@@ -32,6 +32,7 @@ REFERENCE = "rosa_zone_reference"
 FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
 TILES = "rosa_zone_tiles"
+CHIPS = "rosa_zone_chips"
 S2_RGB = "rosa_zone_s2_rgb"
 # The allowed (status, reason) pairs of the labels layer.
 REASONS = "rosa_zone_label_reasons"
@@ -44,8 +45,8 @@ FOUND_LAYERS = {"label": (LABELS,), "raw": (RAW_LABELS,), "flag": FLAG_LAYERS}
 
 # Area layers whose selected feature is drawn as an outline. QGIS fills a
 # selected polygon with the project's selection colour, which zone projects
-# leave at opaque white, so the selected flag or tile would hide its imagery.
-OUTLINED_SELECTION = (FLAG_AREAS, TILES)
+# leave at opaque white, so the selected flag or chip would hide its imagery.
+OUTLINED_SELECTION = (FLAG_AREAS, CHIPS)
 SELECTION_OUTLINE = {"outline_color": "255,255,0,255", "outline_width": "0.8"}
 
 # The label rows a flag's fix changes are drawn over the map in this colour,
@@ -195,8 +196,8 @@ class Zone:
             layer.triggerRepaint()
 
     def outline_selection(self):
-        """Draw a selected area flag or tile as a yellow outline with no fill,
-        so the panel's selection of the current item leaves its inside visible."""
+        """Draw a selected area flag or chip as a yellow outline with no fill,
+        so the panel's selection leaves its inside visible."""
         for layer_id in OUTLINED_SELECTION:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
@@ -237,9 +238,8 @@ class Zone:
 
     def apply_theme(self, name: str) -> bool:
         """Show the layers map theme ``name`` shows. A layer no theme names,
-        one added after packaging such as the chips overlay, keeps its
-        visibility. False when the project has no such theme: one written
-        before the themes were."""
+        one added after packaging, keeps its visibility. False when the project
+        has no such theme: one written before the themes were."""
         themes = self.project.mapThemeCollection()
         if not themes.hasMapTheme(name):
             return False
@@ -266,11 +266,11 @@ class Zone:
         zoom: bool = True,
         roads: list[int] | None = None,
     ):
-        """Zoom ``canvas`` to the item's extent and select its feature,
+        """Zoom ``canvas`` to the flag's extent and select its feature,
         leaving which layers show to the annotator. When ``roads`` is given,
         select those fids in Labels so the attribute table and road tools
         point at them. With ``zoom`` False the map stays where it is."""
-        for layer_id in (*FLAG_LAYERS, TILES):
+        for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
                 layer.removeSelection()
@@ -280,8 +280,7 @@ class Zone:
                 labels.selectByIds(list(roads))
         if item is None:
             return
-        selected = (TILES,) if item["kind"] == "tile" else FLAG_LAYERS
-        for layer_id in selected:
+        for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
                 # selectByIds takes any fid, so ask the layer whether it shows
@@ -290,6 +289,21 @@ class Zone:
                 layer.selectByIds([f.id() for f in layer.getFeatures(request)])
         if zoom:
             canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
+        canvas.refresh()
+
+    def show_chip(self, canvas, chip: dict | None, zoom: bool = True):
+        """Outline ``chip`` in yellow on the Chips layer, and zoom ``canvas``
+        to it with a small margin unless ``zoom`` is False."""
+        layer = self.project.mapLayer(CHIPS)
+        if isinstance(layer, QgsVectorLayer):
+            if chip is None:
+                layer.removeSelection()
+            else:
+                layer.selectByIds([chip["fid"]])
+        if zoom and chip is not None:
+            extent = QgsRectangle(*chip["extent"])
+            margin = 0.05 * max(extent.width(), extent.height())
+            canvas.setExtent(self._on_canvas(canvas, extent.buffered(margin)))
         canvas.refresh()
 
     def flag_at(self, point: QgsPointXY, tolerance: float) -> int | None:

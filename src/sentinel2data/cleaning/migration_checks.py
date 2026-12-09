@@ -164,20 +164,15 @@ def _tile_problems(tiles: pd.DataFrame, rebuilt: dict[str, str | None]) -> list[
         parts.append(f"extra {', '.join(extra)}")
     if parts:
         problems.append(f"tile set differs from the rebuild: {'; '.join(parts)}")
-    for fid, tile_id, status, reviewed in zip(
+    for fid, tile_id, status in zip(
         tiles.index.tolist(),
         tile_ids,
         tiles["status"].tolist(),
-        tiles["reviewed"].tolist(),
     ):
         if tile_id in rebuilt and status != rebuilt[tile_id]:
             problems.append(
                 f"tile fid {fid}: tile status differs from the rebuild: {status!r}, "
                 f"rebuild {rebuilt[tile_id]!r} ({tile_id})"
-            )
-        if not _missing(reviewed) and reviewed not in (0, 1):
-            problems.append(
-                f"tile fid {fid}: non-boolean reviewed: {reviewed!r} ({tile_id})"
             )
     return problems
 

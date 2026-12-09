@@ -486,9 +486,9 @@ def progress(
     for name, gpkg in zones.items():
         p = review.progress(gpkg)
         typer.echo(
-            f"{name}: {p.done}/{p.total} done, {p.remaining} remaining "
-            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed, "
-            f"kept tiles {p.tiles_reviewed}/{p.tiles_kept} reviewed)"
+            f"{name}: {p.chips_reviewed}/{p.chips_total} chips reviewed, "
+            f"{p.remaining} remaining "
+            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed)"
         )
 
 

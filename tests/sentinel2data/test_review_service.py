@@ -1,8 +1,8 @@
 """The review service: the JSON-lines layer the QGIS plugin drives the review
 core through, on the train zone GeoPackage after ``detect``.
 
-The annotator's actions on a flag (Apply fix, Reject, Mark reviewed, Undo
-fix) are tested here, at the seam the plugin uses."""
+The annotator's actions on flags and chips are tested here, at the seam the
+plugin uses."""
 
 import json
 
@@ -42,13 +42,14 @@ def ask(zone, op, **args):
 
 def refused(zone, op, **args):
     """``handle``'s answer to a request it refuses, after checking that the
-    flags and labels are unchanged."""
-    flags, labels = read(zone, "flags"), read(zone, "labels")
+    flags, labels and chips are unchanged."""
+    flags, labels, chips = read(zone, "flags"), read(zone, "labels"), read(zone, "chips")
     response = handle({"op": op, "gpkg": str(zone), **args})
     assert response["ok"] is False, response
     assert response["error"]
     assert_same_rows(read(zone, "flags"), flags)
     assert_same_rows(read(zone, "labels"), labels)
+    assert_same_rows(read(zone, "chips"), chips)
     return response
 
 
@@ -61,23 +62,37 @@ def reviewed(zone, fid) -> tuple:
     )
 
 
-def test_state_gives_the_current_item_its_place_and_the_progress(zone):
+def chip_state(zone, fid) -> tuple:
+    """Chip ``fid``'s ``reviewed`` and ``annotator`` as stored."""
+    chip = read(zone, "chips").loc[fid]
+    return (
+        bool(chip["reviewed"]),
+        None if pd.isna(chip["annotator"]) else chip["annotator"],
+    )
+
+
+def test_state_gives_the_current_item_chip_and_progress(zone):
     first = review.build_queue(zone)[0]
+    first_chip = review.chips(zone)[0]
     state = ask(zone, "state")["state"]
     assert state["item"]["kind"] == first.kind == "proposal"
     assert state["item"]["fid"] == first.fid
     assert state["item"]["reviewed"] is False
     assert state["item"]["extent"] == list(first.extent)
+    assert state["chip"]["fid"] == first_chip.fid
+    assert state["chip"]["chip"] == 1
+    assert state["chip"]["reviewed"] is False
+    assert state["chip_index"] == 0
     assert (state["index"], state["length"]) == (0, len(review.build_queue(zone)))
     p = review.progress(zone)
     assert state["progress"] == {
         "done": 0,
-        "total": p.total,
-        "remaining": p.total,
+        "total": 32,
+        "remaining": 32,
         "flags_reviewed": 0,
         "flags_total": p.flags_total,
-        "tiles_reviewed": 0,
-        "tiles_kept": p.tiles_kept,
+        "chips_reviewed": 0,
+        "chips_total": 32,
     }
 
 
@@ -435,6 +450,199 @@ def test_reject_on_a_flag_that_is_not_a_proposal_is_refused(zone):
     assert answer["error_type"] == "ValueError"
 
 
+# Chips: assignment, navigation, and marking reviewed
+
+
+def test_chip_navigation_steps_in_tile_row_col_chip_order_and_stops_at_ends(zone):
+    ordered = review.chips(zone)
+    assert len(ordered) == 32
+    assert [(c.row, c.col, c.chip) for c in ordered] == [
+        (0, 0, n) for n in range(1, 17)
+    ] + [(0, 1, n) for n in range(1, 17)]
+
+    assert ask(zone, "previous_chip")["moved"] is False
+    step = ask(zone, "next_chip")
+    assert (step["moved"], step["state"]["chip"]["fid"], step["state"]["chip_index"]) == (
+        True,
+        ordered[1].fid,
+        1,
+    )
+    back = ask(zone, "previous_chip")
+    assert (back["moved"], back["state"]["chip"]["fid"], back["state"]["chip_index"]) == (
+        True,
+        ordered[0].fid,
+        0,
+    )
+
+    last = ask(zone, "go_to_chip", fid=ordered[-1].fid)
+    assert (last["state"]["chip"]["fid"], last["state"]["chip_index"]) == (
+        ordered[-1].fid,
+        31,
+    )
+    assert ask(zone, "next_chip")["moved"] is False
+    refused(zone, "go_to_chip", fid=9999)
+
+
+def test_mark_chip_reviewed_reviews_unreviewed_flags_rejects_proposals_and_preserves_reviewed(
+    zone,
+):
+    queue = review.build_queue(zone)
+    proposal = next(i for i in queue if i.is_proposal)
+    assert proposal.chip_fid is not None
+    chip_fid = proposal.chip_fid
+    chip_geom = read(zone, "chips").geometry.loc[chip_fid]
+
+    # Put an extra unreviewed area flag and an already-reviewed flag in the same chip.
+    cx, cy = chip_geom.centroid.coords[0]
+    unreviewed_area = add_additional_reference_road_flag(
+        zone, shapely.box(cx - 5, cy - 5, cx + 5, cy + 5)
+    )
+    already_reviewed = add_additional_reference_road_flag(
+        zone, shapely.box(cx + 10, cy + 10, cx + 20, cy + 20)
+    )
+    ask(zone, "mark_reviewed", fid=already_reviewed, reviewed=True, annotator="Sipho")
+
+    in_chip = [i for i in review.build_queue(zone) if i.chip_fid == chip_fid]
+    pending_in_chip = [i for i in in_chip if not i.reviewed]
+    pending_proposals = [i for i in pending_in_chip if i.is_proposal]
+    assert proposal.fid in {i.fid for i in pending_proposals}
+    assert unreviewed_area in {i.fid for i in pending_in_chip}
+    proposal_row = int(read(zone, "flags").loc[proposal.fid, "proposal_fid"])
+    other_flags = [i for i in review.build_queue(zone) if i.chip_fid != chip_fid]
+    assert other_flags
+
+    answer = ask(
+        zone, "set_chip_reviewed", fid=chip_fid, reviewed=True, annotator="Thandi"
+    )
+
+    assert answer["chip_review"] == {
+        "chip_fid": chip_fid,
+        "chip": proposal.chip,
+        "reviewed": True,
+        "flags_reviewed": len(pending_in_chip),
+        "proposals_rejected": len(pending_proposals),
+    }
+    assert chip_state(zone, chip_fid) == (True, "Thandi")
+    assert answer["state"]["progress"]["chips_reviewed"] == 1
+    for item in pending_in_chip:
+        assert reviewed(zone, item.fid) == (True, "Thandi")
+    # Already-reviewed flag stays untouched with its original annotator.
+    assert reviewed(zone, already_reviewed) == (True, "Sipho")
+    # Rejected proposal's row is removed from labels, and Undo fix restores it.
+    assert proposal_row not in read(zone, "labels").index
+    ask(zone, "undo_fix", fid=proposal.fid, annotator="Thandi")
+    assert proposal_row in read(zone, "labels").index
+    # Flags in other chips stay unreviewed.
+    for item in other_flags:
+        assert reviewed(zone, item.fid) == (False, None)
+
+
+def test_unmarking_a_chip_only_unmarks_the_chip(zone):
+    proposal = next(i for i in review.build_queue(zone) if i.is_proposal)
+    chip_fid = proposal.chip_fid
+    ask(zone, "set_chip_reviewed", fid=chip_fid, reviewed=True, annotator="Thandi")
+    flags_before = read(zone, "flags")
+    labels_before = read(zone, "labels")
+
+    answer = ask(
+        zone, "set_chip_reviewed", fid=chip_fid, reviewed=False, annotator="Sipho"
+    )
+
+    assert answer["chip_review"] == {
+        "chip_fid": chip_fid,
+        "chip": proposal.chip,
+        "reviewed": False,
+        "flags_reviewed": 0,
+        "proposals_rejected": 0,
+    }
+    assert chip_state(zone, chip_fid) == (False, "Sipho")
+    assert answer["state"]["progress"]["chips_reviewed"] == 0
+    assert_same_rows(read(zone, "flags"), flags_before)
+    assert_same_rows(read(zone, "labels"), labels_before)
+
+
+def test_area_flag_spanning_chips_belongs_to_its_representative_points_chip(zone):
+    chips_df = read(zone, "chips")
+    ordered = review.chips(zone)
+    left, right = ordered[0], ordered[1]
+    left_box = chips_df.geometry.loc[left.fid]
+    right_box = chips_df.geometry.loc[right.fid]
+    # L-shaped area mostly in the left chip, extending a thin strip into the right chip.
+    # point_on_surface lies inside the left chip.
+    lx0, ly0, lx1, ly1 = left_box.bounds
+    _, _, rx1, _ = right_box.bounds
+    spanning = shapely.unary_union(
+        [
+            shapely.box(lx0 + 20, ly0 + 20, lx1, ly1 - 20),
+            shapely.box(lx1, ly0 + 140, rx1 - 20, ly0 + 160),
+        ]
+    )
+    rep = shapely.point_on_surface(spanning)
+    assert left_box.contains(rep) and not right_box.contains(rep)
+
+    fid = add_additional_reference_road_flag(zone, spanning)
+    (item,) = [i for i in review.build_queue(zone) if i.fid == fid]
+    assert (item.chip_fid, item.chip) == (left.fid, left.chip)
+
+    # Reviewing the right chip leaves the spanning flag untouched.
+    ask(zone, "set_chip_reviewed", fid=right.fid, reviewed=True, annotator="Thandi")
+    assert reviewed(zone, fid) == (False, None)
+    # Reviewing the left chip marks the spanning flag reviewed.
+    ask(zone, "set_chip_reviewed", fid=left.fid, reviewed=True, annotator="Thandi")
+    assert reviewed(zone, fid) == (True, "Thandi")
+
+
+def test_flag_on_shared_chip_edge_belongs_to_the_first_chip_in_order(zone):
+    chips_df = read(zone, "chips")
+    ordered = review.chips(zone)
+    first, second = ordered[0], ordered[1]
+    x_edge = chips_df.geometry.loc[first.fid].bounds[2]
+    y_mid = (
+        chips_df.geometry.loc[first.fid].bounds[1]
+        + chips_df.geometry.loc[first.fid].bounds[3]
+    ) / 2
+    fid = add_additional_reference_road_flag(zone, shapely.Point(x_edge, y_mid))
+    (item,) = [i for i in review.build_queue(zone) if i.fid == fid]
+    assert (item.chip_fid, item.chip) == (first.fid, first.chip)
+
+    ask(zone, "set_chip_reviewed", fid=second.fid, reviewed=True, annotator="Thandi")
+    assert reviewed(zone, fid) == (False, None)
+    ask(zone, "set_chip_reviewed", fid=first.fid, reviewed=True, annotator="Thandi")
+    assert reviewed(zone, fid) == (True, "Thandi")
+
+
+def test_flag_outside_all_chips_has_no_chip_and_stays_unreviewed_when_chips_are_reviewed(
+    zone,
+):
+    tiles = read(zone, "tiles")
+    dropped = tiles[tiles["status"] != "kept"].geometry.iloc[0]
+    cx, cy = dropped.centroid.coords[0]
+    fid = add_additional_reference_road_flag(
+        zone, shapely.box(cx - 10, cy - 10, cx + 10, cy + 10)
+    )
+
+    (item,) = [i for i in review.build_queue(zone) if i.fid == fid]
+    assert (item.chip_fid, item.chip) == (None, None)
+
+    for chip in review.chips(zone):
+        ask(zone, "set_chip_reviewed", fid=chip.fid, reviewed=True, annotator="Thandi")
+    assert reviewed(zone, fid) == (False, None)
+    assert review.current_item(zone).fid == fid
+
+
+def test_mark_chip_reviewed_leaves_hidden_detectors_flags_untouched(zones):
+    zone = detect_with_stub_hidden(zones)
+    flags = read(zone, "flags")
+    stub_fid = int(flags.index[flags["detector"] == "stub"][0])
+    stub_point = shapely.point_on_surface(flags.geometry.loc[stub_fid])
+    chips_df = read(zone, "chips")
+    chip_fid = int(chips_df.index[chips_df.geometry.intersects(stub_point)][0])
+
+    ask(zone, "set_chip_reviewed", fid=chip_fid, reviewed=True, annotator="Thandi")
+
+    assert reviewed(zone, stub_fid) == (False, None)
+
+
 # Requests the service refuses
 
 
@@ -443,8 +651,11 @@ def test_reject_on_a_flag_that_is_not_a_proposal_is_refused(zone):
     [
         ({"op": "apply_fix", "annotator": " "}, "ValueError"),
         ({"op": "mark_reviewed", "reviewed": True, "annotator": ""}, "ValueError"),
+        ({"op": "set_chip_reviewed", "reviewed": True, "annotator": ""}, "ValueError"),
+        ({"op": "review_tile", "annotator": "Thandi"}, "ValueError"),
         ({"op": "decide", "decision": "real", "annotator": "Thandi"}, "ValueError"),
         ({"op": "teleport"}, "ValueError"),
+        ({"op": "state", "filter": {"kind": "tile"}}, "ValueError"),
         ({"op": "state", "filter": {"kind": "road"}}, "ValueError"),
     ],
 )
@@ -456,9 +667,13 @@ def test_a_refused_request_answers_with_the_error_and_writes_nothing(
     assert answer["error_type"] == error_type
 
 
-def test_an_unknown_flag_is_refused(zone):
+def test_an_unknown_flag_or_chip_is_refused(zone):
     answer = refused(zone, "apply_fix", fid=9999, annotator="Thandi")
     assert "no flag" in answer["error"]
+    chip_answer = refused(
+        zone, "set_chip_reviewed", fid=9999, reviewed=True, annotator="Thandi"
+    )
+    assert "no chip" in chip_answer["error"]
 
 
 # Where an action leaves the annotator
@@ -534,38 +749,6 @@ def test_back_and_forward_skip_to_the_nearest_item_not_done(zone):
     assert (forward["moved"], forward["state"]["index"]) == (True, 3)
 
 
-def test_reviewing_a_tile_with_stay_stays_on_it(zone):
-    tile = next(i for i in review.build_queue(zone) if i.kind == "tile")
-    reviewed_tile = ask(
-        zone, "review_tile", fid=tile.fid, annotator="Thandi", stay=True
-    )
-    assert (
-        reviewed_tile["state"]["item"]["kind"],
-        reviewed_tile["state"]["item"]["fid"],
-    ) == ("tile", tile.fid)
-    assert reviewed_tile["state"]["item"]["reviewed"] is True
-
-
-def test_reviewing_a_tile_stores_the_note_under_the_filter_given(zone):
-    tile = review.build_queue(zone, review.QueueFilter(kind="tile"))[0]
-    answer = ask(
-        zone,
-        "review_tile",
-        fid=tile.fid,
-        annotator="Thandi",
-        note="river crossing",
-        filter={"kind": "tile"},
-    )
-    tiles = read(zone, "tiles")
-    assert (tiles.loc[tile.fid, "note"], tiles.loc[tile.fid, "annotator"]) == (
-        "river crossing",
-        "Thandi",
-    )
-    assert answer["state"]["item"]["kind"] == "tile"
-    assert answer["state"]["item"]["fid"] != tile.fid
-    assert answer["state"]["progress"]["tiles_reviewed"] == 1
-
-
 def test_state_lists_the_filter_choices_and_hidden_detectors(zones):
     detect_with_stub_hidden(zones)
     zone = gpkg(zones)
@@ -574,7 +757,7 @@ def test_state_lists_the_filter_choices_and_hidden_detectors(zones):
     assert state["hidden"] == ["stub"]
     assert "needs_qgis" not in state
     assert state["choices"] == {
-        "kind": ["proposal", "flag", "tile"],
+        "kind": ["proposal", "flag"],
         "flag_type": [
             "gap",
             "stub",
@@ -598,8 +781,7 @@ def test_state_lists_every_queue_item_for_the_jump_list(zone):
     ]
     assert items[0] == ["proposal", first.fid, first.type, "reviewed"]
     assert items[1] == [queue[1].kind, queue[1].fid, queue[1].type, ""]
-    tile = next(i for i in queue if i.kind == "tile")
-    assert ["tile", tile.fid, tile.tile_id, ""] in items
+    assert all(kind != "tile" for kind, _, _, _ in items)
 
 
 def test_go_to_jumps_to_any_item_and_refuses_one_outside_the_queue(zone):
@@ -610,17 +792,17 @@ def test_go_to_jumps_to_any_item_and_refuses_one_outside_the_queue(zone):
         target.fid,
         len(queue) - 1,
     )
-    tile = next(i for i in queue if i.kind == "tile")
-    refused = handle(
+    proposal = next(i for i in queue if i.kind == "proposal")
+    refused_answer = handle(
         {
             "op": "go_to",
             "gpkg": str(zone),
-            "kind": tile.kind,
-            "fid": tile.fid,
+            "kind": proposal.kind,
+            "fid": proposal.fid,
             "filter": {"kind": "flag"},
         }
     )
-    assert (refused["ok"], refused["error_type"]) == (False, "ValueError")
+    assert (refused_answer["ok"], refused_answer["error_type"]) == (False, "ValueError")
 
 
 def test_select_flag_makes_any_queued_flag_current_and_refuses_one_outside(zone):
@@ -698,13 +880,13 @@ def test_state_roads_gives_a_flags_label_fids_or_its_proposal_row(
     assert len(split_fids) == 2
     assert ask(zone, "select_flag", fid=stub.fid)["state"]["roads"] == split_fids
 
-    # Flag with no raw_ids and no proposal, and a tile: no roads.
+    # Flag with no raw_ids and no proposal, and an empty filtered queue: no roads.
     no_roads = add_additional_reference_road_flag(
         zone, labels.geometry.iloc[0].buffer(15.0).envelope
     )
     assert ask(zone, "select_flag", fid=no_roads)["state"]["roads"] == []
-    tile = next(i for i in review.build_queue(zone) if i.kind == "tile")
-    assert ask(zone, "go_to", kind="tile", fid=tile.fid)["state"]["roads"] == []
+    empty = ask(zone, "state", filter={"flag_type": "invalid_car_reference_road"})
+    assert empty["state"]["item"] is None and empty["state"]["roads"] == []
 
 
 # The fix line
@@ -715,11 +897,7 @@ def fix_of(zone, fid) -> dict:
     return ask(
         zone,
         "go_to",
-        kind=next(
-            i.kind
-            for i in review.build_queue(zone)
-            if i.fid == fid and i.kind != "tile"
-        ),
+        kind=next(i.kind for i in review.build_queue(zone) if i.fid == fid),
         fid=fid,
     )["state"]["fix"]
 
@@ -763,11 +941,6 @@ def test_the_fix_of_a_flag_only_type_says_nothing_changes(zone):
         "Fix it by hand.",
         "labels": [],
     }
-
-
-def test_state_gives_no_fix_on_a_tile(zone):
-    ask(zone, "go_to", kind="tile", fid=review.build_queue(zone)[-1].fid)
-    assert ask(zone, "state")["state"]["fix"] is None
 
 
 def grown(bounds, margin=50.0):

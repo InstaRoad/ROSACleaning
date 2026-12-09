@@ -68,12 +68,15 @@ def accept(con, flag_fid, row, annotator, reason):
             _write_label(con, fid, road)
 
 
-def reject(con, flag_fid, row):
-    """Remove proposed label ``row``, so labels holds only decided roads."""
+def reject(con, flag_fid, row) -> bool:
+    """Remove proposed label ``row``, so labels holds only decided roads.
+    Returns whether a proposed row was removed."""
     proposal = _label_row(con, row)
     if proposal is not None and proposal["status"] == "proposed":
         _log_row(con, flag_fid, row, proposal, removed=True)
         con.execute(f'DELETE FROM "{LABELS_LAYER}" WHERE fid = ?', (row,))
+        return True
+    return False
 
 
 def undo(con, flag_fid, reason):

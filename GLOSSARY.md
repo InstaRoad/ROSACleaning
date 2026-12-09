@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4, still in progress, renames the zone folder's `basemap` file and the metadata column to `label_base`.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4, still in progress, renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -104,7 +104,7 @@ A marker a detector places at a suspected defect location, possibly involving se
 _Avoid_: Issue, warning, annotation
 
 **Reviewed**:
-Whether an annotator has looked at a flag and is done with it. It carries no verdict on the flag. Apply fix and Reject set it, and Mark reviewed sets or clears it. Whether the flag's fix was applied is a separate fact, read from the review core's logs.
+Whether an annotator has looked at a flag or chip and is done with it. On a flag it carries no verdict: Apply fix, Reject and marking the flag's chip reviewed set it, and Mark reviewed sets or clears it. Whether a flag's fix was applied is a separate fact, read from the review core's logs. On a chip it marks that 16th of a kept tile finished.
 _Avoid_: Decision, verdict, real, not a defect, needs QGIS
 
 **Apply fix**:
@@ -172,7 +172,7 @@ The letter, `A`, `B` or `C`, that stands for an annotator in the repo and in zon
 _Avoid_: Annotator name, initials
 
 **Review queue**:
-The ordered list of detector proposals, flags and kept tiles that an annotator works through one at a time, marking each reviewed. A fix that needs drawing is drawn by hand in QGIS.
+The ordered list of detector proposals and flags that an annotator works through one at a time, marking each reviewed. Kept tiles are swept chip by chip rather than as queue items. A fix that needs drawing is drawn by hand in QGIS.
 _Avoid_: Triage, worklist
 
 **Review core**:
@@ -184,11 +184,11 @@ The review core run as a separate process that answers one JSON request per line
 _Avoid_: Review server, review API
 
 **Review position**:
-The queue item an annotator stepped to by going back or forward, stored in the zone GeoPackage so that reopening the zone resumes there. An action clears it, and the queue then continues at the first item not done.
+The queue item or chip an annotator stepped to, stored in the zone GeoPackage so that reopening the zone resumes there. The flag queue and the chip sweep each keep their own row. A flag action clears the flag position, and the flag queue then continues at the first item not done.
 _Avoid_: Cursor, bookmark
 
 **Chip**:
-One of the 16 squares, 4 across and 4 down, that the review panel cuts a kept tile into, so an annotator can check the tile a square at a time and mark each one done. Chips are a viewing aid kept in their own file beside the zone GeoPackage. They are not part of the dataset or the review queue.
+One of the 16 squares, 4 across and 4 down, cut from each kept tile and stored in the zone GeoPackage's `chips` layer (`tile_fid`, `chip`, `reviewed`, `annotator`). It is the unit an annotator marks reviewed. Marking a chip reviewed marks every unreviewed flag in it reviewed and rejects every pending proposal in it. Progress counts reviewed chips out of all chips in the zone.
 _Avoid_: Subtile, cell
 
 **Hidden detector**:
@@ -204,7 +204,7 @@ The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-
 _Avoid_: Zone bundle, workspace
 
 **Cleaning work**:
-Any change an annotator has made to a zone package since it was packaged, including a reviewed flag or any other action on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
+Any change an annotator has made to a zone package since it was packaged, including a reviewed chip, a reviewed flag or any other action on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
 _Avoid_: Edits, progress
 
 **Migration**:

@@ -1,20 +1,20 @@
 # Review with the plugin
 
-Work through a zone's review queue in the docked panel, one key per action.
+Work through a zone's review queue and chips in the docked panel, one key per action.
 
-Before you start, install the plugin and set your full name, as [Setup](setup.md) describes. Terms such as flag, proposal and kept tile are defined in the [glossary](../glossary.md).
+Before you start, install the plugin and set your full name, as [Setup](setup.md) describes. Terms such as flag, proposal, chip and kept tile are defined in the [glossary](../glossary.md).
 
 ## Plugin and Defect Detectors
 
-The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you to each item in turn. A flag carries no verdict. You fix the labels where they need it, and the flag is then **reviewed**:
+The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you through the flags, and the **Chips** section steps through each kept tile 16 chips at a time. A flag carries no verdict. You fix the labels where they need it, and the flag is then **reviewed**:
 
 - **Apply fix (`A`).** On a proposal, it accepts the proposed road, a gap connector or a road the reference source has and the labels lack, and makes it a road. On a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag, it deletes the roads the flag names. On any other flag, it only marks the flag reviewed.
 - **Reject (`X`).** On a proposal, it removes the proposed road.
 - **Mark reviewed (`V`).** It marks the flag reviewed without changing a road, or unmarks a reviewed flag. Use it when there is no defect, or after you fixed the labels by hand.
 - **Undo fix.** A button, with no key. It puts back what Apply fix or Reject did.
-- **A kept tile.** `T` marks it reviewed after you have looked over the whole tile.
+- **Mark chip reviewed (`H`).** Marks the current chip reviewed, marks every unreviewed flag inside it reviewed, and rejects every pending proposal inside it. Pressing `H` again unmarks only the chip.
 
-Apply fix and Reject also mark the flag reviewed. The filters narrow the queue to one kind, flag type or source.
+Apply fix and Reject also mark the flag reviewed. The filters narrow the flag queue to one kind, flag type or source.
 
 Every action is written into the zone GeoPackage at once, with your name as the annotator, so a crash loses none of them. Hand edits are saved before each action, as [Saving and undo](#saving-and-undo) explains.
 
@@ -34,9 +34,9 @@ The panel has these parts, from top to bottom:
 
 - **Focus bar.** Green **Keys active** while the panel has focus, grey **Click panel for keys** otherwise. See [The keys need the panel to have focus](#the-keys-need-the-panel-to-have-focus).
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
-- **Chips.** Where you are in the chip sweep, and the **Previous chip**, **Chip done** and **Next chip** buttons. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
-- **Flags.** The filters, any hidden detectors, the jump list, the item's place in the queue, for example "Item 4 of 37", progress, the buttons that move through the queue, and **Reload queue**.
-- **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and tile **Reviewed** buttons, **Undo fix** and the tile note field.
+- **Chips.** Where you are in the chip sweep, and the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
+- **Flags.** The filters, any hidden detectors, the jump list, the item's place in the queue, for example "Item 4 of 37", chip and flag progress, the buttons that move through the queue, and **Reload queue**.
+- **Selected flag.** The current flag, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
 - **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The four view buttons. See [Switch the view](#switch-the-view).
@@ -47,7 +47,7 @@ The panel has these parts, from top to bottom:
 
 The sections scroll. The focus bar and the message line stay in view.
 
-For each item, the map zooms to it and selects it. For a flag, the panel also selects the flag's roads in **Labels**, the rows of its `raw_ids` or its proposal row. The **Labels** attribute table and the road tools then point at them. A flag gets a 50 m margin on every side. A tile fills the view. A selected area flag or tile is drawn as a yellow outline with no fill, so you can see the imagery inside it.
+For each flag, the map zooms to it and selects it, and selects the flag's roads in **Labels**, the rows of its `raw_ids` or its proposal row. The **Labels** attribute table and the road tools then point at them. A flag gets a 50 m margin on every side. A selected area flag or chip is drawn as a yellow outline with no fill, so you can see the imagery inside it.
 
 !!! note "Screenshot: QGIS with a zone project open and the review queue panel docked on the right"
 
@@ -70,32 +70,32 @@ Every zone comes in two versions. In one, the raw labels come from CDNGI. In the
 Before you start cleaning a zone, compare the **Labels** with the aerial imagery and the **Reference roads**. If the reference source fits the imagery much better, switch:
 
 1. Select the other road label base in the **Road label base** list.
-2. The panel saves your open edits into the version you made them in, and points every layer at the other version. The layers keep their styles. The queue, its progress and the **Add reason** and road class lists are now the other version's.
+2. The panel saves your open edits into the version you made them in, and points every layer, including **Chips**, at the other version. The layers keep their styles. The queue, chips, progress and the **Add reason** and road class lists are now the other version's.
 3. Save the project when QGIS asks, so it opens on the new road label base next time. With the plugin it opens there anyway.
 
 Your work in each version stays where you made it, so switching back costs nothing. Only the version the **Road label base** list shows when you hand back is published. Clean one version. Don't split the zone's work between the two.
 
 ## Filters and display
 
-The three filters narrow the queue. Their values come from the zone.
+The three filters narrow the flag queue. Their values come from the zone.
 
-- **Kind:** `proposal`, `flag` or `tile`. Kind `flag` means flags that are not proposals.
+- **Kind:** `proposal` or `flag`. Kind `flag` means flags that are not proposals.
 - **Flag type:** one of `gap`, `stub`, `duplicate`, `crossing`, `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`.
 - **Source:** `labels` or `reference`.
 
-The filtered queue keeps the usual order. A flag type or a source filter leaves out every tile. To see the whole queue again, set each filter back to its "Any" value.
+The filtered queue keeps the usual order. To see the whole queue again, set each filter back to its "Any" value.
 
-Below the filters, the panel lists any hidden detectors. The team lead hides a detector in the detector config, and its flags then stay out of the queue and out of progress. You cannot show a hidden detector from the panel.
+Below the filters, the panel lists any hidden detectors. The team lead hides a detector in the detector config, and its flags then stay out of the queue, out of progress and out of chip review. You cannot show a hidden detector from the panel.
 
 **Reload queue** reads the queue again from the zone. Use it after you change the zone outside the panel, for example after a `detect` re-run.
 
 ## Jump to an item
 
-The jump list below the item's place lists the queue in order, named as the map labels flags, for example `3. #12 stub · reviewed`. A tile shows as `40. Tile r2c3 · reviewed`. Pick an entry, and the panel goes straight to that item. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. The list follows the filters, so it holds only the filtered queue.
+The jump list below the item's place lists the flag queue in order, named as the map labels flags, for example `3. #12 stub · reviewed`. Pick an entry, and the panel goes straight to that flag. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. The list follows the filters, so it holds only the filtered queue.
 
 While you type in the jump list, the panel's keys type letters. Picking an item moves focus back to the panel, and the keys work again.
 
-A jump writes nothing. After your next action, the panel goes on to the next item after it that is not reviewed.
+A jump writes nothing. After your next action, the panel goes on to the next flag after it that is not reviewed.
 
 Moving to another item never changes which layers show. The view stays as you set it.
 
@@ -116,14 +116,14 @@ Keys `1` to `4` and the **View** buttons switch the map between four views. Each
 
 | Key | View | What shows |
 | --- | --- | --- |
-| `1` | **Sentinel-2 RGB** | Flags, labels, raw labels, reference roads and tiles over the 2020 Sentinel-2 image in true colour |
+| `1` | **Sentinel-2 RGB** | Flags, labels, raw labels, reference roads, chips and tiles over the 2020 Sentinel-2 image in true colour |
 | `2` | **NGI aerial** | The same layers over the aerial imagery. The project opens in this view |
 | `3` | **Sentinel-2 false colour** | The same layers over the Sentinel-2 image with NIR shown as red |
 | `4` | **Final preview** | Only the roads that will ship, over Sentinel-2 RGB |
 
-**Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows and proposals are hidden. Use it to check that the roads sit on the road pixels. It shows saved edits only, so it shows a hand edit after the next action or after you save the layer.
+**Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It shows saved edits only, so it shows a hand edit after the next action or after you save the layer.
 
-A view turns on every layer it lists and turns the others off. A layer you turn on or off by hand stays that way until you pick a view again. The chips layer keeps its own visibility.
+A view turns on every layer it lists and turns the others off. A layer you turn on or off by hand stays that way until you pick a view again.
 
 If the panel says the project has no map theme, the zone was packaged before the themes. Ask kelviy to migrate it, as [Migrate zones](migrate-zones.md) describes.
 
@@ -157,22 +157,18 @@ QGIS shows this right-click menu with **Pan Map** and **Select Features by Area 
 
 ## Check tiles chip by chip
 
-The **Chips** buttons cut every kept tile into 16 chips, 4 across and 4 down, and step through them one at a time. On a full 1280 m tile, each chip is 320 m square. Use them to sweep a tile without missing a part of it.
+Every kept tile is cut into 16 chips, 4 across and 4 down, stored in the **Chips** layer of the zone GeoPackage. On a full 1280 m tile, each chip is 320 m square. Chips are the unit you mark reviewed, and `progress` counts reviewed chips out of all chips in the zone.
 
-The chips are a viewing aid, separate from the review. Marking a chip done does not mark its tile reviewed, act on a flag or move the queue. They are saved in their own file, `<zone>_chips.gpkg`, beside the zone GeoPackage in the version folder, `cdngi/` or `overture/`. It is never in the zone GeoPackage. Each version has its own chips.
+1. Press `]` or `[` to step through the chips in order. The map zooms to the current chip and outlines it in yellow on the **Chips** layer.
+2. Check the chip against the imagery. Fix any roads that need it, and act on any flags or proposals you want to accept or delete (for example from the map's right-click menu).
+3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. Every unreviewed flag inside the chip is marked reviewed, and every pending proposal inside it is rejected. Flags you already reviewed stay as they were. The message line reports what closed, for example `Chip 7 reviewed: 9 flags, 2 proposals rejected`.
+4. Press `]` to move to the next chip.
 
-1. Press `H`, or click **Chip done**. The first time, the panel writes the chips file, adds a **Chips** layer to the project, and zooms to the first chip not done. It marks nothing yet.
-2. Check the chip. Fix what you find, and right-click its flags to act on them without moving the map.
-3. Press `H`. The chip is marked done and gets a see-through green fill, and the panel zooms to the next chip.
+Chips go in tile order, row by row from the zone's north-west corner. Inside a tile they are numbered 1 to 16 from its north-west corner, row by row, and each shows its number on the map. The panel shows where you are, for example `Tile r2c3, chip 7 of 16 (not reviewed). 41/640 chips reviewed.`.
 
-Chips go in the queue's tile order, row by row from the zone's north-west corner. Inside a tile they are numbered 1 to 16 from its north-west corner, row by row, and each shows its number on the map. `J` goes to the next chip and `G` to the previous one, without marking. The panel shows where you are, for example "On chip 7 of 16 in tile r2c3, not done. 41/640 chips done."
+Pressing `H` again on a reviewed chip unmarks only the chip (`Chip 7 unmarked.`). Flags and proposals inside it stay as they were; to restore a rejected proposal, select it and click **Undo fix**.
 
-When the last chip of a tile is done, mark the tile itself reviewed with `T` as before, if you want it counted in the queue's progress.
-
-
-The chips file is saved the moment you mark a chip. Save the project once to keep the **Chips** layer in it. Otherwise, the panel adds the layer again the next time you open the zone.
-
-!!! note "Screenshot: a tile cut into 16 chips, the first few washed green as done"
+!!! note "Screenshot: a tile cut into 16 chips, the first few washed green as reviewed"
 
 
 ## Check the fix before you press `A`
@@ -191,7 +187,7 @@ A proposal is a flag that comes with a road, drawn as a dashed magenta line in t
 Look at the aerial imagery under the dashed line. Decide whether the road is there.
 
 - **The road is there.** Press `A`. The dashed line becomes a road with `status = added` and the flag type as its reason. A reference road keeps its source as `data_source`, `overture` or `cdngi`, which records where it came from. It takes the road label base's default road class. Where the road ends in the middle of another road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
-- **No road is there, or it is a faint vehicle track.** Press `X`. The dashed line is removed from the labels layer.
+- **No road is there, or it is a faint vehicle track.** Press `X`. The dashed line is removed from the labels layer. (Marking the chip reviewed with `H` also rejects any pending proposal left in that chip.)
 - **The road is there, but not along the line.** Draw the right road by hand with `L`, then press `V`. The dashed line stays as a proposal.
 
 !!! note "Screenshot: the panel on a gap proposal, with the dashed magenta connector selected on the map"
@@ -264,19 +260,6 @@ If none of the named rows lies wholly inside the area, `A` writes nothing. Cut t
 
 When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, or the other way round, the Sentinel-2 imagery decides. Press `1` for Sentinel-2 RGB or `3` for Sentinel-2 false colour, then `2` to go back to the aerial imagery.
 
-## Kept tiles
-
-After the flags, the queue steps through every kept tile. A kept tile has a cyan outline.
-
-1. Look over the whole tile for defects that no detector flagged.
-2. Fix any you find by hand.
-3. To leave a note, type it in the tile note field.
-4. Press `T`, or press Enter in the note field, to mark the tile reviewed.
-
-Letters you type in the note field go into the note, not to the panel's keys. If you review a tile again without a note, the first note stays.
-
-!!! note "Screenshot: the panel on a kept tile, with the tile outlined in yellow and a note typed in the note field"
-
 ## Keys
 
 | Key | Item | What it does |
@@ -284,26 +267,24 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `A` | Proposal or flag | Apply fix, and mark reviewed. A proposed road becomes an added road. On a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag, it deletes the roads the **Fix:** line names |
 | `X` | Proposal | Reject, and mark reviewed. The proposed road is removed |
 | `V` | Proposal or flag | Mark reviewed, or unmark a reviewed one. Changes no road |
-| `T` | Kept tile | Reviewed, with the note if you typed one |
-| Enter | Kept tile, in the note field | Reviewed, with the note |
-| `,` | Any | Previous item, one step back in queue order |
-| `.` | Any | Next item, one step forward in queue order |
-| `B` | Any | Back to the nearest earlier item that is not done |
-| `F` | Any | Forward to the nearest later item that is not done |
+| `,` | Any | Previous flag, one step back in queue order |
+| `.` | Any | Next flag, one step forward in queue order |
+| `B` | Any | Back to the nearest earlier flag that is not done |
+| `F` | Any | Forward to the nearest later flag that is not done |
 | `1` `2` `3` `4` | Any | Switch the view. See [Switch the view](#switch-the-view) |
-| `H` | Any | Chip done, then on to the next chip. The first press shows the first chip not done. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
-| `J` | Any | Next chip, without marking |
-| `G` | Any | Previous chip, without marking |
+| `[` | Any | Previous chip, zooms to it and outlines it in yellow |
+| `H` | Any | Mark the current chip reviewed (closing its unreviewed flags and rejecting pending proposals), or unmark the chip. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
+| `]` | Any | Next chip, zooms to it and outlines it in yellow |
 
-Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N` and `Q` do nothing. No key uses Ctrl, Alt or Shift yet, so QGIS gets those.
+Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G` and `J` do nothing. No key uses Ctrl, Alt or Shift yet, so QGIS gets those.
 
 ### The keys need the panel to have focus
 
-The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. QGIS binds `T` to tracing. The panel does not use `S`, so `S` turns QGIS's snapping on or off everywhere, and the panel's **Snapping** button follows it.
+The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. The panel does not use `S` or `T`, so `S` turns QGIS's snapping on or off and `T` toggles tracing everywhere, and the panel's **Snapping** button follows `S`.
 
-A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS, so `T` toggles tracing instead of marking a tile reviewed. Click the focus bar, or anywhere in the panel, before your next key.
+A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS. Click the focus bar, or anywhere in the panel, before your next key.
 
-In a text field, such as the jump list, the tile note or the search fields, letters are typed, not run as keys. The bar stays green there.
+In a text field, such as the jump list or the search fields, letters are typed, not run as keys. The bar stays green there.
 
 ## Edit roads from the panel
 
@@ -345,7 +326,7 @@ Copying goes straight through the review service, so the panel saves your unsave
 
 ## Saving and undo
 
-Before it writes each action or tile review, the panel saves every unsaved edit on the zone's layers. The layers stay in edit mode. After the write, the panel reloads the layers, so an accepted connector shows as a road at once. You can edit between items without pressing **Save Layer Edits**.
+Before it writes each flag action or chip review, the panel saves every unsaved edit on the zone's layers. The layers stay in edit mode. After the write, the panel reloads the layers, so an accepted connector shows as a road, and a reviewed chip turns green, at once. You can edit between items without pressing **Save Layer Edits**.
 
 !!! warning "An action clears undo history"
     Saving clears QGIS's undo history for those layers. After an action, Ctrl+Z cannot undo an edit you made before it.
@@ -359,12 +340,12 @@ To undo a fix:
 1. Pick the item in the jump list, or press `,` until you reach it. Or select the flag on the map, or right-click it and choose **Select flag #N**.
 2. Click **Undo fix**.
 
-A road the fix deleted comes back, and a connector you accepted turns back into a proposal. A proposal you rejected comes back too. A road you edited in QGIS after the fix keeps your edit. A road another flag's fix also deleted stays deleted. The flag stays reviewed. Press `V` to unmark it.
+A road the fix deleted comes back, and a connector you accepted turns back into a proposal. A proposal you rejected, either with `X` or by marking its chip reviewed with `H`, comes back too. A road you edited in QGIS after the fix keeps your edit. A road another flag's fix also deleted stays deleted. The flag stays reviewed. Press `V` to unmark it.
 
 `A` on a rejected proposal accepts it, and `X` on an accepted one rejects it, each undoing the other first.
 
-`,`, `.`, `B`, `F` and the jump list write nothing.
+`,`, `.`, `B`, `F`, `[`, `]` and the jump list write nothing.
 
-After an action, the panel goes to the next item that is not reviewed. The exception is an action from the map's right-click menu, where the panel stays on that flag and the map does not move. After the last one, the panel goes to the first item that is not reviewed, or says that every item is done.
+After a flag action, the panel goes to the next flag that is not reviewed. The exception is an action from the map's right-click menu, where the panel stays on that flag and the map does not move. After the last one, the panel goes to the first flag that is not reviewed, or says that every item is done.
 
 On the map, a reviewed flag is grey and faint, and its label reads, for example, "#12 stub · reviewed".

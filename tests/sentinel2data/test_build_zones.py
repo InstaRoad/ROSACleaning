@@ -48,7 +48,8 @@ LABEL_ROAD_FIELDS = ["data_source", "road_class", "scale_class", "buffer", "surf
 CONTRACT = {
     "raw_labels": ["raw_id", *LABEL_ROAD_FIELDS],
     "labels": ["raw_id", "status", "reason", "annotator", *LABEL_ROAD_FIELDS],
-    "tiles": ["tile_id", "row", "col", "status", "reviewed", "note", "annotator"],
+    "tiles": ["tile_id", "row", "col", "status"],
+    "chips": ["tile_fid", "chip", "reviewed", "annotator"],
     "flags": ["flag_key", "type", "detector", "source", "raw_ids", "proposal_fid", "reviewed", "annotator"],
     "detector_runs": ["run_at", "config"],
     "label_reasons": ["status", "reason"],
@@ -313,10 +314,51 @@ def test_tiles_layer_matches_the_tile_status_table_including_untiled_strips(pack
             assert tiles.loc[tile_id, "status"] == row["status"], tile_id
             assert (tiles.loc[tile_id, "row"], tiles.loc[tile_id, "col"]) == (row["row"], row["col"])
             assert tiles.geometry[tile_id].equals(row.geometry), tile_id
-        assert not tiles["reviewed"].any()
-        assert tiles["note"].isna().all() and tiles["annotator"].isna().all()
     train = read_layer(packaged, "tiles")
     assert (train["status"] == "untiled").sum() == 5
+
+
+def test_chips_layer_has_sixteen_chips_per_kept_tile_in_nw_row_order(packaged):
+    path = gpkg_path(packaged)
+    with sqlite3.connect(path) as con:
+        row = con.execute(
+            "SELECT data_type FROM gpkg_contents WHERE table_name = 'chips'"
+        ).fetchone()
+    assert row == ("features",)
+    info = pyogrio.read_info(path, layer="chips")
+    assert info["geometry_type"] == "Polygon"
+
+    for zone in (TRAIN_ZONE, VAL_ZONE, TEST_ZONE):
+        cdngi = read_layer(packaged, "chips", zone, "cdngi")
+        overture = read_layer(packaged, "chips", zone, "overture")
+        assert cdngi.drop(columns="geometry").equals(overture.drop(columns="geometry")), zone
+        assert cdngi.geometry.geom_equals(overture.geometry).all(), zone
+
+    tiles = gpd.read_file(path, layer="tiles", fid_as_index=True)
+    kept = tiles[tiles["status"] == "kept"].sort_values(["row", "col"])
+    chips = gpd.read_file(path, layer="chips")
+    assert chips.crs == tiles.crs
+    assert len(chips) == 16 * len(kept)
+    assert not chips["reviewed"].astype(bool).any()
+    assert chips["annotator"].isna().all()
+
+    expected_order = [(int(fid), n) for fid in kept.index for n in range(1, 17)]
+    actual_order = list(zip(chips["tile_fid"].astype(int), chips["chip"].astype(int)))
+    assert actual_order == expected_order
+
+    # Non-kept tiles (dropped, untiled) get no chips.
+    assert set(chips["tile_fid"].astype(int)) == set(kept.index.astype(int))
+
+    # Chip 1 is NW, chip 4 is NE, chip 13 is SW, chip 16 is SE; together they tile the kept tile.
+    first_fid = int(kept.index[0])
+    minx, miny, maxx, maxy = kept.geometry.loc[first_fid].bounds
+    dx, dy = (maxx - minx) / 4, (maxy - miny) / 4
+    by_num = chips[chips["tile_fid"] == first_fid].set_index("chip")
+    assert by_num.geometry.loc[1].equals(shapely.box(minx, maxy - dy, minx + dx, maxy))
+    assert by_num.geometry.loc[4].equals(shapely.box(maxx - dx, maxy - dy, maxx, maxy))
+    assert by_num.geometry.loc[13].equals(shapely.box(minx, miny, minx + dx, miny + dy))
+    assert by_num.geometry.loc[16].equals(shapely.box(maxx - dx, miny, maxx, miny + dy))
+    assert shapely.union_all(by_num.geometry.values).equals(kept.geometry.loc[first_fid])
 
 
 def test_flags_layer_is_empty_and_holds_points_or_areas(packaged):
@@ -497,8 +539,8 @@ CLEANING_WORK = {
         "status": "added", "road_class": "Street", "buffer": 4.0,
         "geometry": LineString([(370_300, 6_249_300), (370_400, 6_249_300)]),
     })),
-    "tile reviewed": edit_layer("tiles", set_value("reviewed", True, lambda g: g["status"] == "kept")),
-    "tile note": edit_layer("tiles", set_value("note", "check")),
+    "chip reviewed": edit_layer("chips", set_value("reviewed", True)),
+    "chip annotator": edit_layer("chips", set_value("annotator", "ann")),
     "reviewed flag": add_flag(True, flag_annotator="ann"),
     "proposal with a reviewed flag": add_flag(True, proposal=True, flag_annotator="ann"),
     "proposed label with no flag": add_proposed_label,
@@ -578,7 +620,7 @@ def test_overwrite_repackages_an_edited_zone_and_backs_up_the_edits(fresh_packag
 
 
 def test_work_in_the_version_that_is_not_active_also_refuses_a_rebuild(fresh_package, shared_synthetic_zone, baseline):
-    edit_layer("tiles", set_value("note", "check"), label_base="overture")(fresh_package)
+    edit_layer("chips", set_value("reviewed", True), label_base="overture")(fresh_package)
     gpkg = gpkg_path(fresh_package, label_base="overture")
     before = gpkg.read_bytes()
 
@@ -601,7 +643,7 @@ def test_a_package_from_before_the_label_base_choice_is_replaced_by_the_two_vers
 
 
 def test_an_edited_zone_does_not_stop_the_other_zones(fresh_package, shared_synthetic_zone, baseline):
-    CLEANING_WORK["tile reviewed"](fresh_package)
+    CLEANING_WORK["chip reviewed"](fresh_package)
     result = run_build(shared_synthetic_zone, baseline, fresh_package, expect_ok=False)
     assert result.exit_code != 0
     assert gpkg_path(fresh_package, VAL_ZONE).is_file() and gpkg_path(fresh_package, TEST_ZONE).is_file()

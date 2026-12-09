@@ -68,14 +68,6 @@ def _answer(request: dict) -> dict:
         case "undo_fix":
             review.undo_fix(gpkg, request["fid"], annotator=request["annotator"])
             _after_action(gpkg, review.FLAGS_LAYER, request, queue_filter)
-        case "review_tile":
-            review.review_tile(
-                gpkg,
-                request["fid"],
-                annotator=request["annotator"],
-                note=request.get("note"),
-            )
-            _after_action(gpkg, review.TILES_LAYER, request, queue_filter)
         case "copy_reference":
             copied = review.copy_reference(
                 gpkg, request["reference_fids"], annotator=request["annotator"]
@@ -95,6 +87,20 @@ def _answer(request: dict) -> dict:
             review.go_to(gpkg, request["kind"], request["fid"], queue_filter)
         case "select_flag":
             review.select_flag(gpkg, request["fid"], queue_filter)
+        case "previous_chip":
+            answer["moved"] = review.go_previous_chip(gpkg) is not None
+        case "next_chip":
+            answer["moved"] = review.go_next_chip(gpkg) is not None
+        case "go_to_chip":
+            review.go_to_chip(gpkg, request["fid"])
+        case "set_chip_reviewed":
+            done = review.set_chip_reviewed(
+                gpkg,
+                request["fid"],
+                request["reviewed"],
+                annotator=request["annotator"],
+            )
+            answer["chip_review"] = dataclasses.asdict(done)
         case op:
             raise ValueError(f"unknown op {op!r}")
     return answer | {"state": _state(gpkg, queue_filter)}
@@ -111,16 +117,18 @@ def _state(gpkg, queue_filter) -> dict:
     snap = review.snapshot(gpkg)  # the one read of the zone for this answer
     queue = snap.queue(queue_filter)
     item = snap.current(queue_filter)
+    chip = snap.current_chip()
+    chips = list(snap.chips)
     p = snap.progress()
     return {
         "item": None if item is None else _item(item),
         "fix": _fix(gpkg, item),
-        "roads": list(review.flag_roads(gpkg, item.fid))
-        if isinstance(item, review.FlagItem)
-        else [],
+        "roads": list(review.flag_roads(gpkg, item.fid)) if item is not None else [],
         "index": len(queue) if item is None else queue.index(item),
         "length": len(queue),
         "items": [_entry(i) for i in queue],
+        "chip": None if chip is None else dataclasses.asdict(chip),
+        "chip_index": None if chip is None else chips.index(chip),
         "progress": {
             "done": p.done,
             "total": p.total,
@@ -132,22 +140,20 @@ def _state(gpkg, queue_filter) -> dict:
     }
 
 
-def _entry(item: review.QueueItem) -> list:
+def _entry(item: review.FlagItem) -> list:
     """One queue item for the plugin's jump list, kept short because the
     whole queue goes with every answer: kind, fid, name and status."""
-    if isinstance(item, review.TileItem):
-        return [item.kind, item.fid, item.tile_id, "reviewed" if item.done else ""]
     return [item.kind, item.fid, item.type, "reviewed" if item.done else ""]
 
 
-def _fix(gpkg, item: review.QueueItem | None) -> dict | None:
+def _fix(gpkg, item: review.FlagItem | None) -> dict | None:
     """What Apply fix does, or did, to the labels for a flag item."""
-    if not isinstance(item, review.FlagItem):
+    if item is None:
         return None
     return dataclasses.asdict(review.fix_preview(gpkg, item.fid))
 
 
-def _item(item: review.QueueItem) -> dict:
+def _item(item: review.FlagItem) -> dict:
     return {"kind": item.kind, "done": item.done, **dataclasses.asdict(item)}
 
 

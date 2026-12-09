@@ -16,7 +16,7 @@ per copy, with ``output_dir`` the copy's ``<out>/<code>/<folder>`` (see
   ordinary zone package that knows nothing of the other:
 
   * ``<zone>.gpkg``: the zone GeoPackage (raw labels from the road label base, labels,
-    tiles, flags, detector runs, the allowed label reasons, the classes an
+    tiles, chips, flags, detector runs, the allowed label reasons, the classes an
     added road may take, and the package version and road label base).
   * ``<zone>_reference.gpkg``: the reference source's roads clipped to the
     zone. A separate file, so no reference geometry ever sits in the zone
@@ -42,6 +42,10 @@ from rasterio.enums import Resampling
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
+    CHIP_COLUMNS,
+    CHIP_FIELDS,
+    CHIP_ROWS,
+    CHIPS_LAYER,
     DETECTOR_RUN_FIELDS,
     DETECTOR_RUNS_LAYER,
     FLAG_FIELDS,
@@ -359,19 +363,53 @@ def editable_labels(raw: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
 
 def tile_grid(tile_status_path) -> gpd.GeoDataFrame:
     table = gpd.read_parquet(tile_status_path)
-    n = len(table)
     return gpd.GeoDataFrame(
         {
             "tile_id": table["tile_id"].to_numpy(),
             "row": table["row"].astype("int64").to_numpy(),
             "col": table["col"].astype("int64").to_numpy(),
             "status": table["status"].to_numpy(),
-            "reviewed": [False] * n,
-            "note": pd.array([None] * n, dtype="string"),
-            "annotator": pd.array([None] * n, dtype="string"),
         },
         geometry=table.geometry.to_numpy(),
         crs=table.crs,
+    )
+
+
+def chip_boxes(bounds) -> list:
+    """Split a tile's ``(minx, miny, maxx, maxy)`` into ``CHIP_ROWS * CHIP_COLUMNS``
+    polygons from the north-west corner, row by row."""
+    minx, miny, maxx, maxy = bounds
+    xs = np.linspace(minx, maxx, CHIP_COLUMNS + 1)
+    ys = np.linspace(maxy, miny, CHIP_ROWS + 1)
+    return [
+        shapely.box(xs[c], ys[r + 1], xs[c + 1], ys[r])
+        for r in range(CHIP_ROWS)
+        for c in range(CHIP_COLUMNS)
+    ]
+
+
+def chip_grid(tiles: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """The 4x4 review chips of every ``kept`` tile in ``tiles`` (indexed by its
+    GeoPackage fid), ordered by tile ``row``, ``col``, then chip 1..16."""
+    kept = tiles[tiles["status"] == "kept"].sort_values(["row", "col"], kind="stable")
+    if kept.empty:
+        return gpd.GeoDataFrame(_empty_table(CHIP_FIELDS), geometry=gpd.GeoSeries([], crs=tiles.crs))
+    tile_fids, numbers, geometries = [], [], []
+    for tile_fid, tile in kept.iterrows():
+        for number, box in enumerate(chip_boxes(tile.geometry.bounds), start=1):
+            tile_fids.append(int(tile_fid))
+            numbers.append(number)
+            geometries.append(box)
+    n = len(geometries)
+    return gpd.GeoDataFrame(
+        {
+            "tile_fid": pd.array(tile_fids, dtype="int64"),
+            "chip": pd.array(numbers, dtype="int64"),
+            "reviewed": [False] * n,
+            "annotator": pd.array([None] * n, dtype="string"),
+        },
+        geometry=geometries,
+        crs=tiles.crs,
     )
 
 
@@ -393,6 +431,8 @@ def write_zone_gpkg(path, raw, tiles, label_base):
     raw.to_file(path, layer=RAW_LABELS_LAYER, driver="GPKG", geometry_type="LineString")
     editable_labels(raw).to_file(path, layer=LABELS_LAYER, driver="GPKG", geometry_type="LineString")
     tiles.to_file(path, layer=TILES_LAYER, driver="GPKG", geometry_type="Polygon")
+    written_tiles = pyogrio.read_dataframe(path, layer=TILES_LAYER, fid_as_index=True)
+    chip_grid(written_tiles).to_file(path, layer=CHIPS_LAYER, driver="GPKG", geometry_type="Polygon")
     # Flags hold points or areas, so the layer's geometry type is generic.
     empty_flags(raw.crs).to_file(path, layer=FLAGS_LAYER, driver="GPKG", geometry_type="Unknown")
     # A plain DataFrame, so pyogrio writes a table with no geometry column.
@@ -472,7 +512,8 @@ def zone_cleaning_work(gpkg) -> list:
     try:
         raw = gpd.read_file(gpkg, layer=RAW_LABELS_LAYER)
         labels = gpd.read_file(gpkg, layer=LABELS_LAYER, fid_as_index=True)
-        tiles = gpd.read_file(gpkg, layer=TILES_LAYER)
+        chips = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, read_geometry=False)
+        chips_reviewed = is_reviewed(chips)
         flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, read_geometry=False)
         reviewed = is_reviewed(flags)
         untouched = flags["annotator"].isna()
@@ -510,11 +551,10 @@ def zone_cleaning_work(gpkg) -> list:
         moved = sum(not g.equals_exact(raw_geom[i], 0) for i, g in zip(labels["raw_id"], labels.geometry))
         if moved:
             work.append(f"{moved} label geometr{'y' if moved == 1 else 'ies'} changed")
-    if tiles["reviewed"].astype(bool).any():
-        work.append(f"{int(tiles['reviewed'].astype(bool).sum())} reviewed tile(s)")
-    for col in ("note", "annotator"):
-        if tiles[col].notna().any():
-            work.append(f"tiles with a {col}")
+    if chips_reviewed.any():
+        work.append(f"{int(chips_reviewed.sum())} reviewed chip(s)")
+    if chips["annotator"].notna().any():
+        work.append("chips with an annotator")
     if copied:
         work.append(f"{copied} copied reference road(s)")
     return work
