@@ -1,5 +1,7 @@
 """Build training adjacency for the parent tile of a packaged review chip."""
 
+from numbers import Integral
+
 import pyogrio
 import rasterio
 from rasterio.errors import RasterioIOError
@@ -34,6 +36,9 @@ def _training_window(tile, raster) -> Window:
     xmin, _, xmax, _ = footprint.bounds
     size = round((xmax - xmin) / grid.a)
     row, col = tile["row"], tile["col"]
+    if not isinstance(row, Integral) or not isinstance(col, Integral):
+        raise GraphWindowUnavailable("The parent tile has an invalid row or column.")
+    row, col = int(row), int(col)
     if size <= 0 or not (
         0 <= row < raster.height // size and 0 <= col < raster.width // size
     ):
@@ -41,7 +46,9 @@ def _training_window(tile, raster) -> Window:
             "The parent tile does not fit the packaged Sentinel-2 grid."
         )
 
-    window = Window(col_off=col * size, row_off=row * size, width=size, height=size)
+    window = Window.from_slices(
+        (row * size, (row + 1) * size), (col * size, (col + 1) * size)
+    )
     expected = window_box(window, grid)
     if not footprint.normalize().equals_exact(expected.normalize(), grid.a * 1e-6):
         raise GraphWindowUnavailable(
