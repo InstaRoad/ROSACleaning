@@ -158,9 +158,9 @@ def _symbol(parent, symbol_type, name):
     return _el(parent, "symbol", type=symbol_type, name=name, alpha=1, clip_to_extent=1, force_rhr=0)
 
 
-def _line_layer(parent, colour, width=0.6, style="solid"):
+def _line_layer(parent, colour, width=0.6, style="solid", unit="MM"):
     layer = _symbol_layer(parent, "SimpleLine")
-    _options(layer, {"line_color": colour, "line_width": width, "line_width_unit": "MM",
+    _options(layer, {"line_color": colour, "line_width": width, "line_width_unit": unit,
                      "line_style": style, "capstyle": "round", "joinstyle": "round"})
     return layer
 
@@ -217,8 +217,7 @@ def _labels(layer, expression, placement):
 def _preview_symbol(parent, name):
     """A line ``PREVIEW_WIDTH`` map units wide, round-ended like a buffered line."""
     sym = _symbol(parent, "line", name)
-    layer = _line_layer(sym, PREVIEW_COLOUR)
-    layer.find("Option/Option[@name='line_width_unit']").set("value", "MapUnit")
+    layer = _line_layer(sym, PREVIEW_COLOUR, unit="MapUnit")
     collection = _el(_el(layer, "data_defined_properties"), "Option", type="Map")
     _el(collection, "Option", type="QString", name="name", value="")
     properties = _el(collection, "Option", type="Map", name="properties")
