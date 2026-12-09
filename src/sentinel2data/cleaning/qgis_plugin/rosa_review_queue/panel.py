@@ -63,6 +63,9 @@ MOVES = ("previous", "next", "back", "forward")
 # The review service's actions on a flag. Undo fix has a button but no key.
 FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
 
+# History key -> the review service op it sends. Ctrl+Z is left to QGIS.
+HISTORY_KEYS = {"Z": "undo", "Shift+Z": "redo"}
+
 # View key -> the map theme it applies.
 VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate(MAP_THEMES)}
 
@@ -317,11 +320,13 @@ class ReviewPanel(QDockWidget):
         snapping_box.addWidget(self.snapping)
         self._snapping_project = None
 
-        # Undo and redo: placeholders for the plugin's own history.
+        # Undo and redo: the review service's history of the panel's writes.
+        # Ctrl+Z stays QGIS's undo of hand edits.
         undo_box = _section(layout, "Undo", QHBoxLayout)
-        for text in ("Undo (Z)", "Redo (Shift+Z)"):
-            button = QPushButton(text)
-            button.setEnabled(False)
+        self.undo_button = QPushButton()
+        self.redo_button = QPushButton()
+        for button, op in ((self.undo_button, "undo"), (self.redo_button, "redo")):
+            button.clicked.connect(lambda _=False, o=op: self.history(o))
             undo_box.addWidget(button)
 
         # Layout: the panel as one tab of the right dock area, or above a
@@ -421,6 +426,8 @@ class ReviewPanel(QDockWidget):
             return lambda: self.road(key)
         if key in ACTIONS:
             return lambda: self.act(key)
+        if key in HISTORY_KEYS:
+            return lambda: self.history(HISTORY_KEYS[key])
         return None
 
     def set_layout(self, mode: str):
@@ -1011,6 +1018,17 @@ class ReviewPanel(QDockWidget):
             return
         self._act_on_flag("undo_fix", item)
 
+    def history(self, op: str):
+        """Undo the panel's last write, or redo the last one undone."""
+        if self.zone is None or self.state is None:
+            return
+        name = self.state.get(op)
+        if name is None:
+            self._say(f"Nothing to {op}.")
+            return
+        if self._send(op, writes=True):
+            self._say(f"{'Undid' if op == 'undo' else 'Redid'} {name}.")
+
     def _act_on_flag(self, op: str, item: dict) -> bool:
         """Send flag action ``op`` on ``item``. Mark reviewed toggles it."""
         args = {"reviewed": not item["reviewed"]} if op == "mark_reviewed" else {}
@@ -1131,6 +1149,16 @@ class ReviewPanel(QDockWidget):
         self.undo_fix_button.setEnabled(
             bool(item and (item.get("fix_applied") or item.get("rejected")))
         )
+        for button, op, key in (
+            (self.undo_button, "undo", "Z"),
+            (self.redo_button, "redo", "Shift+Z"),
+        ):
+            name = state.get(op) if state else None
+            button.setText(
+                f"{op.capitalize()}: {name}" if name else f"{op.capitalize()} ({key})"
+            )
+            button.setToolTip(f"{op.capitalize()} the panel's last write ({key})")
+            button.setEnabled(name is not None)
         self._render_chip()
         self._render_jump(state)
         for key, button in self.road_buttons.items():

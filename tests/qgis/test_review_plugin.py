@@ -597,6 +597,124 @@ def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_t_g_j_do_nothing(
     assert (fid, 1, panel.annotator) in flags()
 
 
+# --- undo and redo -----------------------------------------------------------
+
+
+def test_z_and_shift_z_undo_and_redo_the_panels_writes_only_with_panel_focus(
+    zone, canvas, window, panel, qgis_app
+):
+    def press(widget, key, modifier=Qt.KeyboardModifier.NoModifier):
+        QTest.keyClick(widget, key, modifier)
+        qgis_app.processEvents()
+
+    def status(row):
+        return stored(zone, "SELECT status FROM labels WHERE fid = ?", row)
+
+    undo, redo = panel.undo_button, panel.redo_button
+    assert (undo.text(), undo.isEnabled()) == ("Undo (Z)", False)
+    assert (redo.text(), redo.isEnabled()) == ("Redo (Shift+Z)", False)
+    fired = window_shortcuts(window, ["Z", "Shift+Z"])
+    proposal = panel.state["item"]
+    (row,) = stored(
+        zone, "SELECT proposal_fid FROM flags WHERE fid = ?", proposal["fid"]
+    )[0]
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    press(QApplication.focusWidget(), Qt.Key.Key_A)
+    assert status(row) == [("added",)]
+    assert (undo.text(), undo.isEnabled()) == (
+        f"Undo: apply fix on #{proposal['fid']}",
+        True,
+    )
+
+    # With the map focused, Z is QGIS's, and the panel's history is untouched.
+    canvas.setFocus()
+    qgis_app.processEvents()
+    press(canvas, Qt.Key.Key_Z)
+    assert fired == ["Z"] and status(row) == [("added",)]
+
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    press(QApplication.focusWidget(), Qt.Key.Key_Z)
+    assert status(row) == [("proposed",)]
+    assert panel.state["item"]["fid"] == proposal["fid"]
+    assert (undo.text(), undo.isEnabled()) == ("Undo (Z)", False)
+    assert (redo.text(), redo.isEnabled()) == (
+        f"Redo: apply fix on #{proposal['fid']}",
+        True,
+    )
+    press(QApplication.focusWidget(), Qt.Key.Key_Z, Qt.KeyboardModifier.ShiftModifier)
+    assert status(row) == [("added",)]
+    assert undo.text() == f"Undo: apply fix on #{proposal['fid']}"
+    assert not redo.isEnabled()
+
+    # The buttons do the same as the keys.
+    undo.click()
+    qgis_app.processEvents()
+    assert status(row) == [("proposed",)]
+    redo.click()
+    qgis_app.processEvents()
+    assert status(row) == [("added",)]
+    assert fired == ["Z"]
+
+
+def test_ctrl_z_still_undoes_a_hand_edit_in_labels_with_panel_focus(
+    zone, labels, window, panel, qgis_app
+):
+    # QGIS binds Ctrl+Z window-wide to the active layer's own undo.
+    ctrl_z = QAction("Undo", window)
+    ctrl_z.setShortcut("Ctrl+Z")
+    ctrl_z.triggered.connect(labels.undoStack().undo)
+    window.addAction(ctrl_z)
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_V)
+    qgis_app.processEvents()
+    label = panel.undo_button.text()
+    assert label.startswith("Undo: #")
+    road = long_kept_road(labels)
+    labels.startEditing()
+    # One edit, as the attribute form makes it, with the defaults it sets.
+    labels.beginEditCommand("hand edit")
+    labels.changeAttributeValue(
+        road.id(), labels.fields().indexOf("status"), "modified"
+    )
+    labels.endEditCommand()
+    assert labels.getFeature(road.id())["status"] == "modified"
+
+    QTest.keyClick(
+        QApplication.focusWidget(), Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier
+    )
+    qgis_app.processEvents()
+
+    assert labels.getFeature(road.id())["status"] == "kept"
+    assert panel.undo_button.text() == label
+    labels.rollBack()
+
+
+def test_an_undo_refused_after_a_hand_edit_says_which_rows_changed(
+    zone, labels, panel, qgis_app
+):
+    proposal = panel.state["item"]
+    (row,) = stored(
+        zone, "SELECT proposal_fid FROM flags WHERE fid = ?", proposal["fid"]
+    )[0]
+    panel.buttons["A"].click()
+    qgis_app.processEvents()
+    # A hand edit on the accepted road, saved by the undo's request.
+    labels.startEditing()
+    labels.changeAttributeValue(row, labels.fields().indexOf("reason"), "misalignment")
+
+    panel.undo_button.click()
+    qgis_app.processEvents()
+
+    assert f"label {row}" in panel.message.text()
+    assert stored(zone, "SELECT status, reason FROM labels WHERE fid = ?", row) == [
+        ("added", "misalignment")
+    ]
+    assert panel.undo_button.text() == f"Undo: apply fix on #{proposal['fid']}"
+
+
 # --- chips ------------------------------------------------------------------
 
 
@@ -1330,7 +1448,6 @@ def test_mark_on_map_and_m_key_are_gone(window, canvas, panel, qgis_app):
     qgis_app.processEvents()
     assert fired == ["M"]
     assert canvas.mapTool() is before_tool
-
 
 
 def test_o_key_and_button_copy_selected_reference_roads_and_refuse_repeat(
