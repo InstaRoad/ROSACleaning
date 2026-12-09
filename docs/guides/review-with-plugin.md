@@ -127,13 +127,13 @@ Use keys `1` to `5` or the **View** buttons to switch views. The first four are 
 | `2` | **NGI aerial** | The same layers over the aerial imagery. The project opens in this view |
 | `3` | **Sentinel-2 false colour** | The same layers over the Sentinel-2 image with NIR shown as red |
 | `4` | **Final preview** | Only the roads that will ship, over Sentinel-2 RGB |
-| `5` | **Graph preview** | The current chip's parent tile outline and training road graph over Sentinel-2 RGB |
+| `5` | **Graph preview** | The current chip's parent tile outline and label graph over Sentinel-2 RGB |
 
 **Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It draws as soon as you pick it, at the same place on the map. It shows saved edits only. A hand edit shows after you save the Labels layer or after the panel's next action. Your unsaved edits stay unsaved when you open it.
 
-Use **Graph preview** to check where roads join or end in the training graph. The preview keeps the current map extent and names the tile in the legend. A dot marks a vertex with two neighbours, a square marks a dead end, and a diamond marks a junction. Hollow markers identify nodes that the generator excludes from keypoints at the tile border. A crossing with no shared graph node stays disconnected.
+Use **Graph preview** to check where roads join or end in the label graph. The preview keeps the current map extent and names the tile in the legend. A dot marks a vertex with two neighbours, a square marks a dead end, and a diamond marks a junction. Hollow markers identify nodes the generator excludes from keypoints at the tile border. A crossing with no shared graph node stays disconnected.
 
-Pan, zoom, or step to another chip in the same tile to inspect the same graph. Save a road edit or switch the road label base to see the updated graph. Opening the preview leaves unsaved edits in QGIS. If the package cannot supply the training window, the status bar gives the reason.
+Pan, zoom, or step to another chip in the same tile to inspect the same graph. Save a road edit or switch the road label base to see the updated graph. Opening the preview leaves unsaved edits in QGIS. If the package cannot supply the training window, the status bar gives the reason. Return to a review view to use **Pick road**, **Cut road** or the plugin's right-click actions.
 
 ### Show or hide roads and flags
 

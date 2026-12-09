@@ -187,13 +187,9 @@ def _graph_layers(graph, crs):
     for node in graph["nodes"]:
         point = QgsPointXY(node["x"], node["y"])
         points.append(point)
-        degree = node["degree"]
-        kind = {1: "dead end", 2: "vertex"}.get(degree, "junction")
-        border = node["border"]
-        marker = f"border {kind}" if border else kind
         feature = QgsFeature(nodes.fields())
         feature.setGeometry(QgsGeometry.fromPointXY(point))
-        feature.setAttributes([degree, marker, degree != 2 and not border])
+        feature.setAttributes([node["degree"], node["marker"], node["keypoint"]])
         features.append(feature)
     nodes.dataProvider().addFeatures(features)
     nodes.setRenderer(

@@ -15,7 +15,11 @@ from sentinel2data.cleaning.contract import (
     TILES_LAYER,
 )
 from sentinel2data.cleaning.packager import zone_folder_of
-from sentinel2data.generator.artifacts import native_adjacency, on_tile_border
+from sentinel2data.generator.artifacts import (
+    key_nodes,
+    native_adjacency,
+    on_tile_border,
+)
 from sentinel2data.generator.helper import window_box
 from sentinel2data.generator.labels import RoadGraphLabeler
 
@@ -105,17 +109,22 @@ def training_graph(gpkg, chip_fid: int | None) -> dict:
         )
     clipped = RoadGraphLabeler._clip_roads(roads, footprint, roads.sindex)
     adjacency = native_adjacency(clipped, transform)
+    keypoints = set(key_nodes(adjacency, window.width))
     indices = {node: index for index, node in enumerate(adjacency)}
     nodes = []
     edges = []
     for node, neighbours in adjacency.items():
         x, y = transform @ node
+        degree = len(neighbours)
+        kind = {1: "dead end", 2: "vertex"}.get(degree, "junction")
+        marker = f"border {kind}" if on_tile_border(node, window.width) else kind
         nodes.append(
             {
                 "x": x,
                 "y": y,
-                "degree": len(neighbours),
-                "border": on_tile_border(node, window.width),
+                "degree": degree,
+                "marker": marker,
+                "keypoint": node in keypoints,
             }
         )
         i = indices[node]

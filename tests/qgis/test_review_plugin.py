@@ -2013,7 +2013,7 @@ def test_selecting_one_flag_on_a_flags_layer_follows_it_and_selects_its_roads(
     assert panel.state["item"]["fid"] == area_fid
 
 
-def context_menu_at(canvas, point: QgsPointXY) -> QMenu:
+def context_menu_at(canvas, point: QgsPointXY, menu: QMenu | None = None) -> QMenu:
     """Populate a right-click menu at map coordinate ``point`` through
     QGIS's ``contextMenuAboutToShow`` hook."""
     pixel = canvas.getCoordinateTransform().transform(point)
@@ -2025,7 +2025,8 @@ def context_menu_at(canvas, point: QgsPointXY) -> QMenu:
         Qt.MouseButton.RightButton,
         Qt.KeyboardModifier.NoModifier,
     )
-    menu = QMenu()
+    if menu is None:
+        menu = QMenu()
     canvas.contextMenuAboutToShow.emit(menu, event)
     return menu
 
@@ -3121,6 +3122,74 @@ def test_graph_preview_button_and_key_show_the_generators_graph_at_current_exten
         window.close()
         del bridge
         project.clear()
+
+
+def test_graph_preview_keeps_qgis_menu_and_skips_hidden_flag_and_reference_hits(
+    project, panel, canvas, qgis_app
+):
+    panel.view_buttons["NGI aerial"].click()
+    flag = next(project.mapLayer(FLAG_POINTS).getFeatures())
+    flag_point = flag.geometry().asPoint()
+    reference = max(
+        project.mapLayer(REFERENCE).getFeatures(), key=lambda f: f.geometry().length()
+    ).geometry()
+    ref_point = reference.interpolate(reference.length() / 2).asPoint()
+    extent = QgsRectangle(flag.geometry().boundingBox())
+    extent.combineExtentWith(ref_point.x(), ref_point.y())
+    canvas.setExtent(extent.buffered(100))
+    qgis_app.processEvents()
+    flag_entries = menu_labels(context_menu_at(canvas, flag_point))
+    assert any(entry.startswith("Select ") for entry in flag_entries)
+    assert "Copy this road" in menu_labels(context_menu_at(canvas, ref_point))
+
+    panel.view_buttons["Graph preview"].click()
+    qgis_app.processEvents()
+    assert canvas.findChild(QLabel, "rosa_graph_legend").isVisible()
+    for point in (flag_point, ref_point):
+        menu = QMenu()
+        menu.addAction("Copy Coordinate")
+        assert menu_labels(context_menu_at(canvas, point, menu)) == ["Copy Coordinate"]
+
+    panel.view_buttons["NGI aerial"].click()
+    qgis_app.processEvents()
+    assert menu_labels(context_menu_at(canvas, flag_point)) == flag_entries
+    assert "Copy this road" in menu_labels(context_menu_at(canvas, ref_point))
+
+
+@pytest.mark.parametrize("key", ["C", "P"])
+def test_graph_preview_click_leaves_labels_unchanged_with_a_road_tool_armed(
+    panel, canvas, labels, qgis_app, key
+):
+    road = long_kept_road(labels)
+    line = road.geometry()
+    midpoint = line.interpolate(line.length() / 2).asPoint()
+    canvas.setExtent(line.boundingBox().buffered(50))
+    qgis_app.processEvents()
+    other_fid = next(f.id() for f in labels.getFeatures() if f.id() != road.id())
+    labels.selectByIds([other_fid])
+
+    panel.road_buttons[key].click()
+    assert panel.road_buttons[key].isChecked()
+    panel.view_buttons["Graph preview"].click()
+    qgis_app.processEvents()
+    assert canvas.findChild(QLabel, "rosa_graph_legend").isVisible()
+
+    position = canvas.getCoordinateTransform().transform(midpoint)
+    pixel = QPoint(round(position.x()), round(position.y()))
+    QTest.mouseClick(canvas.viewport(), Qt.MouseButton.LeftButton, pos=pixel)
+    assert labels.selectedFeatureIds() == [other_fid]
+    assert not labels.isModified()
+    assert "Roads are hidden" in panel.status.text
+
+    panel.view_buttons["NGI aerial"].click()
+    qgis_app.processEvents()
+    QTest.mouseClick(canvas.viewport(), Qt.MouseButton.LeftButton, pos=pixel)
+    if key == "C":
+        assert labels.isModified()
+    else:
+        assert labels.selectedFeatureIds() and labels.selectedFeatureIds() != [
+            other_fid
+        ]
 
 
 def test_graph_updates_only_when_a_road_edit_is_saved(panel, canvas, labels, qgis_app):

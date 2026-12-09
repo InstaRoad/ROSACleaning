@@ -992,7 +992,11 @@ class ReviewPanel(QDockWidget):
         """List every visible flag and the nearest reference road within QGIS's
         Identify radius in the map canvas's right-click menu, whatever layer is
         active."""
-        if self.zone is None or self.state is None:
+        if (
+            self.zone is None
+            or self.state is None
+            or self.zone.active_preview == GRAPH_PREVIEW
+        ):
             return
         point, tolerance = self.zone.identify_radius(self.canvas, event.mapPoint())
         hits = self.zone.flags_at(self.canvas, point, tolerance)
@@ -1430,7 +1434,9 @@ class ReviewPanel(QDockWidget):
         """Whether Labels is on the map, so Pick and Cut act on roads the
         annotator can see. If not, say how to show them."""
         assert self.zone is not None
-        if self.zone.layer_visible(LABELS):
+        if self.zone.active_preview != GRAPH_PREVIEW and self.zone.layer_visible(
+            LABELS
+        ):
             return True
         self._say(
             "Roads are hidden. Pick a review view and turn on Roads in View "
