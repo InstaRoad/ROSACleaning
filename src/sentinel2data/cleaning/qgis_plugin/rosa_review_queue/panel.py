@@ -44,6 +44,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import docks, hints, roads
 from .client import ReviewClient, ServiceError
+from .graph import GRAPH_PREVIEW, GraphPreview
 from .search import parse as parse_fids
 from .status import (
     FOCUS_IN,
@@ -80,8 +81,8 @@ FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
 # History key -> the review service op it sends. Ctrl+Z is left to QGIS.
 HISTORY_KEYS = {"Z": "undo", "Shift+Z": "redo"}
 
-# View key -> the map theme it applies.
-VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate(MAP_THEMES)}
+# View key -> the review view or preview it opens.
+VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate((*MAP_THEMES, GRAPH_PREVIEW))}
 
 # Chip key -> button label.
 CHIP_KEYS = {
@@ -188,7 +189,9 @@ SECTION_HELP = {
         "Keys 1 to 3 switch imagery. Roads and Flags control the review "
         "overlays, and Show selection highlight controls how selected "
         "features are drawn. Final preview (4) draws saved roads at training "
-        "mask width and restores your review overlays when you leave it."
+        "mask width. Graph preview (5) shows the training road graph for the "
+        "current chip's parent tile. Your review overlays return when you "
+        "leave either preview."
     ),
     "Snapping": (
         "Toggles QGIS's project snapping on or off while keeping the "
@@ -228,6 +231,7 @@ class ReviewPanel(QDockWidget):
         self._saving_hand_edits = 0
         self.zone: Zone | None = None
         self.state: dict | None = None
+        self._graph = GraphPreview(canvas, client, self._say)
 
         # The panel's sections, top to bottom.
         body = QWidget()
@@ -784,7 +788,11 @@ class ReviewPanel(QDockWidget):
         return True
 
     def view(self, theme: str):
-        """Show the zone project's map theme ``theme``."""
+        """Show a review map theme or a preview."""
+        if theme == GRAPH_PREVIEW:
+            chip = self.state.get("chip") if self.state else None
+            self._graph.activate(self.zone, chip, self.enter_preview)
+            return
         if self.zone is None:
             return
         with self._ignoring_overlay_sync():
@@ -898,7 +906,7 @@ class ReviewPanel(QDockWidget):
         )
         if self.zone is not None:
             self.zone.clear_highlights()
-            if zone is None or zone.project is not self.zone.project:
+            if not same_zone:
                 self.zone.leave_preview()
         self.zone = zone
         self._shown_flag: int | None = None
@@ -1203,6 +1211,8 @@ class ReviewPanel(QDockWidget):
 
     def release_tools(self):
         """Stop using the road map tools, canvas hooks, and status bar, before unloading."""
+        if self.zone is not None and self.zone.active_preview == GRAPH_PREVIEW:
+            self.zone.leave_preview()
         app = QApplication.instance()
         if isinstance(app, QApplication):
             try:

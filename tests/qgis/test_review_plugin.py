@@ -2,6 +2,7 @@
 of the train zone after ``detect``, with a real review service behind them."""
 
 import os
+import pickle
 import shutil
 import sqlite3
 from pathlib import Path
@@ -14,6 +15,7 @@ from qgis.core import (
     QgsMapRendererParallelJob,
     QgsMapSettings,
     QgsPointXY,
+    QgsRasterLayer,
     QgsRectangle,
     QgsSettings,
     QgsVectorLayer,
@@ -34,6 +36,7 @@ from qgis.PyQt.QtWidgets import (
     QApplication,
     QCheckBox,
     QDockWidget,
+    QLabel,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -3003,6 +3006,72 @@ def _open_preview_panel(built, tmp_path, client, qgis_app, *, legacy_id: bool):
     qgis_app.processEvents()
     canvas.waitWhileRendering()
     return project, zone, canvas, bridge, window, panel
+
+
+def test_graph_preview_button_and_key_show_the_generators_graph_at_current_extent(
+    built, tmp_path, client, qgis_app
+):
+    project, _zone, canvas, bridge, window, panel = _open_preview_panel(
+        built, tmp_path, client, qgis_app, legacy_id=False
+    )
+    try:
+        tile_id = panel.state["chip"]["tile_id"]
+        dataset = built / "baseline" / "train"
+        with (dataset / "mask_adj_graphs" / f"{tile_id}.pkl").open("rb") as file:
+            adjacency = pickle.load(file)
+        mask = QgsRasterLayer(str(dataset / "mask_keypoints" / f"{tile_id}.tif"))
+        assert mask.isValid()
+        tile = mask.extent()
+        canvas.setExtent(tile)
+        panel.view_buttons["NGI aerial"].click()
+        _render_canvas(canvas, qgis_app)
+        current = QgsRectangle(canvas.extent())
+
+        panel.view_buttons["Graph preview"].click()
+        _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == current
+        nodes, edges, outline, rgb = canvas.layers()
+        assert rgb.id() == S2_RGB
+        assert next(outline.getFeatures()).geometry().boundingBox() == tile
+        legend = canvas.findChild(QLabel, "rosa_graph_legend")
+        assert legend.isVisible() and tile_id == legend.toolTip()
+
+        def pixel(point):
+            return (
+                round((point.x() - tile.xMinimum()) / 10, 2),
+                round((tile.yMaximum() - point.y()) / 10, 2),
+            )
+
+        shown_nodes = {pixel(f.geometry().asPoint()): f for f in nodes.getFeatures()}
+        assert shown_nodes.keys() == adjacency.keys()
+        shown_edges = {
+            frozenset(map(pixel, f.geometry().asPolyline())) for f in edges.getFeatures()
+        }
+        assert shown_edges == {
+            frozenset((a, b)) for a, neighbours in adjacency.items() for b in neighbours
+        }
+        size = mask.width()
+        block = mask.dataProvider().block(1, tile, size, size)
+        for (x, y), neighbours in adjacency.items():
+            feature = shown_nodes[(x, y)]
+            kind = {1: "dead end", 2: "vertex"}.get(len(neighbours), "junction")
+            keypoint = len(neighbours) != 2 and x < size and y < size and block.value(int(y), int(x)) == 255
+            assert feature["degree"] == len(neighbours)
+            assert feature["keypoint"] == keypoint
+            assert feature["marker"] in (kind, f"border {kind}")
+        assert any(f["marker"] == "border dead end" for f in shown_nodes.values())
+
+        panel.view_buttons["Sentinel-2 RGB"].click()
+        qgis_app.processEvents()
+        assert not legend.isVisible() and nodes not in canvas.layers()
+        press_in(panel, qgis_app, Qt.Key.Key_5)
+        assert legend.isVisible() and canvas.extent() == current
+    finally:
+        panel.release_tools()
+        window.close()
+        del bridge
+        project.clear()
 
 
 @pytest.mark.parametrize("legacy_id", [False, True])
