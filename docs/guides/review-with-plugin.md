@@ -45,6 +45,8 @@ The panel has these parts, from top to bottom:
 
 The QGIS status bar stays visible as you scroll the panel. A green message reports a completed change. A red message explains why an action failed and stays until your next action. Navigation and tool prompts use the default text colour. Hover over an action button for a hint. Move the pointer away to see the previous result again.
 
+If a zone or tile ID is shortened, hover over it to read the full ID. Right-click it and choose **Copy full identifier** to copy the ID.
+
 Each section has a **?** button at its top right. Click it to read what the section does. Click it again, click anywhere else or press `Esc` to close it.
 
 The mouse wheel over a closed list, such as **Road label base** or **Delete reason**, scrolls the panel and leaves the list's choice alone, even when the list has focus. To change a list, click it and pick an entry, or use the arrow keys while it has focus. An open list scrolls with the wheel as usual.

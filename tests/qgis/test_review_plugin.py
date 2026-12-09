@@ -2896,12 +2896,36 @@ def test_each_section_has_a_help_popover_that_a_second_click_closes(panel, qgis_
     assert not popover.isVisible()
 
 
+def test_a_narrow_tile_row_keeps_the_identifier_suffix_and_full_id(panel, qgis_app):
+    tile = panel.chip_details["tile"]
+    tile_id = panel.state["chip"]["tile_id"]
+    suffix = tile_id.rsplit("_", 2)[-2:]
+    full_width = tile.fontMetrics().horizontalAdvance(tile_id)
+    tile.setFixedWidth(full_width // 2)
+    qgis_app.processEvents()
+
+    assert tile.text().endswith("_".join(suffix))
+    assert (
+        tile.fontMetrics().horizontalAdvance(tile.text()) <= tile.contentsRect().width()
+    )
+    assert tile.toolTip() == tile_id
+    copy_identifier = next(
+        a for a in tile.actions() if a.text() == "Copy full identifier"
+    )
+    copy_identifier.trigger()
+    assert QApplication.clipboard().text() == tile_id
+
+    tile.setFixedWidth(full_width + 10)
+    qgis_app.processEvents()
+    assert tile.text() == tile_id
+
+
 def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
     labels, panel, qgis_app
 ):
     chip = panel.state["chip"]
     total = panel.state["progress"]["chips_total"]
-    assert panel.chip_details["tile"].text() == chip["tile_id"]
+    assert panel.chip_details["tile"].accessibleName() == chip["tile_id"]
     assert panel.chip_details["chip"].text() == f"{chip['chip']} of 16"
     assert panel.chip_details["status"].text() == "Not reviewed"
     assert panel.progress_label.text().startswith(f"0/{total} chips reviewed")

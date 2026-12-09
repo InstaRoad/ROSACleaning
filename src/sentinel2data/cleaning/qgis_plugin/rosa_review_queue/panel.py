@@ -17,6 +17,7 @@ from qgis.PyQt.QtCore import QEvent, QPoint, Qt, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QAbstractSpinBox,
+    QAction,
     QApplication,
     QBoxLayout,
     QButtonGroup,
@@ -250,6 +251,7 @@ class ReviewPanel(QDockWidget):
         zone_form, self.zone_details = _detail_rows(
             zone_box,
             (("zone", "Zone"), ("annotator", "Annotator")),
+            identifiers=("zone",),
         )
         self.zone_label = self.zone_details["zone"]
         self.annotator_label = self.zone_details["annotator"]
@@ -264,6 +266,7 @@ class ReviewPanel(QDockWidget):
         _, self.chip_details = _detail_rows(
             chip_box,
             (("tile", "Tile"), ("chip", "Chip"), ("status", "Status")),
+            identifiers=("tile",),
         )
         self.progress_label = _callout(chip_box, "Progress")
         chip_buttons = QGridLayout()
@@ -1969,6 +1972,40 @@ def _kind_name(kind: str | None) -> str:
     )
 
 
+class IdentifierLabel(QLabel):
+    """Keep an identifier's suffix readable and offer the full text to copy."""
+
+    def __init__(self):
+        super().__init__()
+        self._identifier = ""
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._copy = QAction("Copy full identifier", self)
+        self._copy.triggered.connect(self._copy_identifier)
+        self.addAction(self._copy)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+
+    def setText(self, text):
+        self._identifier = text
+        self.setAccessibleName(text)
+        self._copy.setEnabled(bool(text))
+        self._render()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._render()
+
+    def _render(self):
+        shown = self.fontMetrics().elidedText(
+            self._identifier, Qt.TextElideMode.ElideMiddle, self.contentsRect().width()
+        )
+        super().setText(shown)
+        self.setToolTip(self._identifier if shown != self._identifier else "")
+
+    def _copy_identifier(self):
+        QApplication.clipboard().setText(self._identifier)
+
+
 def _value_label() -> QLabel:
     """A wrapped, selectable value. Its text never widens the dock: a long
     value wraps instead of pushing the map aside."""
@@ -1980,14 +2017,17 @@ def _value_label() -> QLabel:
 
 
 def _detail_rows(
-    layout: QBoxLayout, fields: tuple[tuple[str, str], ...]
+    layout: QBoxLayout,
+    fields: tuple[tuple[str, str], ...],
+    *,
+    identifiers: tuple[str, ...] = (),
 ) -> tuple[QFormLayout, dict[str, QLabel]]:
     """Add one label-value row per (key, caption) of ``fields`` to ``layout``.
     Returns the form and each row's value label by key."""
     form = QFormLayout()
     labels = {}
     for key, caption in fields:
-        labels[key] = _value_label()
+        labels[key] = IdentifierLabel() if key in identifiers else _value_label()
         form.addRow(caption, labels[key])
     layout.addLayout(form)
     return form, labels
