@@ -1224,6 +1224,7 @@ class ReviewPanel(QDockWidget):
         """Stop using the road map tools, canvas hooks, and status bar, before unloading."""
         if self.zone is not None and self.zone.active_preview == GRAPH_PREVIEW:
             self.zone.leave_preview()
+        self._graph.dispose()
         app = QApplication.instance()
         if isinstance(app, QApplication):
             try:

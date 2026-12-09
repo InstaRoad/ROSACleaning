@@ -109,6 +109,13 @@ class GraphPreview:
         self.key = None
         self.legend.hide()
 
+    def dispose(self):
+        """Release the legend widget when the plugin unloads."""
+        self.close()
+        if self.legend is not None:
+            self.legend.deleteLater()
+            self.legend = None
+
     @staticmethod
     def _tile_key(zone, chip):
         return (zone.gpkg, chip["tile_fid"]) if zone is not None and chip else None
