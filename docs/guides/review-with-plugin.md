@@ -41,7 +41,7 @@ The panel has these parts, from top to bottom:
 - **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The four view buttons. See [Switch the view](#switch-the-view).
 - **Snapping.** Shows **Snapping on** or **Snapping off**. Click it to turn the project's snapping on or off.
-- **Undo.** **Undo** and **Redo** are greyed out. They are coming later.
+- **Undo.** **Undo (`Z`)** and **Redo (`Shift+Z`)** take back the panel's last action and put it in again. See [Saving and undo](#saving-and-undo).
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
 - **Message line.** What the last key did, or why it was refused, in red.
 
@@ -166,7 +166,7 @@ Every kept tile is cut into 16 chips, 4 across and 4 down, stored in the **Chips
 
 Chips go in tile order, row by row from the zone's north-west corner. Inside a tile they are numbered 1 to 16 from its north-west corner, row by row, and each shows its number on the map. The panel shows where you are, for example `Tile r2c3, chip 7 of 16 (not reviewed). 41/640 chips reviewed.`.
 
-Pressing `H` again on a reviewed chip unmarks only the chip (`Chip 7 unmarked.`). Flags and proposals inside it stay as they were; to restore a rejected proposal, select it and click **Undo fix**.
+Pressing `H` again on a reviewed chip unmarks only the chip (`Chip 7 unmarked.`). Flags and proposals inside it stay as they were. To take back the whole chip mark, with the flags it reviewed and the proposals it rejected, press `Z` straight after it.
 
 !!! note "Screenshot: a tile cut into 16 chips, the first few washed green as reviewed"
 
@@ -275,8 +275,10 @@ When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, o
 | `[` | Any | Previous chip, zooms to it and outlines it in yellow |
 | `H` | Any | Mark the current chip reviewed (closing its unreviewed flags and rejecting pending proposals), or unmark the chip. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
 | `]` | Any | Next chip, zooms to it and outlines it in yellow |
+| `Z` | Any | Undo the panel's last action. See [Saving and undo](#saving-and-undo) |
+| `Shift+Z` | Any | Redo the last action you undid |
 
-Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G` and `J` do nothing. No key uses Ctrl, Alt or Shift yet, so QGIS gets those.
+Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G` and `J` do nothing. No key uses Ctrl, Alt or Meta, so QGIS gets those, and ++ctrl+z++ stays QGIS's undo.
 
 ### The keys need the panel to have focus
 
@@ -328,14 +330,29 @@ Copying goes straight through the review service, so the panel saves your unsave
 
 Before it writes each flag action or chip review, the panel saves every unsaved edit on the zone's layers. The layers stay in edit mode. After the write, the panel reloads the layers, so an accepted connector shows as a road, and a reviewed chip turns green, at once. You can edit between items without pressing **Save Layer Edits**.
 
-!!! warning "An action clears undo history"
-    Saving clears QGIS's undo history for those layers. After an action, Ctrl+Z cannot undo an edit you made before it.
+There are two undos, and each takes back only its own changes:
+
+| Undo | Takes back | Where it works |
+| --- | --- | --- |
+| ++ctrl+z++ | Your hand edits in a layer: cuts, deletes and keeps from the road tools, drawn roads, attribute changes | Anywhere in QGIS, while the edit is unsaved |
+| `Z`, or the **Undo** button | The panel's actions: Apply fix, Reject, Mark or unmark reviewed, Undo fix, a chip mark or unmark, and Copy to labels | While the panel has focus |
+
+!!! warning "An action clears QGIS's undo history"
+    Saving clears QGIS's undo history for those layers. After an action, Ctrl+Z cannot undo an edit you made before it, and `Z` cannot either: it takes back only the panel's own actions.
 
 If QGIS cannot save your edits, the panel writes nothing and shows QGIS's errors in red. The panel saves layer by layer, so one layer can be saved before another fails.
 
 Every write records your computer account's full name as the annotator. If the account has no full name, the panel refuses to write and says so. [Setup](setup.md) shows how to set one.
 
-To undo a fix:
+To take back the panel's last action, press `Z` or click **Undo**. The button names the action, for example **Undo: chip 7 reviewed**, and is greyed when there is nothing to undo. Press `Z` again for the action before it. `Shift+Z`, or **Redo**, puts the last undone action back. A new action clears what you could redo.
+
+Undo puts every row the action wrote back as it was: the roads, the flag's or chip's **reviewed** and annotator, and the logs. Then the panel goes back to that flag or chip.
+
+The panel refuses an undo, writes nothing and names the rows when you changed one of them after the action, for example `Cannot undo apply fix on #12: label 341 changed since, by hand or in QGIS. Nothing was written.` Undo that hand edit with Ctrl+Z, or set the row back yourself, then press `Z` again.
+
+The panel's undo history lasts until you open another zone, switch the road label base or restart QGIS. It is not saved in the zone.
+
+To undo the fix of an older flag, without undoing the actions after it:
 
 1. Pick the item in the jump list, or press `,` until you reach it. Or select the flag on the map, or right-click it and choose **Select flag #N**.
 2. Click **Undo fix**.

@@ -16,7 +16,7 @@ Explainers cover how a feature works and why. They are not usage manuals, API re
 | [zone-migration.md](zone-migration.md) | How `migrate-zones` rebuilds an annotator's zones with the current code and carries their labels, reviewed chips and reviewed flags over from the old packages |
 | [detectors.md](detectors.md) | How `detect` runs model-agnostic detectors over zone packages and writes their flags |
 | [review-queue.md](review-queue.md) | How the review core steps an annotator through a zone's proposals, flags and chips, applies each flag's fix or rejects a proposal, marks flags and chips reviewed in the zone GeoPackage, and undoes a fix. Also covers filters, hidden detectors, resuming, and what `progress` reports |
-| [review-plugin.md](review-plugin.md) | How the QGIS plugin docks the review queue, drives the review core through the review service, and keeps QGIS's unsaved edits and the core's writes from overwriting each other |
+| [review-plugin.md](review-plugin.md) | How the QGIS plugin docks the review queue, drives the review core through the review service, undoes and redoes the service's writes, and keeps QGIS's unsaved edits and the core's writes from overwriting each other |
 | [zone-assignment.md](zone-assignment.md) | How `assign-zones` splits the zones between annotators and picks the shared test zones |
 
 ## Writing one
