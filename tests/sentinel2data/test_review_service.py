@@ -805,6 +805,90 @@ def test_go_to_jumps_to_any_item_and_refuses_one_outside_the_queue(zone):
     assert (refused_answer["ok"], refused_answer["error_type"]) == (False, "ValueError")
 
 
+def test_select_flag_makes_any_queued_flag_current_and_refuses_one_outside(zone):
+    queue = review.build_queue(zone)
+    proposal = next(i for i in queue if i.kind == "proposal")
+    stub = flag_of_type(zone, "stub")
+
+    for target in (stub, proposal):
+        answer = ask(zone, "select_flag", fid=target.fid)
+        assert answer["state"]["item"]["fid"] == target.fid
+        assert answer["state"]["item"]["kind"] == target.kind
+
+    filtered = handle(
+        {
+            "op": "select_flag",
+            "gpkg": str(zone),
+            "fid": stub.fid,
+            "filter": {"kind": "proposal"},
+        }
+    )
+    assert (filtered["ok"], filtered["error_type"]) == (False, "ValueError")
+    unknown = handle({"op": "select_flag", "gpkg": str(zone), "fid": 999999})
+    assert (unknown["ok"], unknown["error_type"]) == (False, "ValueError")
+
+
+def test_state_roads_gives_a_flags_label_fids_or_its_proposal_row(
+    zone, zones, shared_synthetic_zone
+):
+    flags = read(zone, "flags")
+    labels = read(zone, "labels")
+
+    # Proposal: its proposal_fid row, and empty once Reject removes that row.
+    proposal = next(i for i in review.build_queue(zone) if i.kind == "proposal")
+    proposal_fid = int(flags.loc[proposal.fid, "proposal_fid"])
+    assert ask(zone, "select_flag", fid=proposal.fid)["state"]["roads"] == [
+        proposal_fid
+    ]
+    rejected = ask(zone, "reject", fid=proposal.fid, annotator="Thandi", stay=True)[
+        "state"
+    ]
+    assert rejected["roads"] == []
+
+    # Duplicate flag (two raw_ids): all label rows for both raw_ids.
+    duplicate = flag_of_type(zone, "duplicate")
+    dup_raw_ids = [
+        raw_id_of(zones, g)
+        for g in shared_synthetic_zone.cases["near_duplicate"].geometries
+    ]
+    expected_dup = sorted(labels.index[labels["raw_id"].isin(dup_raw_ids)].tolist())
+    assert len(expected_dup) == 2
+    assert ask(zone, "select_flag", fid=duplicate.fid)["state"]["roads"] == expected_dup
+
+    # Split road: a raw road cut into two label rows returns both label fids.
+    stub = flag_of_type(zone, "stub")
+    stub_road = shared_synthetic_zone.cases["dangling_stub"].geometries[1]
+    stub_raw_id = raw_id_of(zones, stub_road)
+    (stub_fid,) = labels.index[labels["raw_id"] == stub_raw_id]
+    with review._writing(zone) as con:
+        cols = [c for c in labels.columns if c != "geometry"]
+        geom_col = review.gpkg_geometry.column(con, "labels")
+        row = con.execute(
+            f'SELECT "{geom_col}", {", ".join(cols)} FROM labels WHERE fid = ?',
+            (int(stub_fid),),
+        ).fetchone()
+        con.execute(
+            f'INSERT INTO labels ("{geom_col}", {", ".join(cols)}) '
+            f"VALUES ({', '.join('?' * (len(cols) + 1))})",
+            row,
+        )
+    split_fids = sorted(
+        read(zone, "labels")
+        .index[read(zone, "labels")["raw_id"] == stub_raw_id]
+        .tolist()
+    )
+    assert len(split_fids) == 2
+    assert ask(zone, "select_flag", fid=stub.fid)["state"]["roads"] == split_fids
+
+    # Flag with no raw_ids and no proposal, and an empty filtered queue: no roads.
+    no_roads = add_additional_reference_road_flag(
+        zone, labels.geometry.iloc[0].buffer(15.0).envelope
+    )
+    assert ask(zone, "select_flag", fid=no_roads)["state"]["roads"] == []
+    empty = ask(zone, "state", filter={"flag_type": "invalid_car_reference_road"})
+    assert empty["state"]["item"] is None and empty["state"]["roads"] == []
+
+
 # The fix line
 
 

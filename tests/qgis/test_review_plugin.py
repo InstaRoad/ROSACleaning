@@ -17,8 +17,9 @@ from qgis.core import (
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
-from qgis.gui import QgsDualView, QgsMapCanvas
-from qgis.PyQt.QtCore import QSize, Qt
+from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent
+from qgis.PyQt.QtCore import QPoint, QSize, Qt
+from qgis.PyQt.QtGui import QMouseEvent
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import (
     QAction,
@@ -26,10 +27,11 @@ from qgis.PyQt.QtWidgets import (
     QDockWidget,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QPushButton,
 )
 from rosa_review_queue.client import ReviewClient
-from rosa_review_queue.panel import CHIP_REVIEWED, LAYOUT_SETTING, ReviewPanel
+from rosa_review_queue.panel import LAYOUT_SETTING, ReviewPanel
 from rosa_review_queue.zone import (
     CHIPS,
     FLAG_AREAS,
@@ -594,98 +596,7 @@ def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_t_g_j_do_nothing(
     assert (fid, 1, panel.annotator) in flags()
 
 
-# --- Mark on map and chips --------------------------------------------------
-
-
-def current(panel):
-    item = panel.state["item"]
-    return item["kind"], item["fid"], item["reviewed"]
-
-
-def pending_point_flags(panel, project):
-    queued = {e[1] for e in panel.state["items"] if e[0] == "flag" and not e[3]}
-    return [f for f in project.mapLayer(FLAG_POINTS).getFeatures() if f.id() in queued]
-
-
-def point_in_chip(zone, chip_fid):
-    """A point inside chip ``chip_fid`` that Mark on map takes for the chip,
-    clear of its flags."""
-    box = zone.project.mapLayer(CHIPS).getFeature(chip_fid).geometry().boundingBox()
-    shares = (0.05, 0.2, 0.4, 0.5, 0.6, 0.8, 0.95)
-    return next(
-        p
-        for p in (
-            QgsPointXY(
-                box.xMinimum() + box.width() * i, box.yMinimum() + box.height() * j
-            )
-            for i in shares
-            for j in shares
-        )
-        if zone.item_at(p, 1.0) is None and zone.chip_at(p) == chip_fid
-    )
-
-
-def test_a_flag_or_chip_clicked_on_the_map_is_acted_on_where_it_is(
-    project, zone, canvas, panel
-):
-    first, second = pending_point_flags(panel, project)[:2]
-    at = first.geometry().asPoint()
-    canvas.setExtent(
-        QgsRectangle(at.x() - 300, at.y() - 300, at.x() + 300, at.y() + 300)
-    )
-    view = canvas.extent()
-    panel.mark()
-    assert canvas.mapTool() is panel.tools["M"]
-    assert {
-        k: [a.text() for a in panel.action_menu(k).actions()]
-        for k in ("flag", "proposal")
-    } == {
-        "flag": ["Apply fix (A)", "Mark reviewed (V)"],
-        "proposal": ["Apply fix (A)", "Reject (X)", "Mark reviewed (V)"],
-    }
-    first_chip = panel.state["chip"]
-    assert [a.text() for a in panel.action_menu(None, first_chip["fid"]).actions()] == [
-        "Mark chip reviewed (H)"
-    ]
-
-    # Picked from the menu: reviewed, still the current item, map unmoved.
-    panel._choose = lambda *_: "V"
-    panel._mark_at(at)
-    assert current(panel) == ("flag", first.id(), True)
-    assert panel.message.text().startswith(f"#{first.id()}: reviewed toggled")
-    assert canvas.extent() == view
-
-    # Menu closed: the flag is picked but not reviewed, and its key acts.
-    panel._choose = lambda *_: None
-    panel._mark_at(second.geometry().asPoint())
-    assert current(panel) == ("flag", second.id(), False)
-    panel.act("A")
-    assert current(panel) == ("flag", second.id(), True)
-    assert canvas.extent() == view
-    assert sorted(
-        stored(
-            zone,
-            "SELECT fid, reviewed, annotator FROM flags WHERE fid IN (?, ?)",
-            first.id(),
-            second.id(),
-        )
-    ) == sorted(
-        [
-            (first.id(), 1, panel.annotator),
-            (second.id(), 1, panel.annotator),
-        ]
-    )
-
-    # A click inside a chip, away from its flags, marks the chip reviewed
-    # without moving the map.
-    panel._choose = lambda *_: CHIP_REVIEWED
-    panel._mark_at(point_in_chip(zone, first_chip["fid"]))
-    assert panel.state["chip"]["fid"] == first_chip["fid"]
-    assert panel.state["chip"]["reviewed"] is True
-    assert canvas.extent() == view
-    # A move goes back to the queue's own walk.
-    panel.act(".")
-    assert panel._picked is None
+# --- chips ------------------------------------------------------------------
 
 
 def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
@@ -1129,3 +1040,289 @@ def test_typing_in_the_search_fields_does_not_run_panel_keys(window, panel, qgis
         QTest.keyClicks(field, "1,.")
     assert panel.search.text() == "1,." and panel.paste.toPlainText() == "1,."
     assert shown(panel.zone.project) == before and fired == []
+
+
+# --- selection following and right-click context menu -----------------------
+
+
+def expected_roads(zone, fid: int) -> list[int]:
+    """The labels fids belonging to flag ``fid``, read straight from the gpkg."""
+    ((raw_ids, proposal_fid),) = stored(
+        zone, "SELECT raw_ids, proposal_fid FROM flags WHERE fid = ?", fid
+    )
+    if proposal_fid is not None:
+        return [
+            r
+            for (r,) in stored(
+                zone, "SELECT fid FROM labels WHERE fid = ?", proposal_fid
+            )
+        ]
+    if not raw_ids or not str(raw_ids).strip():
+        return []
+    ids = [int(r) for r in str(raw_ids).split(",")]
+    placeholders = ", ".join("?" * len(ids))
+    return [
+        r
+        for (r,) in stored(
+            zone,
+            f"SELECT fid FROM labels WHERE raw_id IN ({placeholders}) ORDER BY fid",
+            *ids,
+        )
+    ]
+
+
+def add_area_flag(project, zone, panel, label_row):
+    """Insert a missing_reference_road area flag covering ``label_row`` and
+    reload the queue so the test always has an area flag on FLAG_AREAS."""
+    areas = project.mapLayer(FLAG_AREAS)
+    feat = QgsFeature(areas.fields())
+    feat.setGeometry(
+        QgsGeometry.fromRect(label_row.geometry().boundingBox().buffered(15))
+    )
+    feat["flag_key"] = f"test:missing_reference_road:{label_row['raw_id']}@0,0"
+    feat["type"] = "missing_reference_road"
+    feat["detector"] = "missing_reference_road"
+    feat["source"] = "reference"
+    feat["raw_ids"] = str(label_row["raw_id"])
+    feat["reviewed"] = False
+    ok, added = areas.dataProvider().addFeatures([feat])
+    assert ok
+    areas.reload()
+    panel.refresh()
+    return added[0].id()
+
+
+def test_selecting_one_flag_on_a_flags_layer_follows_it_and_selects_its_roads(
+    project, zone, labels, canvas, panel, qgis_app
+):
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_areas = project.mapLayer(FLAG_AREAS)
+
+    # Initial selection on bind: a proposal, so its proposal row is selected in Labels.
+    first = panel.state["item"]
+    assert first["kind"] == "proposal"
+    assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, first["fid"])
+
+    # Pick a non-proposal point flag with roads and an area flag with roads.
+    point_flags = [
+        f.id()
+        for f in flag_points.getFeatures()
+        if f.id() != first["fid"] and expected_roads(zone, f.id())
+    ]
+    assert len(point_flags) >= 2
+    area_fids = [f.id() for f in flag_areas.getFeatures()]
+    if area_fids:
+        area_fid = area_fids[0]
+    else:
+        area_fid = add_area_flag(project, zone, panel, long_kept_road(labels))
+
+    view = canvas.extent()
+
+    # Selecting one point flag makes it current and selects its rows in Labels,
+    # without moving the map.
+    flag_points.selectByIds([point_flags[0]])
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == point_flags[0]
+    assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, point_flags[0])
+    assert canvas.extent() == view
+
+    # Selecting one area flag while a point flag was current switches cleanly
+    # to the area flag and selects its roads in Labels.
+    flag_areas.selectByIds([area_fid])
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == area_fid
+    assert selected(project, *FLAG_LAYERS) == [area_fid]
+    assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, area_fid)
+    assert canvas.extent() == view
+
+    # Selecting several flags leaves the selected flag as it was.
+    flag_points.selectByIds(point_flags[:2])
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == area_fid
+
+    # Clearing selection leaves the selected flag as it was.
+    flag_points.removeSelection()
+    flag_areas.removeSelection()
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == area_fid
+
+
+def context_menu_at(canvas, point: QgsPointXY) -> QMenu:
+    """Populate a right-click menu at map coordinate ``point`` through
+    QGIS's ``contextMenuAboutToShow`` hook."""
+    pixel = canvas.getCoordinateTransform().transform(point)
+    event = QgsMapMouseEvent(
+        canvas,
+        QMouseEvent.Type.MouseButtonRelease,
+        QPoint(round(pixel.x()), round(pixel.y())),
+        Qt.MouseButton.RightButton,
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    menu = QMenu()
+    canvas.contextMenuAboutToShow.emit(menu, event)
+    return menu
+
+
+def menu_labels(menu: QMenu) -> list[str]:
+    return [a.text() for a in menu.actions() if not a.isSeparator()]
+
+
+def trigger_menu(canvas, point: QgsPointXY, label: str, qgis_app):
+    menu = context_menu_at(canvas, point)
+    action = next(a for a in menu.actions() if a.text() == label)
+    action.trigger()
+    qgis_app.processEvents()
+
+
+def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    qgis_app.processEvents()
+    canvas.setCurrentLayer(labels)
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_areas = project.mapLayer(FLAG_AREAS)
+
+    # Proposal on FLAG_POINTS (currently selected on bind).
+    proposal = panel.state["item"]
+    assert proposal["kind"] == "proposal"
+    proposal_fid = proposal["fid"]
+    (proposal_row,) = stored(
+        zone, "SELECT proposal_fid FROM flags WHERE fid = ?", proposal_fid
+    )[0]
+    proposal_pt = flag_points.getFeature(proposal_fid).geometry().asPoint()
+
+    # Non-proposal point flag with roads (a stub).
+    stub_fid = next(
+        e[1] for e in panel.state["items"] if e[0] == "flag" and e[2] == "stub"
+    )
+    stub_pt = flag_points.getFeature(stub_fid).geometry().asPoint()
+
+    # Non-proposal area flag on FLAG_AREAS whose road lies wholly inside it.
+    area_road = long_kept_road(labels)
+    area_fid = add_area_flag(project, zone, panel, area_road)
+    area_box = flag_areas.getFeature(area_fid).geometry().boundingBox()
+    point_geoms = [f.geometry() for f in flag_points.getFeatures()]
+    area_pt = max(
+        (
+            QgsPointXY(x, y)
+            for x in (
+                area_box.xMinimum() + 2,
+                area_box.center().x(),
+                area_box.xMaximum() - 2,
+            )
+            for y in (
+                area_box.yMinimum() + 2,
+                area_box.center().y(),
+                area_box.yMaximum() - 2,
+            )
+        ),
+        key=lambda pt: min(
+            g.distance(QgsGeometry.fromPointXY(pt)) for g in point_geoms
+        ),
+    )
+
+    def center_on(pt: QgsPointXY):
+        canvas.setExtent(
+            QgsRectangle(pt.x() - 300, pt.y() - 300, pt.x() + 300, pt.y() + 300)
+        )
+        qgis_app.processEvents()
+        return canvas.extent()
+
+    # Point flag: Select flag #N, Apply fix, Mark reviewed (with Labels active).
+    view = center_on(stub_pt)
+    assert canvas.currentLayer() is labels
+    assert menu_labels(context_menu_at(canvas, stub_pt)) == [
+        f"Select flag #{stub_fid}",
+        "Apply fix",
+        "Mark reviewed",
+    ]
+    trigger_menu(canvas, stub_pt, f"Select flag #{stub_fid}", qgis_app)
+    assert panel.state["item"]["fid"] == stub_fid
+    assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, stub_fid)
+    assert canvas.extent() == view
+
+    trigger_menu(canvas, stub_pt, "Mark reviewed", qgis_app)
+    assert panel.state["item"]["fid"] == stub_fid
+    assert panel.state["item"]["reviewed"] is True
+    assert canvas.extent() == view
+    assert menu_labels(context_menu_at(canvas, stub_pt)) == [
+        f"Select flag #{stub_fid}",
+        "Apply fix",
+        "Unmark reviewed",
+    ]
+    trigger_menu(canvas, stub_pt, "Unmark reviewed", qgis_app)
+    assert panel.state["item"]["reviewed"] is False
+    assert canvas.extent() == view
+
+    trigger_menu(canvas, stub_pt, "Apply fix", qgis_app)
+    assert panel.state["item"]["fid"] == stub_fid
+    assert panel.state["item"]["reviewed"] is True
+    assert panel.state["item"]["fix_applied"] is True
+    assert canvas.extent() == view
+
+    # Area flag: Select flag #N, Apply fix, Mark reviewed.
+    view = center_on(area_pt)
+    assert canvas.currentLayer() is labels
+    assert menu_labels(context_menu_at(canvas, area_pt)) == [
+        f"Select flag #{area_fid}",
+        "Apply fix",
+        "Mark reviewed",
+    ]
+    trigger_menu(canvas, area_pt, f"Select flag #{area_fid}", qgis_app)
+    assert panel.state["item"]["fid"] == area_fid
+    assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, area_fid)
+    assert canvas.extent() == view
+
+    trigger_menu(canvas, area_pt, "Apply fix", qgis_app)
+    assert panel.state["item"]["fid"] == area_fid
+    assert panel.state["item"]["fix_applied"] is True
+    assert canvas.extent() == view
+
+    # Proposal: Select flag #N, Apply fix, Reject, Mark reviewed.
+    view = center_on(proposal_pt)
+    assert canvas.currentLayer() is labels
+    assert menu_labels(context_menu_at(canvas, proposal_pt)) == [
+        f"Select flag #{proposal_fid}",
+        "Apply fix",
+        "Reject",
+        "Mark reviewed",
+    ]
+    trigger_menu(canvas, proposal_pt, "Reject", qgis_app)
+    assert panel.state["item"]["fid"] == proposal_fid
+    assert panel.state["item"]["rejected"] is True
+    assert stored(zone, "SELECT status FROM labels WHERE fid = ?", proposal_row) == []
+    assert labels.selectedFeatureIds() == []
+    assert canvas.extent() == view
+
+    trigger_menu(canvas, proposal_pt, "Apply fix", qgis_app)
+    assert panel.state["item"]["fid"] == proposal_fid
+    assert panel.state["item"]["fix_applied"] is True
+    assert stored(zone, "SELECT status FROM labels WHERE fid = ?", proposal_row) == [
+        ("added",)
+    ]
+    assert labels.selectedFeatureIds() == [proposal_row]
+    assert canvas.extent() == view
+
+    # Empty space away from all flags adds no entries.
+    far = QgsPointXY(proposal_pt.x() - 10_000, proposal_pt.y() - 10_000)
+    center_on(far)
+    assert menu_labels(context_menu_at(canvas, far)) == []
+
+
+def test_mark_on_map_and_m_key_are_gone(window, canvas, panel, qgis_app):
+    assert not hasattr(panel, "mark_button")
+    assert not hasattr(panel, "mark")
+    assert not hasattr(panel, "action_menu")
+    assert "M" not in panel.tools
+    assert not hasattr(panel.zone, "item_at")
+
+    fired = window_shortcuts(window, "M")
+    before_tool = canvas.mapTool()
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_M)
+    qgis_app.processEvents()
+    assert fired == ["M"]
+    assert canvas.mapTool() is before_tool

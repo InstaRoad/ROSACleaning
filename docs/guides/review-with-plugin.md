@@ -36,7 +36,7 @@ The panel has these parts, from top to bottom:
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** Where you are in the chip sweep, and the **Previous chip**, **Chip done** and **Next chip** buttons. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The filters, any hidden detectors, the jump list, the item's place in the queue, for example "Item 4 of 37", progress, the buttons that move through the queue, and **Reload queue**.
-- **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and tile **Reviewed** buttons, **Undo fix**, the tile note field and **Mark on map**.
+- **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and tile **Reviewed** buttons, **Undo fix** and the tile note field.
 - **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The four view buttons. See [Switch the view](#switch-the-view).
@@ -47,7 +47,7 @@ The panel has these parts, from top to bottom:
 
 The sections scroll. The focus bar and the message line stay in view.
 
-For each item, the map zooms to it and selects it. A flag gets a 50 m margin on every side. A tile fills the view. A selected area flag or tile is drawn as a yellow outline with no fill, so you can see the imagery inside it.
+For each item, the map zooms to it and selects it. For a flag, the panel also selects the flag's roads in **Labels**, the rows of its `raw_ids` or its proposal row. The **Labels** attribute table and the road tools then point at them. A flag gets a 50 m margin on every side. A tile fills the view. A selected area flag or tile is drawn as a yellow outline with no fill, so you can see the imagery inside it.
 
 !!! note "Screenshot: QGIS with a zone project open and the review queue panel docked on the right"
 
@@ -56,7 +56,7 @@ For each item, the map zooms to it and selects it. A flag gets a 50 m margin on 
 The **Layout** section has two buttons:
 
 - **Tabs** makes the panel one tab among the other panels on the right of the QGIS window, such as **Identify Results** and **Layer Styling**. The panel takes the full height.
-- **Split** opens the **Labels** attribute table docked below the panel. The table is set to **Show Selected Features**, so it lists only the roads you have selected, for example a piece you picked with `P`. The other panels on the right become tabs behind the review panel.
+- **Split** opens the **Labels** attribute table docked below the panel. The table is set to **Show Selected Features**, so it lists the selected flag's roads, or a piece you picked with `P`. The other panels on the right become tabs behind the review panel.
 
 The table in **Split** is QGIS's own attribute table, with its toolbar. You can edit a road's attributes in it. Your own settings for new attribute tables stay as they were.
 
@@ -129,25 +129,30 @@ If the panel says the project has no map theme, the zone was packaged before the
 
 !!! note "Screenshot: the same place in the NGI aerial view and in the Final preview"
 
-## Mark items on the map
+## Select and act on flags from the map
 
-To work through a zone tile by tile instead of in queue order, act on each item where you see it on the map.
+You can work with QGIS's own map tools and keep **Labels** as the active layer.
 
-1. Press `M`, or click **Mark on map**.
-2. Click a flag on the map. A menu of its actions opens at the mouse: **Apply fix** and **Mark reviewed** for a flag, or **Apply fix**, **Reject** and **Mark reviewed** for a proposal.
-3. Pick one. It is written exactly as if you had pressed its key.
+### Follow a flag selected in QGIS
 
-The map stays where it is. The panel stays on the item you marked and says, for example, "#12: reviewed toggled." A reviewed flag turns grey and faint, so the flags left in the tile keep their colour. Click the next flag.
+When you select one flag on either Flags layer, with **Select Features by Area or Single Click**, the Flags attribute table or **Identify Features**, that flag becomes the panel's selected flag without moving the map. The panel also selects the flag's roads in **Labels**, so the **Labels** attribute table and the road tools point at them.
 
-When the tile's flags are done, click inside the tile away from its flags and pick **Reviewed**. A click inside an area flag picks that flag, not the tile.
+Selecting several flags, or clearing the selection, leaves the panel's selected flag as it was.
 
-Press Esc to close the menu without acting. The item you clicked stays the current one, and its keys and buttons still act on it without moving the map. Use this for an `additional_reference_road` flag with no proposal: press `L` to draw the road, then press `A`. **Undo fix** works on it too.
+### Right-click menu
 
-A flag the queue leaves out cannot be marked, and the panel says why: its detector is hidden, or a filter excludes it. To leave the map tool, choose another, such as **Pan Map**.
+With **Labels** or any other layer active, right-click a flag on the map. QGIS adds the flag nearest the cursor within its vertex search radius to the canvas menu. A point flag wins over an area flag, and a smaller area flag wins over a larger one:
 
-The queue order still works alongside it. `,`, `.`, `B`, `F` and the jump list return to it, and actions after that move on and zoom as usual.
+- **Select flag #N.** Makes that flag the panel's selected flag and selects its roads in **Labels**, without moving the map.
+- **Apply fix.** Applies the flag's fix and marks it reviewed.
+- **Reject.** On a proposal, removes the proposed road and marks the flag reviewed.
+- **Mark reviewed** or **Unmark reviewed.** Toggles the flag's reviewed state without changing a road.
 
-!!! note "Screenshot: the action menu open over a flag, with reviewed flags grey around it"
+Every action from the right-click menu leaves the map where it is and keeps the panel on that flag. A reviewed flag turns grey and faint, so the flags left around it keep their colour. A flag hidden by a filter or a hidden detector does not appear in the menu.
+
+QGIS shows this right-click menu with **Pan Map** and **Select Features by Area or Single Click**. It does not show it with **Identify Features** or **Select Features by Polygon**.
+
+!!! note "Screenshot: the map right-click menu open over a flag, with reviewed flags grey around it"
 
 ## Check tiles chip by chip
 
@@ -156,14 +161,13 @@ The **Chips** buttons cut every kept tile into 16 chips, 4 across and 4 down, an
 The chips are a viewing aid, separate from the review. Marking a chip done does not mark its tile reviewed, act on a flag or move the queue. They are saved in their own file, `<zone>_chips.gpkg`, beside the zone GeoPackage in the version folder, `cdngi/` or `overture/`. It is never in the zone GeoPackage. Each version has its own chips.
 
 1. Press `H`, or click **Chip done**. The first time, the panel writes the chips file, adds a **Chips** layer to the project, and zooms to the first chip not done. It marks nothing yet.
-2. Check the chip. Fix what you find, and act on its flags with `M`, which leaves the map where it is.
+2. Check the chip. Fix what you find, and right-click its flags to act on them without moving the map.
 3. Press `H`. The chip is marked done and gets a see-through green fill, and the panel zooms to the next chip.
 
 Chips go in the queue's tile order, row by row from the zone's north-west corner. Inside a tile they are numbered 1 to 16 from its north-west corner, row by row, and each shows its number on the map. `J` goes to the next chip and `G` to the previous one, without marking. The panel shows where you are, for example "On chip 7 of 16 in tile r2c3, not done. 41/640 chips done."
 
 When the last chip of a tile is done, mark the tile itself reviewed with `T` as before, if you want it counted in the queue's progress.
 
-To mark one chip without stepping to it, press `M` and click the chip away from flags. The menu offers **Chip done**, or **Chip not done** on a chip already done, above the tile's own **Reviewed**. A chip choice leaves the map and the queue where they are.
 
 The chips file is saved the moment you mark a chip. Save the project once to keep the **Chips** layer in it. Otherwise, the panel adds the layer again the next time you open the zone.
 
@@ -286,7 +290,6 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `B` | Any | Back to the nearest earlier item that is not done |
 | `F` | Any | Forward to the nearest later item that is not done |
 | `1` `2` `3` `4` | Any | Switch the view. See [Switch the view](#switch-the-view) |
-| `M` | Any | Mark on map: click a flag or kept tile, then pick an action. See [Mark items on the map](#mark-items-on-the-map) |
 | `H` | Any | Chip done, then on to the next chip. The first press shows the first chip not done. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
 | `J` | Any | Next chip, without marking |
 | `G` | Any | Previous chip, without marking |
@@ -343,7 +346,7 @@ Every write records your computer account's full name as the annotator. If the a
 
 To undo a fix:
 
-1. Pick the item in the jump list, or press `,` until you reach it. Or press `M` and click it on the map.
+1. Pick the item in the jump list, or press `,` until you reach it. Or select the flag on the map, or right-click it and choose **Select flag #N**.
 2. Click **Undo fix**.
 
 A road the fix deleted comes back, and a connector you accepted turns back into a proposal. A proposal you rejected comes back too. A road you edited in QGIS after the fix keeps your edit. A road another flag's fix also deleted stays deleted. The flag stays reviewed. Press `V` to unmark it.
@@ -352,6 +355,6 @@ A road the fix deleted comes back, and a connector you accepted turns back into 
 
 `,`, `.`, `B`, `F` and the jump list write nothing.
 
-After an action, the panel goes to the next item that is not reviewed. The exception is an item you marked on the map, where the panel stays. After the last one, the panel goes to the first item that is not reviewed, or says that every item is done.
+After an action, the panel goes to the next item that is not reviewed. The exception is an action from the map's right-click menu, where the panel stays on that flag and the map does not move. After the last one, the panel goes to the first item that is not reviewed, or says that every item is done.
 
 On the map, a reviewed flag is grey and faint, and its label reads, for example, "#12 stub · reviewed".

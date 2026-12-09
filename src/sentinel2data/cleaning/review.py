@@ -660,6 +660,48 @@ def go_to(
     return item
 
 
+def select_flag(gpkg, fid: int, queue_filter: QueueFilter | None = None) -> FlagItem:
+    """Make the queued flag with ``fid`` (proposal or plain flag) the current
+    item and store it as the position. Refuses a flag not in the (filtered)
+    queue."""
+    queue = snapshot(gpkg).queue(queue_filter)
+    item = next((i for i in queue if isinstance(i, FlagItem) and i.fid == fid), None)
+    if item is None:
+        raise ValueError(f"no flag with fid {fid} in this queue")
+    _store_position(gpkg, item)
+    return item
+
+
+def flag_roads(gpkg, fid: int) -> tuple[int, ...]:
+    """Labels fids belonging to flag ``fid``: its ``proposal_fid`` row when it
+    is a proposal (if still present in labels), otherwise every label row
+    whose ``raw_id`` is listed in ``raw_ids``, ordered by fid."""
+    with closing(sqlite3.connect(gpkg)) as con:
+        row = con.execute(
+            f'SELECT raw_ids, proposal_fid FROM "{FLAGS_LAYER}" WHERE fid = ?',
+            (int(fid),),
+        ).fetchone()
+        if row is None:
+            return ()
+        raw_ids_text, proposal_fid = row
+        if proposal_fid is not None:
+            found = con.execute(
+                f'SELECT fid FROM "{LABELS_LAYER}" WHERE fid = ?',
+                (int(proposal_fid),),
+            ).fetchone()
+            return (int(found[0]),) if found else ()
+        raw_ids = parse_raw_ids(raw_ids_text)
+        if not raw_ids:
+            return ()
+        placeholders = ", ".join("?" * len(raw_ids))
+        rows = con.execute(
+            f'SELECT fid FROM "{LABELS_LAYER}" WHERE raw_id IN ({placeholders}) '
+            "ORDER BY fid",
+            raw_ids,
+        ).fetchall()
+    return tuple(int(r) for (r,) in rows)
+
+
 # What fid search finds: kind -> (layer, the column it matches, the name a
 # refusal uses). ``raw`` matches ``raw_id``, the number the migrate-zones
 # report prints and the labels carry, not the raw_labels row's fid.

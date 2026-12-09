@@ -258,14 +258,25 @@ class Zone:
             node.setItemVisibilityChecked(checked)
         return True
 
-    def show(self, canvas, item: dict | None, zoom: bool = True):
+    def show(
+        self,
+        canvas,
+        item: dict | None,
+        zoom: bool = True,
+        roads: list[int] | None = None,
+    ):
         """Zoom ``canvas`` to the flag's extent and select its feature,
-        leaving which layers show to the annotator. With ``zoom`` False the
-        map stays where it is, for an item the annotator picked on it."""
+        leaving which layers show to the annotator. When ``roads`` is given,
+        select those fids in Labels so the attribute table and road tools
+        point at them. With ``zoom`` False the map stays where it is."""
         for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
                 layer.removeSelection()
+        if roads is not None:
+            labels = self.project.mapLayer(LABELS)
+            if isinstance(labels, QgsVectorLayer):
+                labels.selectByIds(list(roads))
         if item is None:
             return
         for layer_id in FLAG_LAYERS:
@@ -294,10 +305,10 @@ class Zone:
             canvas.setExtent(self._on_canvas(canvas, extent.buffered(margin)))
         canvas.refresh()
 
-    def item_at(self, point: QgsPointXY, tolerance: float) -> tuple[str, int] | None:
-        """The flag under ``point``, in the zone's CRS, as ``("flag", fid)``:
-        the nearest point flag within ``tolerance``, else the smallest area
-        flag within it."""
+    def flag_at(self, point: QgsPointXY, tolerance: float) -> int | None:
+        """The fid of the flag under ``point``, in the zone's CRS: the nearest
+        point flag within ``tolerance``, else the smallest area flag within it.
+        None when no flag lies within ``tolerance``."""
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(
             point.x() - tolerance,
@@ -306,7 +317,7 @@ class Zone:
             point.y() + tolerance,
         )
 
-        def within(layer_id, distance):
+        def within(layer_id):
             layer = self.project.mapLayer(layer_id)
             if not isinstance(layer, QgsVectorLayer):
                 return []
@@ -314,37 +325,14 @@ class Zone:
             return [
                 f
                 for f in layer.getFeatures(request)
-                if f.hasGeometry() and f.geometry().distance(here) <= distance
+                if f.hasGeometry() and f.geometry().distance(here) <= tolerance
             ]
 
-        if points := within(FLAG_POINTS, tolerance):
-            best = min(points, key=lambda f: (f.geometry().distance(here), f.id()))
-            return "flag", best.id()
-        if areas := within(FLAG_AREAS, tolerance):
-            return "flag", min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
+        if points := within(FLAG_POINTS):
+            return min(points, key=lambda f: (f.geometry().distance(here), f.id())).id()
+        if areas := within(FLAG_AREAS):
+            return min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
         return None
-
-    def chip_at(self, point: QgsPointXY) -> int | None:
-        """The fid of the chip holding ``point`` (in the zone's CRS), or None."""
-        layer = self.project.mapLayer(CHIPS)
-        if not isinstance(layer, QgsVectorLayer):
-            return None
-        here = QgsGeometry.fromPointXY(point)
-        request = QgsFeatureRequest().setFilterRect(here.boundingBox()).setNoAttributes()
-        hits = [
-            f.id()
-            for f in layer.getFeatures(request)
-            if f.hasGeometry() and f.geometry().distance(here) == 0
-        ]
-        return min(hits) if hits else None
-
-    def chip_reviewed(self, fid: int) -> bool:
-        """Whether chip ``fid`` is currently marked reviewed on the Chips layer."""
-        layer = self.project.mapLayer(CHIPS)
-        if not isinstance(layer, QgsVectorLayer):
-            return False
-        feat = layer.getFeature(fid)
-        return feat.isValid() and bool(feat["reviewed"])
 
     def zoom(self, canvas, extent: QgsRectangle):
         """Zoom ``canvas`` to ``extent``, given in the zone's CRS."""
