@@ -17,12 +17,15 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 | **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid and its type, then `reviewed` once someone has reviewed it, for example `#12 stub · reviewed`. The fid is the number the review panel names the flag by. |
 | **Flags (areas)** | Area flags from the reference source: `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`. | `additional_reference_road` is a red box, `missing_reference_road` a purple box and `invalid_car_reference_road` a brown box, each with a light fill. |
 | **Labels** | The layer you edit. One row per road. | Coloured by `status`. `kept` is blue, `modified` orange and `added` green. `deleted` is a grey dashed line. `proposed` is a magenta dashed line. |
+| **Final preview** | The labels as they will ship: only `kept`, `modified` and `added` rows. Read-only. | Hidden at start. Each road is a yellow line as wide as it is in the training mask, twice its `buffer` in metres. |
 | **Raw labels** | The frozen raw labels from your road label base, CDNGI or Overture. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
 | **Reference roads** | Roads from the reference source, the one that is not your road label base, clipped to the zone. Read-only. | A line of white circles with a black outline. |
 | **Tiles** | The tile grid of the zone. | Kept tiles have a cyan outline. `dropped_no_road` tiles are hatched grey. `dropped_nan` and `untiled` tiles are greyed out. |
 | **Sentinel-2 RGB** | The 2020 Sentinel-2 image of the zone in true colour. | Hidden at start. |
 | **Sentinel-2 false colour** | The same image with NIR shown as red. | Hidden at start. Vegetation is red. Roads, bare ground and buildings are not. |
 | **NGI aerial** | The reference imagery, a high-resolution aerial image loaded from the internet. | Visible at start. Needs a network connection. |
+
+The project also has four map themes, in the **Map Themes** button above the **Layers** panel: **Sentinel-2 RGB**, **NGI aerial** and **Sentinel-2 false colour** show the flags, labels, raw labels, reference roads and tiles over that imagery, and **Final preview** shows the Final preview over Sentinel-2 RGB. The project opens in **NGI aerial**. The review plugin puts them on keys `1` to `4`.
 
 A reviewed flag turns grey and faint. A flag no one has reviewed keeps its colour.
 

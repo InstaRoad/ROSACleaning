@@ -11,7 +11,6 @@ from qgis.PyQt.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QCompleter,
     QDockWidget,
@@ -35,7 +34,7 @@ from qgis.PyQt.QtWidgets import (
 from . import chips, docks, roads
 from .client import ReviewClient, ServiceError
 from .search import parse as parse_fids
-from .zone import LABEL_BASES, LABELS, TILES, HandEditsNotSaved, Zone
+from .zone import LABEL_BASES, LABELS, MAP_THEMES, TILES, HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
 # What it does is one of FLAG_OPS, "tile", or one of MOVES.
@@ -57,8 +56,8 @@ MOVES = ("previous", "next", "back", "forward")
 # The review service's actions on a flag. Undo fix has a button but no key.
 FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
 
-# Turns the Sentinel-2 RGB on or off.
-S2_KEY = "S"
+# View key -> the map theme it applies.
+VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate(MAP_THEMES)}
 
 # The map tool that picks the flag or tile clicked on the map and offers its
 # actions at the mouse. An item picked so stays current after an action and
@@ -93,9 +92,6 @@ ROAD_GRID = {
 
 # The annotator's own QGIS setting for the panel's layout, Tabs or Split.
 LAYOUT_SETTING = "rosa_review_queue/layout"
-
-# The view mode placeholders, on keys 1 to 4 once they work.
-VIEW_MODES = ("Sentinel-2 RGB", "NGI aerial", "False colour", "Final preview")
 
 LABEL_BASE_NAMES = {"cdngi": "CDNGI", "overture": "Overture"}
 
@@ -312,18 +308,26 @@ class ReviewPanel(QDockWidget):
         self.fid_list: list[tuple[str, int]] = []
         self.fid_at = 0
 
-        # View modes: the Sentinel-2 switch, and placeholders for the views
-        # that replace it.
+        # View modes: the zone project's map themes. The view stays as the
+        # annotator leaves it; moving between flags never changes it.
         view_box = _section(layout, "View")
-        self.show_s2 = QCheckBox(f"Sentinel-2 RGB over the aerial ({S2_KEY})")
-        self.show_s2.toggled.connect(lambda _: self._show(zoom=self._picked is None))
-        view_box.addWidget(self.show_s2)
         views = QGridLayout()
-        for n, text in enumerate(VIEW_MODES):
-            button = QPushButton(f"{text} ({n + 1})")
-            button.setEnabled(False)
+        self.view_buttons = {}
+        for n, (key, theme) in enumerate(VIEW_KEYS.items()):
+            button = QPushButton(f"{theme} ({key})")
+            button.clicked.connect(lambda _=False, t=theme: self.view(t))
             views.addWidget(button, n // 2, n % 2)
+            self.view_buttons[theme] = button
         view_box.addLayout(views)
+
+        # Snapping: the project's own snapping switch, which QGIS's Snapping
+        # toolbar also turns on and off.
+        snapping_box = _section(layout, "Snapping")
+        self.snapping = QPushButton("Snapping")
+        self.snapping.setCheckable(True)
+        self.snapping.toggled.connect(self._set_snapping)
+        snapping_box.addWidget(self.snapping)
+        self._snapping_project = None
 
         # Undo and redo: placeholders for the plugin's own history.
         undo_box = _section(layout, "Undo", QHBoxLayout)
@@ -421,8 +425,8 @@ class ReviewPanel(QDockWidget):
 
     def _key_action(self, key: str):
         """What the panel's key ``key`` does, or None if it is not one."""
-        if key == S2_KEY:
-            return self.show_s2.toggle
+        if key in VIEW_KEYS:
+            return lambda: self.view(VIEW_KEYS[key])
         if key == MARK_KEY:
             return self.mark
         if key in CHIP_KEYS:
@@ -461,6 +465,49 @@ class ReviewPanel(QDockWidget):
             )
         docks.split(window, self, self.table_dock)
 
+    def view(self, theme: str):
+        """Show the zone project's map theme ``theme``."""
+        if self.zone is None:
+            return
+        if not self.zone.apply_theme(theme):
+            self._say(
+                f"This project has no {theme} map theme. Migrate the zone, "
+                "or rewrite its project with rewrite-qgis-project.",
+                error=True,
+            )
+
+    def _follow_snapping(self, zone: Zone | None):
+        """Show the snapping switch of ``zone``'s project, and keep showing
+        it as QGIS changes it."""
+        project = zone.project if zone else None
+        if self._snapping_project is not None and self._snapping_project is not project:
+            self._snapping_project.snappingConfigChanged.disconnect(self._show_snapping)
+            self._snapping_project = None
+        if project is not None and self._snapping_project is None:
+            project.snappingConfigChanged.connect(self._show_snapping)
+            self._snapping_project = project
+        self.snapping.setEnabled(project is not None)
+        self._show_snapping()
+
+    def _show_snapping(self, *_):
+        on = (
+            self._snapping_project is not None
+            and self._snapping_project.snappingConfig().enabled()
+        )
+        self.snapping.blockSignals(True)
+        self.snapping.setChecked(on)
+        self.snapping.blockSignals(False)
+        self.snapping.setText(f"Snapping {'on' if on else 'off'}")
+
+    def _set_snapping(self, on: bool):
+        """Turn the project's snapping on or off, keeping its layer settings."""
+        if self._snapping_project is None:
+            return
+        config = self._snapping_project.snappingConfig()
+        config.setEnabled(on)
+        self._snapping_project.setSnappingConfig(config)
+        self._show_snapping()
+
     @property
     def annotator(self) -> str:
         return QgsApplication.userFullName().strip()
@@ -471,6 +518,7 @@ class ReviewPanel(QDockWidget):
             self.zone.clear_highlights()
         self.zone = zone
         self._watch_labels(zone)
+        self._follow_snapping(zone)
         # A package from before the road label base choice has one version.
         self.label_base.setEnabled(zone is not None and zone.label_base is not None)
         if zone is not None and zone.label_base is not None:
@@ -1014,9 +1062,7 @@ class ReviewPanel(QDockWidget):
         if not self.isVisible():
             return
         if self.zone is not None and self.state is not None:
-            self.zone.show(
-                self.canvas, self.state["item"], self.show_s2.isChecked(), zoom
-            )
+            self.zone.show(self.canvas, self.state["item"], zoom)
             fix = self.state.get("fix")
             self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
         self.body.setFocus()

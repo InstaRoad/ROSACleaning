@@ -39,7 +39,9 @@ The panel has these parts, from top to bottom:
 - **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and tile **Reviewed** buttons, **Undo fix**, the tile note field and **Mark on map**.
 - **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
-- **View** and **Undo.** The Sentinel-2 checkbox works. The four view buttons and **Undo** and **Redo** are greyed out. They are coming later.
+- **View.** The four view buttons. See [Switch the view](#switch-the-view).
+- **Snapping.** Shows **Snapping on** or **Snapping off**. Click it to turn the project's snapping on or off.
+- **Undo.** **Undo** and **Redo** are greyed out. They are coming later.
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
 - **Message line.** What the last key did, or why it was refused, in red.
 
@@ -95,7 +97,7 @@ While you type in the jump list, the panel's keys type letters. Picking an item 
 
 A jump writes nothing. After your next action, the panel goes on to the next item after it that is not reviewed.
 
-On each item, the panel turns these layers back on: NGI aerial, raw labels, labels, both flag layers and tiles. A layer you hid comes back on the next item. The Sentinel-2 RGB starts off and follows the checkbox and `S`. It lies above the aerial imagery, so while it is on, it hides the aerial imagery.
+Moving to another item never changes which layers show. The view stays as you set it.
 
 !!! note "Screenshot: the panel's filters set to one flag type, with the hidden detectors line below them"
 
@@ -107,6 +109,25 @@ On each item, the panel turns these layers back on: NGI aerial, raw labels, labe
 - **A list.** Paste the report's lines into the field below the search box and click **Step through the list**. The panel reads one feature from each report line, the one before the first colon, and goes to the first. **Previous** and **Next** step through the list, and the panel shows your place, for example "3 of 12: label 123". You can also type a list, such as `label 12 14 raw 55` or `flag 3, 4`. A number belongs to the kind before it, and numbers before any kind are labels. Tile lines are skipped.
 
 `raw 55` means the raw label with `raw_id` 55, the number the reports print. The panel keeps the list until you click **Clear**, open another zone or switch the road label base.
+
+## Switch the view
+
+Keys `1` to `4` and the **View** buttons switch the map between four views. Each is a map theme saved in the zone project, so you can also pick it from the **Map Themes** button above the **Layers** panel.
+
+| Key | View | What shows |
+| --- | --- | --- |
+| `1` | **Sentinel-2 RGB** | Flags, labels, raw labels, reference roads and tiles over the 2020 Sentinel-2 image in true colour |
+| `2` | **NGI aerial** | The same layers over the aerial imagery. The project opens in this view |
+| `3` | **Sentinel-2 false colour** | The same layers over the Sentinel-2 image with NIR shown as red |
+| `4` | **Final preview** | Only the roads that will ship, over Sentinel-2 RGB |
+
+**Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows and proposals are hidden. Use it to check that the roads sit on the road pixels. It shows saved edits only, so it shows a hand edit after the next action or after you save the layer.
+
+A view turns on every layer it lists and turns the others off. A layer you turn on or off by hand stays that way until you pick a view again. The chips layer keeps its own visibility.
+
+If the panel says the project has no map theme, the zone was packaged before the themes. Ask kelviy to migrate it, as [Migrate zones](migrate-zones.md) describes.
+
+!!! note "Screenshot: the same place in the NGI aerial view and in the Final preview"
 
 ## Mark items on the map
 
@@ -236,7 +257,7 @@ If none of the named rows lies wholly inside the area, `A` writes nothing. Cut t
 
 ### Temporal mismatch
 
-When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, or the other way round, the Sentinel-2 imagery decides. Press `S` to show the Sentinel-2 RGB over the aerial imagery. The Sentinel-2 false-colour layer is not on a key. Switch it on in the **Layers** panel.
+When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, or the other way round, the Sentinel-2 imagery decides. Press `1` for Sentinel-2 RGB or `3` for Sentinel-2 false colour, then `2` to go back to the aerial imagery.
 
 ## Kept tiles
 
@@ -264,7 +285,7 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `.` | Any | Next item, one step forward in queue order |
 | `B` | Any | Back to the nearest earlier item that is not done |
 | `F` | Any | Forward to the nearest later item that is not done |
-| `S` | Any | Sentinel-2 RGB on or off |
+| `1` `2` `3` `4` | Any | Switch the view. See [Switch the view](#switch-the-view) |
 | `M` | Any | Mark on map: click a flag or kept tile, then pick an action. See [Mark items on the map](#mark-items-on-the-map) |
 | `H` | Any | Chip done, then on to the next chip. The first press shows the first chip not done. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
 | `J` | Any | Next chip, without marking |
@@ -274,9 +295,9 @@ Each key also has a button in the panel. **Undo fix** is a button only. A key th
 
 ### The keys need the panel to have focus
 
-The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. QGIS binds `S` to snapping and `T` to tracing.
+The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. QGIS binds `T` to tracing. The panel does not use `S`, so `S` turns QGIS's snapping on or off everywhere, and the panel's **Snapping** button follows it.
 
-A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS, so `S` toggles snapping instead of Sentinel-2. Click the focus bar, or anywhere in the panel, before your next key.
+A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS, so `T` toggles tracing instead of marking a tile reviewed. Click the focus bar, or anywhere in the panel, before your next key.
 
 In a text field, such as the jump list, the tile note or the search fields, letters are typed, not run as keys. The bar stays green there.
 
