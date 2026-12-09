@@ -19,8 +19,8 @@ from qgis.core import (
     QgsVectorLayerUtils,
 )
 from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent, QgsMapTool
-from qgis.PyQt.QtCore import QPoint, QSize, Qt
-from qgis.PyQt.QtGui import QColor, QImage, QMouseEvent, QPainter
+from qgis.PyQt.QtCore import QPoint, QPointF, QSize, Qt
+from qgis.PyQt.QtGui import QColor, QImage, QMouseEvent, QPainter, QWheelEvent
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import (
     QAction,
@@ -875,9 +875,7 @@ def test_the_flag_list_ticks_and_greys_reviewed_flags(panel, qgis_app):
     assert not panel.jump.itemText(1).endswith("✓")
 
 
-def test_the_scope_type_and_hide_reviewed_filters_narrow_the_flag_list(
-    panel, qgis_app
-):
+def test_the_scope_type_and_hide_reviewed_filters_narrow_the_flag_list(panel, qgis_app):
     everything = [e[0] for e in panel.state["items"]]
     panel.buttons["V"].click()
     qgis_app.processEvents()
@@ -1947,9 +1945,9 @@ def test_hiding_selection_highlight_preserves_selection_table_editing_and_fix_ov
     before_flags = selected(project, *FLAG_LAYERS)
     before_chips = selected(project, CHIPS)
     before_labels = selected(project, LABELS)
-    before_item_text = panel.item_label.text()
+    before_item_text = panel.flag_details["flag"].text()
     before_fix_text = panel.fix_label.text()
-    before_chip_text = panel.chip_label.text()
+    before_chip_text = panel.chip_details["chip"].text()
     assert before_flags and before_chips and before_labels
     assert table_view.filteredFeatureCount() == len(before_labels)
 
@@ -1964,9 +1962,9 @@ def test_hiding_selection_highlight_preserves_selection_table_editing_and_fix_ov
     assert selected(project, CHIPS) == before_chips
     assert selected(project, LABELS) == before_labels
     assert table_view.filteredFeatureCount() == len(before_labels)
-    assert panel.item_label.text() == before_item_text
+    assert panel.flag_details["flag"].text() == before_item_text
     assert panel.fix_label.text() == before_fix_text
-    assert panel.chip_label.text() == before_chip_text
+    assert panel.chip_details["chip"].text() == before_chip_text
     assert sorted(panel.zone.highlighted) == sorted(first_fix["labels"])
     assert panel.zone._highlights and all(h.isVisible() for h in panel.zone._highlights)
 
@@ -2001,7 +1999,7 @@ def test_hiding_selection_highlight_preserves_selection_table_editing_and_fix_ov
     flag_points.selectByIds([stub_fid])
     qgis_app.processEvents()
     assert panel.state["item"]["fid"] == stub_fid
-    assert str(stub_fid) in panel.item_label.text()
+    assert str(stub_fid) in panel.flag_details["flag"].text()
     assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, stub_fid)
     assert table_view.filteredFeatureCount() == len(labels.selectedFeatureIds())
     assert panel.zone.highlighted and all(h.isVisible() for h in panel.zone._highlights)
@@ -2126,3 +2124,204 @@ def test_show_selection_highlight_stays_off_through_a_road_label_base_switch(
     # Leaving ROSA review still restores the canvas flag from before the zone.
     panel.bind(None)
     assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+
+# --- wheel-safe dropdowns ---------------------------------------------------
+
+
+def send_wheel(widget, delta: int, qgis_app):
+    """Send a vertical mouse-wheel event centered on ``widget``."""
+    center = widget.rect().center()
+    event = QWheelEvent(
+        QPointF(center),
+        QPointF(widget.mapToGlobal(center)),
+        QPoint(0, 0),
+        QPoint(0, delta),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(widget, event)
+    qgis_app.processEvents()
+
+
+def test_wheel_over_closed_dropdowns_scrolls_panel_and_keeps_open_and_keyboard(
+    window, panel, qgis_app
+):
+    window.resize(1200, 360)
+    qgis_app.processEvents()
+    bar = panel.scroll_area.verticalScrollBar()
+    assert bar.maximum() > 0
+
+    dropdowns = [
+        panel.label_base,
+        panel.chip_order,
+        panel.filters["scope"],
+        panel.filters["flag_type"],
+        panel.jump,
+        panel.delete_reason,
+        panel.add_reason,
+    ]
+    for box in dropdowns:
+        assert box.count() >= 2, box
+        before_index = box.currentIndex()
+        before_data = box.currentData()
+
+        # Unfocused closed dropdown: wheel down scrolls panel, keeps value.
+        bar.setValue(0)
+        qgis_app.processEvents()
+        send_wheel(box, -120, qgis_app)
+        assert box.currentIndex() == before_index
+        assert box.currentData() == before_data
+        assert bar.value() > 0
+
+        # Focused closed dropdown: wheel down and up still scroll panel, keep value.
+        (box.lineEdit() if box.isEditable() else box).setFocus()
+        qgis_app.processEvents()
+        mid = bar.value()
+        send_wheel(box, -120, qgis_app)
+        assert box.currentIndex() == before_index
+        assert box.currentData() == before_data
+        assert bar.value() > mid
+        down = bar.value()
+        send_wheel(box, 120, qgis_app)
+        assert box.currentIndex() == before_index
+        assert box.currentData() == before_data
+        assert bar.value() < down
+
+    # Open dropdown popup still scrolls its own list without scrolling the panel.
+    panel.jump.setMaxVisibleItems(3)
+    assert panel.jump.count() > 3
+    panel.jump.showPopup()
+    qgis_app.processEvents()
+    try:
+        popup_bar = panel.jump.view().verticalScrollBar()
+        assert popup_bar.maximum() > 0
+        panel_before = bar.value()
+        popup_before = popup_bar.value()
+        send_wheel(panel.jump.view().viewport(), -120, qgis_app)
+        assert popup_bar.value() > popup_before
+        assert bar.value() == panel_before
+    finally:
+        panel.jump.hidePopup()
+        qgis_app.processEvents()
+
+    # Keyboard navigation on a focused closed dropdown still changes selection.
+    panel.delete_reason.setCurrentIndex(0)
+    panel.delete_reason.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(panel.delete_reason, Qt.Key.Key_Down)
+    qgis_app.processEvents()
+    assert panel.delete_reason.currentIndex() == 1
+
+    # Flag search in the editable flag list keeps type-to-search and jump.
+    stub_index = next(
+        n for n, entry in enumerate(panel.state["items"]) if entry[2] == "stub"
+    )
+    stub_fid = panel.state["items"][stub_index][0]
+    edit = panel.jump.lineEdit()
+    edit.setFocus()
+    edit.selectAll()
+    qgis_app.processEvents()
+    QTest.keyClicks(edit, f"#{stub_fid}")
+    qgis_app.processEvents()
+    assert edit.text() == f"#{stub_fid}"
+    completer = panel.jump.completer()
+    assert completer.completionCount() >= 1
+    assert f"#{stub_fid}" in completer.currentCompletion()
+    panel.jump.setCurrentIndex(stub_index)
+    panel.jump.activated.emit(stub_index)
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == stub_fid
+
+
+# --- section help and detail rows -------------------------------------------
+
+
+def test_each_section_has_a_help_popover_that_a_second_click_closes(panel, qgis_app):
+    assert tuple(panel.help_buttons) == (
+        "Zone",
+        "Chips",
+        "Flags",
+        "Selected flag",
+        "Selected roads",
+        "Search",
+        "View",
+        "Snapping",
+        "Undo",
+        "Layout",
+    )
+    popover = panel.help_popover
+    for title, button in panel.help_buttons.items():
+        button.click()
+        qgis_app.processEvents()
+        assert popover.isVisible(), title
+        assert popover.title_label.text() == title
+        assert popover.body_label.text()
+        # Native QGIS styling: no stylesheet of the panel's own.
+        assert popover.styleSheet() == panel.sections[title].styleSheet() == ""
+
+    panel.help_buttons["Chips"].click()
+    qgis_app.processEvents()
+    chips_help = popover.body_label.text()
+    assert "marks every unreviewed flag" in chips_help
+    assert "rejects every pending proposal" in chips_help
+
+    panel.help_buttons["Chips"].click()
+    qgis_app.processEvents()
+    assert not popover.isVisible()
+
+    panel.help_buttons["Flags"].click()
+    qgis_app.processEvents()
+    QTest.keyClick(popover, Qt.Key.Key_Escape)
+    qgis_app.processEvents()
+    assert not popover.isVisible()
+
+
+def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
+    labels, panel, qgis_app
+):
+    chip = panel.state["chip"]
+    total = panel.state["progress"]["chips_total"]
+    assert panel.chip_details["tile"].text() == chip["tile_id"]
+    assert panel.chip_details["chip"].text() == f"{chip['chip']} of 16"
+    assert panel.chip_details["status"].text() == "Not reviewed"
+    assert panel.progress_label.text().startswith(f"0/{total} chips reviewed")
+    panel.chip_key("H")
+    assert panel.chip_details["status"].text() == "Reviewed"
+    assert panel.progress_label.text().startswith(f"1/{total} chips reviewed")
+    panel.chip_key("Z")
+
+    item = panel.state["item"]
+    assert panel.flag_details["flag"].text() == f"#{item['fid']} (Proposal)"
+    assert panel.flag_details["type"].text() == item["type"]
+    assert panel.flag_details["status"].text() == "Not reviewed"
+    assert panel.fix_label.text() == panel.state["fix"]["text"]
+
+    road = long_kept_road(labels)
+    labels.selectByIds([road.id()])
+    assert panel.road_details["selected"].text() == (
+        f"#{road.id()} (raw_id {road['raw_id']})"
+    )
+    assert panel.road_details["status"].text() == "kept"
+    assert panel.road_details["reason"].text() == "\u2014"
+    # A hand edit in the edit buffer shows at once.
+    panel.delete_reason.setCurrentText("stub")
+    panel.road("D")
+    assert panel.road_details["status"].text() == "deleted"
+    assert panel.road_details["reason"].text() == "stub"
+    labels.rollBack()
+    assert panel.road_details["status"].text() == "kept"
+
+    other = next(f for f in labels.getFeatures() if f["status"] != "kept")
+    labels.selectByIds([road.id(), other.id()])
+    first, second = sorted((road, other), key=lambda f: f.id())
+    assert panel.road_details["selected"].text() == (
+        f"2 roads: #{first.id()}, #{second.id()}"
+    )
+    assert panel.road_details["status"].text() == (
+        f"{first['status']} (1), {second['status']} (1)"
+    )
+    labels.removeSelection()
+    assert panel.road_details["selected"].text() == "None"

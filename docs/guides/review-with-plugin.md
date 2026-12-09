@@ -34,10 +34,10 @@ The panel has these parts, from top to bottom:
 
 - **Focus bar.** Green **Keys active** while the panel has focus, grey **Click panel for keys** otherwise. See [The keys need the panel to have focus](#the-keys-need-the-panel-to-have-focus).
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
-- **Chips.** Where you are in the chip sweep, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
-- **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", chip and flag progress, the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
-- **Selected flag.** The current flag, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
-- **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
+- **Chips.** The tile, the chip number and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
+- **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
+- **Selected flag.** The current flag in rows: **Flag**, for example `#12 (Flag)`, **Type**, **Status**, **Detector** and **Chip**. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
+- **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The four view buttons and the **Show selection highlight** checkbox. See [Switch the view](#switch-the-view).
 - **Snapping.** Shows **Snapping on** or **Snapping off**. Click it to turn the project's snapping on or off.
@@ -46,6 +46,10 @@ The panel has these parts, from top to bottom:
 - **Message line.** What the last key did, or why it was refused, in red.
 
 The sections scroll. The focus bar and the message line stay in view.
+
+Each section has a **?** button at its top right. Click it to read what the section does. Click it again, click anywhere else or press `Esc` to close it.
+
+The mouse wheel over a closed list, such as **Road label base** or **Delete reason**, scrolls the panel and leaves the list's choice alone, even when the list has focus. To change a list, click it and pick an entry, or use the arrow keys while it has focus. An open list scrolls with the wheel as usual.
 
 For each flag, the map zooms to it and selects it, and selects the flag's roads in **Labels**, the rows of its `raw_ids` or its proposal row. The **Labels** attribute table and the road tools then point at them. A flag gets a 50 m margin on every side. A selected area flag or chip is drawn as a yellow outline with no fill, so you can see the imagery inside it.
 
@@ -187,7 +191,7 @@ Pressing `H` again on a reviewed chip unmarks only the chip (`Chip 7 unmarked.`)
 
 ## Check the fix before you press `A`
 
-On a flag, the line under the item, starting **Fix:**, says what `A` does to the labels, for example `Apply fix deletes 2 road rows as duplicate.` The rows it changes are drawn in cyan on the map. Check them against the aerial imagery before you press `A`. On a flag whose fix you already applied, the line says what the fix did, and **Undo fix** is on.
+On a flag, the **Proposed fix** box says what `A` does to the labels, for example `Apply fix deletes 2 road rows as duplicate.` The rows it changes are drawn in cyan on the map. Check them against the aerial imagery before you press `A`. On a flag whose fix you already applied, the box says what the fix did, and **Undo fix** is on.
 
 If the fix is wrong, do not press `A`. Fix the labels by hand, or leave them when there is no defect, and press `V`.
 
@@ -208,7 +212,7 @@ Look at the aerial imagery under the dashed line. Decide whether the road is the
 
 ## Flags
 
-The panel names the flag type. Each type has its own colour and marker on the map. Press `A` to apply the fix the **Fix:** line names. Press `V` when there is no defect, or when you fixed it by hand.
+The panel names the flag type. Each type has its own colour and marker on the map. Press `A` to apply the fix the **Proposed fix** box names. Press `V` when there is no defect, or when you fixed it by hand.
 
 To fix a flag by hand, edit the labels first, then press `V`, or `A` for an `additional_reference_road` flag with no proposal. The panel saves your edit before it writes. [Clean by hand in QGIS](clean-by-hand.md) shows how to keep, modify, add and delete a road.
 
@@ -278,7 +282,7 @@ When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, o
 
 | Key | Item | What it does |
 | --- | --- | --- |
-| `A` | Proposal or flag | Apply fix, and mark reviewed. A proposed road becomes an added road. On a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag, it deletes the roads the **Fix:** line names |
+| `A` | Proposal or flag | Apply fix, and mark reviewed. A proposed road becomes an added road. On a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag, it deletes the roads the **Proposed fix** box names |
 | `X` | Proposal | Reject, and mark reviewed. The proposed road is removed |
 | `V` | Proposal or flag | Mark reviewed, or unmark a reviewed one. Changes no road |
 | `,` | Any | Previous flag in the flag list |
