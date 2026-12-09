@@ -34,6 +34,7 @@ from rosa_review_queue.panel import CHIP_DONE, LAYOUT_SETTING, ReviewPanel
 from rosa_review_queue.zone import FLAG_AREAS, FLAG_POINTS, LABELS, S2_RGB, TILES, Zone
 
 from tests.qgis.conftest import only_dir, open_copy
+from tests.sentinel2data.zone_expectations import MAP_THEMES
 
 
 def plain(value):
@@ -108,7 +109,7 @@ def accepted(project, zone, labels, canvas, client):
         "decide", zone.gpkg, fid=item["fid"], decision="real", annotator="Thandi"
     )
     zone.reload()
-    zone.show(canvas, answer["state"]["item"], show_s2=True)
+    zone.show(canvas, answer["state"]["item"])
     return {
         "first": item,
         "next": answer["state"]["item"],
@@ -145,9 +146,7 @@ def test_accepting_in_qgis_shows_the_road_and_keeps_an_unsaved_hand_edit(
     ) == [("real", "Thandi")]
 
 
-def test_qgis_zooms_to_and_selects_the_next_item_with_sentinel_2_on(
-    project, canvas, accepted
-):
+def test_qgis_zooms_to_and_selects_the_next_item(project, canvas, accepted):
     following = accepted["next"]
     assert canvas.extent().contains(QgsPointXY(*following["location"]))
     selected = sorted(
@@ -156,7 +155,6 @@ def test_qgis_zooms_to_and_selects_the_next_item_with_sentinel_2_on(
         if project.mapLayer(lid).selectedFeatureIds()
     )
     assert selected == [following["fid"]]
-    assert project.layerTreeRoot().findLayer(S2_RGB).isVisible()
 
 
 def test_a_selected_area_flag_is_outlined_not_filled(project, zone):
@@ -213,9 +211,9 @@ def panel(zone, canvas, client, window, qgis_app):
 def test_the_panel_keys_win_over_qgis_window_shortcuts_but_not_in_the_note(
     accepted, window, panel, qgis_app
 ):
-    # The window binds the panel's keys window-wide, as QGIS binds S, T and R.
+    # The window binds the panel's keys window-wide, as QGIS binds T and R.
     fired = []
-    for key in "SRTB":
+    for key in "3RTB":
         action = QAction(key, window)
         action.setShortcut(key)
         action.triggered.connect(lambda _=False, k=key: fired.append(k))
@@ -223,16 +221,23 @@ def test_the_panel_keys_win_over_qgis_window_shortcuts_but_not_in_the_note(
     panel.body.setFocus()
     qgis_app.processEvents()
     before = panel.state["index"]
-    for key in (Qt.Key.Key_S, Qt.Key.Key_Comma):
+    for key in (Qt.Key.Key_3, Qt.Key.Key_Comma):
         QTest.keyClick(QApplication.focusWidget(), key)
         qgis_app.processEvents()
-    assert panel.show_s2.isChecked()
+    assert shown(panel.zone.project) == sorted(MAP_THEMES["Sentinel-2 false colour"])
     assert panel.state["index"] == before - 1
     assert fired == []
     panel.note.setEnabled(True)
     panel.note.setFocus()
     QTest.keyClicks(panel.note, "SRTB")
     assert panel.note.text() == "SRTB"
+
+
+def shown(project):
+    """The names of the layers the layer tree shows, sorted."""
+    return sorted(
+        n.name() for n in project.layerTreeRoot().findLayers() if n.isVisible()
+    )
 
 
 def window_shortcuts(window, keys):
@@ -250,20 +255,22 @@ def window_shortcuts(window, keys):
 def test_the_focus_bar_shows_whether_keys_go_to_the_panel(
     canvas, window, panel, qgis_app
 ):
-    fired = window_shortcuts(window, "S")
+    fired = window_shortcuts(window, "1")
+    start = shown(panel.zone.project)
     canvas.setFocus()
     qgis_app.processEvents()
     assert panel.focus_bar.text() == "Click panel for keys"
-    QTest.keyClick(canvas, Qt.Key.Key_S)
+    QTest.keyClick(canvas, Qt.Key.Key_1)
     qgis_app.processEvents()
-    assert fired == ["S"] and not panel.show_s2.isChecked()
+    assert fired == ["1"] and shown(panel.zone.project) == start
 
     QTest.mouseClick(panel.focus_bar, Qt.MouseButton.LeftButton)
     qgis_app.processEvents()
     assert panel.focus_bar.text() == "Keys active"
-    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_S)
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_1)
     qgis_app.processEvents()
-    assert fired == ["S"] and panel.show_s2.isChecked()
+    assert fired == ["1"]
+    assert shown(panel.zone.project) == sorted(MAP_THEMES["Sentinel-2 RGB"])
 
     canvas.setFocus()
     qgis_app.processEvents()
@@ -273,20 +280,21 @@ def test_the_focus_bar_shows_whether_keys_go_to_the_panel(
 def test_keys_reach_widgets_added_to_the_panel_later_but_not_text_fields(
     window, panel, qgis_app
 ):
-    fired = window_shortcuts(window, "S")
+    fired = window_shortcuts(window, "4")
     button, field = QPushButton("Later"), QLineEdit()
     panel.body.layout().addWidget(button)
     panel.body.layout().addWidget(field)
     button.setFocus()
     qgis_app.processEvents()
-    QTest.keyClick(button, Qt.Key.Key_S)
+    QTest.keyClick(button, Qt.Key.Key_4)
     qgis_app.processEvents()
-    assert panel.show_s2.isChecked() and fired == []
+    preview = sorted(MAP_THEMES["Final preview"])
+    assert shown(panel.zone.project) == preview and fired == []
     field.setFocus()
     qgis_app.processEvents()
     assert panel.focus_bar.text() == "Keys active"
-    QTest.keyClicks(field, "S,")
-    assert field.text() == "S," and panel.show_s2.isChecked()
+    QTest.keyClicks(field, "2,")
+    assert field.text() == "2," and shown(panel.zone.project) == preview
 
 
 @pytest.fixture
@@ -866,3 +874,84 @@ def test_the_chips_layer_follows_the_label_base_switch_to_each_versions_own_chip
     (layer,) = chips_layers()
     assert version_of(layer) == "cdngi" and layer.isValid()
     assert panel.overlay.counts()[0] == 1
+
+
+def test_keys_1_to_4_and_the_view_buttons_apply_the_map_themes(panel, qgis_app):
+    project = panel.zone.project
+    for n, name in enumerate(MAP_THEMES):
+        panel.body.setFocus()
+        qgis_app.processEvents()
+        QTest.keyClick(QApplication.focusWidget(), getattr(Qt.Key, f"Key_{n + 1}"))
+        qgis_app.processEvents()
+        assert shown(project) == sorted(MAP_THEMES[name]), name
+    for name in reversed(MAP_THEMES):
+        panel.view_buttons[name].click()
+        assert shown(project) == sorted(MAP_THEMES[name]), name
+
+
+def test_s_is_left_to_qgis_while_the_panel_has_focus(window, panel, qgis_app):
+    fired = window_shortcuts(window, "S")
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_S)
+    qgis_app.processEvents()
+    assert fired == ["S"]
+
+
+def test_moving_between_flags_leaves_the_layers_as_the_annotator_set_them(
+    panel, qgis_app
+):
+    project = panel.zone.project
+    panel.view_buttons["Final preview"].click()
+    # And one more layer turned on by hand.
+    project.layerTreeRoot().findLayer(FLAG_POINTS).setItemVisibilityChecked(True)
+    before = shown(project)
+    first = panel.state["index"]
+    for key in (".", ".", ","):
+        panel.buttons[key].click()
+        qgis_app.processEvents()
+    assert panel.state["index"] == first + 1
+    assert shown(project) == before
+
+
+def test_the_snapping_button_and_the_projects_snapping_follow_each_other(
+    panel, qgis_app
+):
+    project = panel.zone.project
+    button = panel.snapping
+    assert not project.snappingConfig().enabled() and not button.isChecked()
+    button.click()
+    assert project.snappingConfig().enabled() and button.isChecked()
+    # Turned off in QGIS itself, as the Snapping toolbar's magnet does.
+    config = project.snappingConfig()
+    config.setEnabled(False)
+    project.setSnappingConfig(config)
+    qgis_app.processEvents()
+    assert not button.isChecked()
+    config.setEnabled(True)
+    project.setSnappingConfig(config)
+    qgis_app.processEvents()
+    assert button.isChecked()
+    # Only the switch: the per-layer settings the project wrote stay.
+    button.click()
+    after = project.snappingConfig()
+    assert not after.enabled()
+    assert after.mode() == config.mode()
+    assert {
+        lyr.name(): s.enabled() for lyr, s in after.individualLayerSettings().items()
+    } == {
+        lyr.name(): s.enabled() for lyr, s in config.individualLayerSettings().items()
+    }
+
+
+def test_a_theme_leaves_a_layer_added_after_packaging_as_it_is(panel, qgis_app):
+    """Such as the chips overlay, which the panel adds to the project."""
+    project = panel.zone.project
+    extra = QgsVectorLayer("Polygon?crs=EPSG:32735", "Added later", "memory")
+    project.addMapLayer(extra)
+    for theme in ("Final preview", "NGI aerial"):
+        panel.view_buttons[theme].click()
+        assert "Added later" in shown(project), theme
+    project.layerTreeRoot().findLayer(extra.id()).setItemVisibilityChecked(False)
+    panel.view_buttons["Sentinel-2 RGB"].click()
+    assert shown(project) == sorted(MAP_THEMES["Sentinel-2 RGB"])

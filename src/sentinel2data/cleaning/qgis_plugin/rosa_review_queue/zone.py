@@ -16,6 +16,7 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsFillSymbol,
     QgsGeometry,
+    QgsLayerTreeModel,
     QgsPointXY,
     QgsProject,
     QgsRectangle,
@@ -31,7 +32,6 @@ FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
 TILES = "rosa_zone_tiles"
 S2_RGB = "rosa_zone_s2_rgb"
-AERIAL = "rosa_zone_ngi_aerial"
 # The allowed (status, reason) pairs of the labels layer.
 REASONS = "rosa_zone_label_reasons"
 
@@ -49,9 +49,14 @@ SELECTION_OUTLINE = {"outline_color": "255,255,0,255", "outline_width": "0.8"}
 FIX_HIGHLIGHT = QColor(0, 200, 255)
 FIX_HIGHLIGHT_WIDTH_MM = 1.2
 
-# Shown on every item: the reference imagery, the raw labels under the
-# labels, and the flags, proposals included.
-ALWAYS_SHOWN = (AERIAL, RAW_LABELS, LABELS, *FLAG_LAYERS, TILES)
+# The map themes the packager writes into every zone project, in the order
+# of the panel's view keys 1 to 4.
+MAP_THEMES = (
+    "Sentinel-2 RGB",
+    "NGI aerial",
+    "Sentinel-2 false colour",
+    "Final preview",
+)
 
 # The road sources a zone version's raw labels can come from, as the
 # packager names the version folders (``contract.LABEL_BASES``).
@@ -77,7 +82,11 @@ class Zone:
         self.gpkg = _gpkg_of(labels)
         version_dir = os.path.dirname(self.gpkg)
         # None for a package from before the road label base choice, which has one.
-        self.label_base = os.path.basename(version_dir) if os.path.basename(version_dir) in LABEL_BASES else None
+        self.label_base = (
+            os.path.basename(version_dir)
+            if os.path.basename(version_dir) in LABEL_BASES
+            else None
+        )
         self.root = os.path.dirname(version_dir) if self.label_base else version_dir
         self.crs = labels.crs()
         self._highlights: list[QgsHighlight] = []
@@ -222,19 +231,34 @@ class Zone:
         self._highlights.clear()
         self.highlighted.clear()
 
-    def show(self, canvas, item: dict | None, show_s2: bool, zoom: bool = True):
-        """Zoom ``canvas`` to the item's extent, select its feature, and turn
-        on the layers an annotator needs to judge it. With ``zoom`` False the
-        map stays where it is, for an item the annotator picked on it."""
+    def apply_theme(self, name: str) -> bool:
+        """Show the layers map theme ``name`` shows. A layer no theme names,
+        one added after packaging such as the chips overlay, keeps its
+        visibility. False when the project has no such theme: one written
+        before the themes were."""
+        themes = self.project.mapThemeCollection()
+        if not themes.hasMapTheme(name):
+            return False
         root = self.project.layerTreeRoot()
-        for layer_id in ALWAYS_SHOWN:
-            node = root.findLayer(layer_id)
-            if node is not None:
-                node.setItemVisibilityChecked(True)
-        s2 = root.findLayer(S2_RGB)
-        if s2 is not None:
-            s2.setItemVisibilityChecked(show_s2)
+        known = {
+            i
+            for theme in themes.mapThemes()
+            for i in themes.mapThemeVisibleLayerIds(theme)
+        }
+        others = {
+            n: n.itemVisibilityChecked()
+            for n in root.findLayers()
+            if n.layerId() not in known
+        }
+        themes.applyTheme(name, root, QgsLayerTreeModel(root))
+        for node, checked in others.items():
+            node.setItemVisibilityChecked(checked)
+        return True
 
+    def show(self, canvas, item: dict | None, zoom: bool = True):
+        """Zoom ``canvas`` to the item's extent and select its feature,
+        leaving which layers show to the annotator. With ``zoom`` False the
+        map stays where it is, for an item the annotator picked on it."""
         for layer_id in (*FLAG_LAYERS, TILES):
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):

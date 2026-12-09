@@ -13,6 +13,10 @@ kept. Layers, top to bottom:
   the row's status allows, and a constraint refuses any other pair. A new road
   defaults to ``added`` and the road label base's first added road class, and its
   ``scale_class`` and ``buffer`` follow its ``road_class``.
+* Final preview: a read-only view of the labels layer with only the rows
+  that ship (``kept``, ``modified``, ``added``), each drawn as wide as its
+  training mask: ``2 * buffer`` metres, since the label generator buffers a
+  road by ``buffer`` on each side. Hidden at start.
 * Raw labels: read-only.
 * Reference roads: the reference source's roads, read-only, drawn as a line
   of circles. Snapping never uses it, so an annotator can't copy its geometry
@@ -21,6 +25,12 @@ kept. Layers, top to bottom:
 * Sentinel-2 RGB and Sentinel-2 false colour (NIR, red, green), two views of
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
+
+Four map themes switch what the labels are judged against: Sentinel-2 RGB,
+NGI aerial and Sentinel-2 false colour each show the review layers (flags,
+labels, raw labels, reference roads, tiles) over that imagery, and Final
+preview shows the preview over Sentinel-2 RGB. The project opens as NGI
+aerial. The review plugin applies them on keys 1 to 4.
 
 The ``label_reasons`` and ``added_road_classes`` tables are in the project
 for the ``reason`` and ``road_class`` lists but not in the layer tree. Both
@@ -48,6 +58,7 @@ from sentinel2data.cleaning.contract import (
     PENDING,
     RAW_LABELS_LAYER,
     REFERENCE_LAYER,
+    ROAD_STATUSES,
     TILES_LAYER,
 )
 
@@ -88,6 +99,23 @@ FLAG_STYLE_KEY = f"if(\"decision\" IN ('real', 'not_defect'), '{DECIDED}', \"typ
 # Leads with the flag's fid, the number the review panel names it by, so the
 # flag the panel is on can be told apart from others of the same type.
 FLAG_LABEL = "'#' || $id || ' ' || \"type\" || if(\"decision\" = 'pending', '', ' · ' || \"decision\")"
+
+# The Final preview draws a road at its training mask's width, in metres.
+PREVIEW_COLOUR = "255,255,0,150"
+PREVIEW_WIDTH = '2 * "buffer"'
+
+# Map theme -> the layers it shows: the review layers over one imagery, or
+# the Final preview alone over Sentinel-2 RGB.
+REVIEW_LAYERS = ("flags_points", "flags_areas", "labels", "raw_labels", "reference", "tiles")
+FINAL_PREVIEW = "Final preview"
+MAP_THEMES = {
+    "Sentinel-2 RGB": (*REVIEW_LAYERS, "s2_rgb"),
+    "NGI aerial": (*REVIEW_LAYERS, "ngi_aerial"),
+    "Sentinel-2 false colour": (*REVIEW_LAYERS, "s2_false_colour"),
+    FINAL_PREVIEW: ("labels_preview", "s2_rgb"),
+}
+# The theme the project opens as.
+START_THEME = "NGI aerial"
 
 
 # --- XML helpers ------------------------------------------------------------
@@ -184,6 +212,22 @@ def _labels(layer, expression, placement):
     _el(style, "text-buffer", bufferDraw=1, bufferSize=1, bufferSizeUnits="MM", bufferColor="255,255,255,255")
     _el(settings, "placement", placement=placement, dist=1, distUnits="MM")
     _el(settings, "rendering", drawLabels=1)
+
+
+def _preview_symbol(parent, name):
+    """A line ``PREVIEW_WIDTH`` map units wide, round-ended like a buffered line."""
+    sym = _symbol(parent, "line", name)
+    layer = _line_layer(sym, PREVIEW_COLOUR)
+    layer.find("Option/Option[@name='line_width_unit']").set("value", "MapUnit")
+    collection = _el(_el(layer, "data_defined_properties"), "Option", type="Map")
+    _el(collection, "Option", type="QString", name="name", value="")
+    properties = _el(collection, "Option", type="Map", name="properties")
+    width = _el(properties, "Option", type="Map", name="outlineWidth")
+    _el(width, "Option", type="bool", name="active", value="true")
+    _el(width, "Option", type="QString", name="expression", value=PREVIEW_WIDTH)
+    _el(width, "Option", type="int", name="type", value=3)  # an expression
+    _el(collection, "Option", type="QString", name="type", value="collection")
+    return sym
 
 
 def _circle_line_symbol(parent, name, colour):
@@ -392,6 +436,18 @@ def _snapping(root, snap_layers, never_snap):
         _el(layers, "layer-setting", id=_layer_id(key), enabled=enabled, type=1, tolerance=12, units=1)
 
 
+def _map_themes(root):
+    """One map theme per ``MAP_THEMES`` entry, showing its layers only."""
+    presets = _el(root, "visibility-presets")
+    for name, keys in MAP_THEMES.items():
+        preset = _el(presets, "visibility-preset", name=name,
+                     **{"has-expanded-info": 1, "has-checked-group-info": 1})
+        for key in keys:
+            _el(preset, "layer", id=_layer_id(key), visible=1, style="default", expanded=1)
+        for tag in ("expanded-legend-nodes", "checked-group-nodes", "expanded-group-nodes"):
+            _el(preset, tag)
+
+
 def _relative(path, folder) -> str:
     return "./" + Path(os.path.relpath(path, folder)).as_posix()
 
@@ -417,11 +473,13 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     layers = _el(root, "projectlayers")
     order = []
 
-    def add(ml, *, visible=True):
+    shown_at_start = {_layer_id(key) for key in MAP_THEMES[START_THEME]}
+
+    def add(ml):
         layer_id, name = ml.findtext("id"), ml.findtext("layername")
+        checked = "Qt::Checked" if layer_id in shown_at_start else "Qt::Unchecked"
         _el(tree, "layer-tree-layer", id=layer_id, name=name, source=ml.findtext("datasource"),
-            providerKey=ml.findtext("provider"), checked="Qt::Checked" if visible else "Qt::Unchecked",
-            expanded=1)
+            providerKey=ml.findtext("provider"), checked=checked, expanded=1)
         order.append(layer_id)
 
     # Flags: two typed views of one generic-geometry table.
@@ -466,6 +524,14 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
         **_road_fields(road_columns, gpkg_src),
     })
+    add(ml)
+
+    # Final preview: the rows that ship, as wide as their training masks.
+    shipped = ", ".join(f"'{st}'" for st in ROAD_STATUSES)
+    ml = _vector_layer(layers, layer_id="labels_preview", name=FINAL_PREVIEW, crs=crs, geometry="Line",
+                       wkb_type="LineString", read_only=True,
+                       source=f'{gpkg_src}|layername={LABELS_LAYER}|subset="status" IN ({shipped})')
+    _single(ml, _preview_symbol)
     add(ml)
 
     # The allowed (status, reason) pairs, for the reason list, and the classes
@@ -518,12 +584,13 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
         ("s2_false_colour", "Sentinel-2 false colour", (4, 1, 2)),  # NIR, red, green
     ):
         add(_raster_layer(layers, layer_id=layer_id, name=name, source=s2_source, provider="gdal",
-                          crs=crs, bands=bands), visible=False)
+                          crs=crs, bands=bands))
     xyz = f"type=xyz&url={NGI_AERIAL_URL}&zmin=0&zmax={NGI_AERIAL_MAX_ZOOM}"
     add(_raster_layer(layers, layer_id="ngi_aerial", name="NGI aerial", source=xyz,
                       provider="wms", crs=CRS.from_epsg(3857)))
 
-    _snapping(root, ["labels", "raw_labels"], ["reference"])
+    _snapping(root, ["labels", "raw_labels"], ["reference", "labels_preview"])
+    _map_themes(root)
 
     lo = _el(root, "layerorder")
     for layer_id in order:

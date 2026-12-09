@@ -43,6 +43,7 @@ from tests.sentinel2data.test_build_zones import (
 )
 from tests.sentinel2data.test_detect import base_config
 from tests.sentinel2data.test_detect_reference import label_copies
+from tests.sentinel2data.zone_expectations import MAP_THEMES
 
 ANNOTATOR = "B"
 TRAIN_DIR = Path("B", "Train", TRAIN_ZONE)
@@ -992,6 +993,10 @@ def test_a_flat_urban_zone_keeps_cdngi_as_its_label_base(shared_synthetic_zone, 
     root = ET.parse(folder / f"{VAL_ZONE}.qgs").getroot()
     labels = [ml.findtext("datasource") for ml in root.iter("maplayer") if ml.findtext("layername") == "Labels"]
     assert labels == [f"./cdngi/{VAL_ZONE}.gpkg|layername=labels"]
+    # The project is the current writer's: its map themes and Final preview.
+    assert [p.get("name") for p in root.iter("visibility-preset")] == list(MAP_THEMES)
+    preview = [ml.findtext("datasource") for ml in root.iter("maplayer") if ml.findtext("layername") == "Final preview"]
+    assert preview == [f"./cdngi/{VAL_ZONE}.gpkg|layername=labels|subset=\"status\" IN ('kept', 'modified', 'added')"]
     # With no old copy, the shared zone C also owns starts on its default.
     assert (out / "C" / "Shared" / TEST_ZONE / "label_base").read_text() == "cdngi\n"
 
