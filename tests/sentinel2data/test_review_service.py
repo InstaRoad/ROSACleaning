@@ -5,6 +5,8 @@ The annotator's actions on flags and chips are tested here, at the seam the
 plugin uses."""
 
 import json
+import sqlite3
+import sys
 
 import geopandas as gpd
 import pandas as pd
@@ -13,6 +15,7 @@ import pytest
 import shapely
 
 from sentinel2data.cleaning import packager, review
+from sentinel2data.cleaning.qgis_plugin.rosa_review_queue.client import ReviewClient
 from sentinel2data.cleaning.review_service import handle
 from tests.sentinel2data.test_detect import gpkg, raw_id_of, run_detect, update_in_place
 from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
@@ -77,8 +80,8 @@ def test_state_gives_the_current_item_chip_and_progress(zone):
     first = review.build_queue(zone)[0]
     first_chip = review.chips(zone)[0]
     state = ask(zone, "state")["state"]
-    assert state["item"]["kind"] == first.kind == "proposal"
-    assert state["item"]["fid"] == first.fid
+    assert state["item"]["kind"] == first.kind
+    assert state["item"]["fid"] == first.fid == state["items"][0][0]
     assert state["item"]["reviewed"] is False
     assert state["item"]["extent"] == list(first.extent)
     assert state["chip"]["fid"] == first_chip.fid
@@ -734,8 +737,11 @@ def test_mark_chip_reviewed_leaves_hidden_detectors_flags_untouched(zones):
         ({"op": "review_tile", "annotator": "Thandi"}, "ValueError"),
         ({"op": "decide", "decision": "real", "annotator": "Thandi"}, "ValueError"),
         ({"op": "teleport"}, "ValueError"),
-        ({"op": "state", "filter": {"kind": "tile"}}, "ValueError"),
-        ({"op": "state", "filter": {"kind": "road"}}, "ValueError"),
+        ({"op": "state", "filter": {"kind": "proposal"}}, "TypeError"),
+        ({"op": "state", "filter": {"scope": "tile"}}, "ValueError"),
+        ({"op": "state", "filter": {"flag_type": "phantom"}}, "ValueError"),
+        ({"op": "state", "filter": {"source": "labels"}}, "TypeError"),
+        ({"op": "state", "chip_order": "diagonal"}, "ValueError"),
     ],
 )
 def test_a_refused_request_answers_with_the_error_and_writes_nothing(
@@ -755,41 +761,187 @@ def test_an_unknown_flag_or_chip_is_refused(zone):
     assert "no chip" in chip_answer["error"]
 
 
-# Where an action leaves the annotator
+# The flag list: order, filters and moves
+
+
+def entries(zone, **args) -> list[list]:
+    """The flag list a ``state`` answer carries, as ``[fid, name, type,
+    reviewed, chip]`` entries."""
+    return ask(zone, "state", **args)["state"]["items"]
+
+
+def chip_walk(zone, **args) -> list[int]:
+    """Every chip's fid in the order ``next_chip`` visits them, from the first."""
+    ordered = [c.fid for c in review.chips(zone)]
+    ask(zone, "go_to_chip", fid=ordered[0], **args)
+    while ask(zone, "previous_chip", **args)["moved"]:
+        pass
+    seen = [ask(zone, "state", **args)["state"]["chip"]["fid"]]
+    while (step := ask(zone, "next_chip", **args))["moved"]:
+        seen.append(step["state"]["chip"]["fid"])
+    return seen
+
+
+def expected_list(zone, chip_order) -> list[int]:
+    """Flag fids in chip order, then north to south, then west to east, then
+    fid, worked out from the flags' and chips' geometry and the chip walk."""
+    walk = chip_walk(zone, chip_order=chip_order)
+    chips_df = read(zone, "chips")
+    flags = read(zone, "flags")
+    keys = []
+    for fid, geom in flags.geometry.items():
+        point = shapely.point_on_surface(geom)
+        rank = min(
+            (n for n, c in enumerate(walk) if chips_df.geometry.loc[c].intersects(point)),
+            default=len(walk),
+        )
+        keys.append((rank, -point.y, point.x, int(fid)))
+    return [k[-1] for k in sorted(keys)]
+
+
+@pytest.mark.parametrize("chip_order", ["snake_rows", "columns"])
+def test_the_list_runs_in_chip_order_then_north_to_south_then_west_to_east(
+    zone, chip_order
+):
+    expected = expected_list(zone, chip_order)
+    assert len({e[4] for e in entries(zone, chip_order=chip_order)}) > 2
+
+    listed = [e[0] for e in entries(zone, chip_order=chip_order)]
+
+    assert listed == expected
+    # Proposals no longer come first.
+    flags = read(zone, "flags")
+    kinds = [pd.notna(flags.loc[f, "proposal_fid"]) for f in listed]
+    assert kinds != sorted(kinds, reverse=True)
+
+
+def test_the_chip_order_changes_the_list_order(zone):
+    rows = [e[0] for e in entries(zone, chip_order="rows")]
+    columns = [e[0] for e in entries(zone, chip_order="columns")]
+    assert sorted(rows) == sorted(columns)
+    assert rows != columns
+
+
+def test_each_list_entry_is_fid_name_type_reviewed_and_chip(zone):
+    first, second = entries(zone)[:2]
+    flags = read(zone, "flags")
+    chips_df = read(zone, "chips")
+    ask(zone, "apply_fix", fid=first[0], annotator="Thandi")
+
+    listed = entries(zone)
+
+    flags = read(zone, "flags")
+    for entry in listed:
+        fid, name, flag_type, is_reviewed, chip = entry
+        proposal = " (proposal)" if pd.notna(flags.loc[fid, "proposal_fid"]) else ""
+        assert name == f"#{fid} {flags.loc[fid, 'type']}{proposal}"
+        assert flag_type == flags.loc[fid, "type"]
+        assert is_reviewed is bool(flags.loc[fid, "reviewed"])
+        point = shapely.point_on_surface(flags.geometry.loc[fid])
+        assert chip in set(chips_df.loc[chips_df.geometry.intersects(point), "chip"])
+    assert listed[0][3] is True
+    assert listed[1] == second
+    assert second[3] is False
+
+
+def add_flags_in(zone, chip_fid, n) -> list[int]:
+    """Add ``n`` small ``additional_reference_road`` flags inside chip
+    ``chip_fid``, west to east along its middle."""
+    x0, y0, x1, y1 = read(zone, "chips").geometry.loc[chip_fid].bounds
+    cy = (y0 + y1) / 2
+    step = (x1 - x0) / (n + 1)
+    return [
+        add_additional_reference_road_flag(
+            zone,
+            shapely.box(x0 + step * k - 3, cy - 3, x0 + step * k + 3, cy + 3),
+        )
+        for k in range(1, n + 1)
+    ]
+
+
+def test_scope_type_and_hide_reviewed_narrow_the_list_together(zone):
+    chip, other_chip = (c.fid for c in review.chips(zone)[:2])
+    in_chip = add_flags_in(zone, chip, 3)
+    elsewhere = add_flags_in(zone, other_chip, 1)
+    ask(zone, "mark_reviewed", fid=in_chip[1], reviewed=True, annotator="Thandi")
+    ask(zone, "go_to_chip", fid=chip)
+    added = "additional_reference_road"
+
+    def listed(**filter_):
+        return [e[0] for e in entries(zone, filter=filter_)]
+
+    everything = listed()
+    assert set(in_chip + elsewhere) < set(everything)
+    assert listed(flag_type=added) == in_chip + elsewhere
+    assert listed(scope="chip", flag_type=added) == in_chip
+    assert listed(scope="chip", flag_type=added, hide_reviewed=True) == [
+        in_chip[0],
+        in_chip[2],
+    ]
+    assert in_chip[1] not in listed(hide_reviewed=True)
+    in_this_chip = listed(scope="chip")
+    assert set(in_chip) <= set(in_this_chip)
+    assert not set(elsewhere) & set(in_this_chip)
+
+
+def test_the_current_chip_scope_follows_chip_moves(zone):
+    first, second = (c.fid for c in review.chips(zone)[:2])
+    a, b = add_flags_in(zone, first, 1) + add_flags_in(zone, second, 1)
+    scope = {"filter": {"scope": "chip"}}
+
+    in_first = [e[0] for e in ask(zone, "go_to_chip", fid=first, **scope)["state"]["items"]]
+    in_second = [e[0] for e in ask(zone, "next_chip", **scope)["state"]["items"]]
+
+    assert a in in_first and b not in in_first
+    assert b in in_second and a not in in_second
 
 
 def test_an_action_moves_on_to_the_next_unreviewed_flag(zone):
-    queue = review.build_queue(zone)
-    ask(zone, "mark_reviewed", fid=queue[1].fid, reviewed=True, annotator="Thandi")
-    ask(zone, "mark_reviewed", fid=queue[2].fid, reviewed=True, annotator="Thandi")
+    listed = [e[0] for e in entries(zone)]
+    ask(zone, "mark_reviewed", fid=listed[1], reviewed=True, annotator="Thandi")
+    ask(zone, "mark_reviewed", fid=listed[2], reviewed=True, annotator="Thandi")
 
-    answer = ask(
-        zone, "mark_reviewed", fid=queue[0].fid, reviewed=True, annotator="Thandi"
-    )
+    answer = ask(zone, "mark_reviewed", fid=listed[0], reviewed=True, annotator="Thandi")
 
-    assert answer["state"]["item"]["fid"] == queue[3].fid
+    assert answer["state"]["item"]["fid"] == listed[3]
     assert answer["state"]["index"] == 3
     assert answer["state"]["progress"]["flags_reviewed"] == 3
 
 
-def test_an_action_on_the_last_unreviewed_item_goes_back_to_the_first_unreviewed(zone):
-    flags = review.build_queue(zone, review.QueueFilter(kind="flag"))
-    last = flags[-1]
-    answer = ask(
-        zone,
-        "mark_reviewed",
-        fid=last.fid,
-        reviewed=True,
-        annotator="Thandi",
-        filter={"kind": "flag"},
-    )
-    assert answer["state"]["item"]["fid"] == flags[0].fid
+def test_an_action_with_hide_reviewed_moves_on_to_the_next_unreviewed_flag(zone):
+    hide = {"filter": {"hide_reviewed": True}}
+    listed = [e[0] for e in entries(zone, **hide)]
+    ask(zone, "select_flag", fid=listed[2], **hide)
+
+    answer = ask(zone, "apply_fix", fid=listed[2], annotator="Thandi", **hide)
+
+    assert answer["state"]["item"]["fid"] == listed[3]
+    assert [e[0] for e in answer["state"]["items"]] == listed[:2] + listed[3:]
+    assert answer["state"]["index"] == 2
+
+
+def test_an_action_in_chip_scope_stays_in_the_chip(zone):
+    chip = review.chips(zone)[0].fid
+    first, last = add_flags_in(zone, chip, 2)
+    scope = {"filter": {"scope": "chip", "flag_type": "additional_reference_road"}}
+    ask(zone, "go_to_chip", fid=chip, **scope)
+
+    step = ask(zone, "mark_reviewed", fid=first, reviewed=True, annotator="T", **scope)
+    assert step["state"]["item"]["fid"] == last
+    done = ask(zone, "mark_reviewed", fid=last, reviewed=True, annotator="T", **scope)
+    assert done["state"]["item"] is None
+    assert done["state"]["chip"]["fid"] == chip
+
+
+def test_an_action_on_the_last_unreviewed_flag_goes_back_to_the_first_unreviewed(zone):
+    listed = [e[0] for e in entries(zone)]
+    answer = ask(zone, "mark_reviewed", fid=listed[-1], reviewed=True, annotator="T")
+    assert answer["state"]["item"]["fid"] == listed[0]
 
 
 def test_an_action_with_stay_keeps_the_current_flag(zone):
-    queue = review.build_queue(zone)
-    flag = next(i for i in queue if i.kind == "flag")
-    ask(zone, "go_to", kind=flag.kind, fid=flag.fid)
+    flag = flag_of_type(zone, "stub")
+    ask(zone, "select_flag", fid=flag.fid)
 
     answer = ask(zone, "apply_fix", fid=flag.fid, annotator="Thandi", stay=True)
 
@@ -797,35 +949,51 @@ def test_an_action_with_stay_keeps_the_current_flag(zone):
     assert answer["state"]["item"]["reviewed"] is True
 
 
-def test_previous_and_next_step_one_item_and_say_when_they_cannot(zone):
-    first, second = review.build_queue(zone)[:2]
-    ask(zone, "mark_reviewed", fid=first.fid, reviewed=True, annotator="Thandi")
+def test_previous_and_next_flag_step_one_entry_and_stop_at_the_ends(zone):
+    listed = [e[0] for e in entries(zone)]
 
-    previous = ask(zone, "previous")
-    assert (
-        previous["moved"],
-        previous["state"]["item"]["fid"],
-        previous["state"]["index"],
-    ) == (True, first.fid, 0)
-    assert ask(zone, "previous")["moved"] is False
-    following = ask(zone, "next")
-    assert (following["moved"], following["state"]["item"]["fid"]) == (
+    assert ask(zone, "previous_flag")["moved"] is False
+    step = ask(zone, "next_flag")
+    assert (step["moved"], step["state"]["item"]["fid"], step["state"]["index"]) == (
         True,
-        second.fid,
+        listed[1],
+        1,
     )
+    back = ask(zone, "previous_flag")
+    assert (back["moved"], back["state"]["item"]["fid"]) == (True, listed[0])
+
+    ask(zone, "select_flag", fid=listed[-1])
+    assert ask(zone, "next_flag")["moved"] is False
+    assert ask(zone, "state")["state"]["item"]["fid"] == listed[-1]
 
 
-def test_back_and_forward_skip_to_the_nearest_item_not_done(zone):
-    queue = review.build_queue(zone)
-    for item in (queue[1], queue[2]):
-        ask(zone, "mark_reviewed", fid=item.fid, reviewed=True, annotator="Thandi")
-    ask(zone, "go_to", kind=queue[3].kind, fid=queue[3].fid)
+def test_previous_and_next_flag_follow_the_chip_order_and_filters(zone):
+    args = {"chip_order": "columns", "filter": {"hide_reviewed": True}}
+    listed = [e[0] for e in entries(zone, **args)]
+    ask(zone, "mark_reviewed", fid=listed[1], reviewed=True, annotator="T", **args)
+    ask(zone, "select_flag", fid=listed[0], **args)
 
-    back = ask(zone, "back")
-    assert (back["moved"], back["state"]["index"]) == (True, 0)
-    assert ask(zone, "back")["moved"] is False
-    forward = ask(zone, "forward")
-    assert (forward["moved"], forward["state"]["index"]) == (True, 3)
+    step = ask(zone, "next_flag", **args)
+
+    assert step["state"]["item"]["fid"] == listed[2]
+
+
+def test_previous_flag_from_an_all_reviewed_list_goes_to_the_last_entry(zone):
+    listed = [e[0] for e in entries(zone)]
+    for fid in listed:
+        ask(zone, "mark_reviewed", fid=fid, reviewed=True, annotator="Thandi")
+    assert ask(zone, "state")["state"]["item"] is None
+
+    back = ask(zone, "previous_flag")
+
+    assert (back["moved"], back["state"]["item"]["fid"]) == (True, listed[-1])
+
+
+def test_back_forward_and_go_to_are_gone(zone):
+    fid = entries(zone)[0][0]
+    for op in ("back", "forward", "previous", "next"):
+        refused(zone, op)
+    refused(zone, "go_to", kind="flag", fid=fid)
 
 
 def test_state_lists_the_filter_choices_and_hidden_detectors(zones):
@@ -836,7 +1004,7 @@ def test_state_lists_the_filter_choices_and_hidden_detectors(zones):
     assert state["hidden"] == ["stub"]
     assert "needs_qgis" not in state
     assert state["choices"] == {
-        "kind": ["proposal", "flag"],
+        "scope": ["zone", "chip"],
         "flag_type": [
             "gap",
             "stub",
@@ -846,65 +1014,68 @@ def test_state_lists_the_filter_choices_and_hidden_detectors(zones):
             "missing_reference_road",
             "invalid_car_reference_road",
         ],
-        "source": ["labels", "reference"],
+        "chip_order": ["rows", "snake_rows", "columns", "snake_columns"],
     }
+    assert "stub" not in {e[2] for e in state["items"]}
 
 
-def test_state_lists_every_queue_item_for_the_jump_list(zone):
-    queue = review.build_queue(zone)
-    first = queue[0]
-    ask(zone, "apply_fix", fid=first.fid, annotator="Thandi")
-    items = ask(zone, "state")["state"]["items"]
-    assert [(kind, fid) for kind, fid, _, _ in items] == [
-        (i.kind, i.fid) for i in queue
-    ]
-    assert items[0] == ["proposal", first.fid, first.type, "reviewed"]
-    assert items[1] == [queue[1].kind, queue[1].fid, queue[1].type, ""]
-    assert all(kind != "tile" for kind, _, _, _ in items)
-
-
-def test_go_to_jumps_to_any_item_and_refuses_one_outside_the_queue(zone):
-    queue = review.build_queue(zone)
-    target = queue[-1]
-    answer = ask(zone, "go_to", kind=target.kind, fid=target.fid)
-    assert (answer["state"]["item"]["fid"], answer["state"]["index"]) == (
-        target.fid,
-        len(queue) - 1,
-    )
-    proposal = next(i for i in queue if i.kind == "proposal")
-    refused_answer = handle(
-        {
-            "op": "go_to",
-            "gpkg": str(zone),
-            "kind": proposal.kind,
-            "fid": proposal.fid,
-            "filter": {"kind": "flag"},
-        }
-    )
-    assert (refused_answer["ok"], refused_answer["error_type"]) == (False, "ValueError")
-
-
-def test_select_flag_makes_any_queued_flag_current_and_refuses_one_outside(zone):
-    queue = review.build_queue(zone)
-    proposal = next(i for i in queue if i.kind == "proposal")
+def test_select_flag_makes_any_listed_flag_current_and_refuses_one_outside(zone):
+    proposal = next(i for i in review.build_queue(zone) if i.kind == "proposal")
     stub = flag_of_type(zone, "stub")
 
     for target in (stub, proposal):
-        answer = ask(zone, "select_flag", fid=target.fid)
+        answer = ask(zone, "select_flag", fid=target.fid, chip_order="columns")
         assert answer["state"]["item"]["fid"] == target.fid
         assert answer["state"]["item"]["kind"] == target.kind
+        listed = [e[0] for e in answer["state"]["items"]]
+        assert answer["state"]["index"] == listed.index(target.fid)
 
     filtered = handle(
         {
             "op": "select_flag",
             "gpkg": str(zone),
             "fid": stub.fid,
-            "filter": {"kind": "proposal"},
+            "filter": {"flag_type": "gap"},
         }
     )
     assert (filtered["ok"], filtered["error_type"]) == (False, "ValueError")
     unknown = handle({"op": "select_flag", "gpkg": str(zone), "fid": 999999})
     assert (unknown["ok"], unknown["error_type"]) == (False, "ValueError")
+
+
+# Resume
+
+
+def test_a_restarted_service_resumes_on_the_chip_and_flag_the_annotator_left(zone):
+    args = {"chip_order": "snake_columns", "filter": {"scope": "chip"}}
+    target_chip = chip_walk(zone, chip_order="snake_columns")[5]
+    add_flags_in(zone, target_chip, 2)
+    answer = ask(zone, "go_to_chip", fid=target_chip, **args)
+    listed = [e[0] for e in answer["state"]["items"]]
+    assert len(listed) >= 2
+    with ReviewClient(sys.executable) as client:
+        client.ask("select_flag", zone, fid=listed[1], **args)
+    with ReviewClient(sys.executable) as client:
+        state = client.ask("state", zone, **args)["state"]
+
+    assert (state["chip"]["fid"], state["item"]["fid"]) == (target_chip, listed[1])
+    stored = sqlite3.connect(zone).execute(
+        "SELECT layer, item_fid FROM review_position ORDER BY layer"
+    )
+    assert sorted(stored) == [("chips", target_chip), ("flags", listed[1])]
+
+
+def test_resume_falls_back_to_the_first_unreviewed_flag_when_the_stored_one_is_filtered_out(
+    zone,
+):
+    stub = flag_of_type(zone, "stub")
+    ask(zone, "select_flag", fid=stub.fid)
+
+    gaps = entries(zone, filter={"flag_type": "gap"})
+    state = ask(zone, "state", filter={"flag_type": "gap"})["state"]
+
+    assert state["item"]["fid"] == gaps[0][0]
+    assert ask(zone, "state")["state"]["item"]["fid"] == stub.fid
 
 
 def test_state_roads_gives_a_flags_label_fids_or_its_proposal_row(
@@ -973,12 +1144,7 @@ def test_state_roads_gives_a_flags_label_fids_or_its_proposal_row(
 
 def fix_of(zone, fid) -> dict:
     """The fix the state shows for flag ``fid``, as the current item."""
-    return ask(
-        zone,
-        "go_to",
-        kind=next(i.kind for i in review.build_queue(zone) if i.fid == fid),
-        fid=fid,
-    )["state"]["fix"]
+    return ask(zone, "select_flag", fid=fid)["state"]["fix"]
 
 
 def test_the_fix_names_the_rows_apply_fix_would_delete_then_did_delete(

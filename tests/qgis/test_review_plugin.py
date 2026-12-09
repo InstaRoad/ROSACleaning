@@ -19,7 +19,7 @@ from qgis.core import (
 )
 from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent
 from qgis.PyQt.QtCore import QPoint, QSize, Qt
-from qgis.PyQt.QtGui import QMouseEvent
+from qgis.PyQt.QtGui import QColor, QMouseEvent
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import (
     QAction,
@@ -31,7 +31,12 @@ from qgis.PyQt.QtWidgets import (
     QPushButton,
 )
 from rosa_review_queue.client import ReviewClient
-from rosa_review_queue.panel import LAYOUT_SETTING, ReviewPanel
+from rosa_review_queue.panel import (
+    CHIP_ORDER_SETTING,
+    LAYOUT_SETTING,
+    REVIEWED_COLOUR,
+    ReviewPanel,
+)
 from rosa_review_queue.zone import (
     CHIPS,
     FLAG_AREAS,
@@ -528,6 +533,13 @@ def test_a_road_drawn_from_the_panel_takes_the_panels_add_reason(
 # --- the Selected flag actions ----------------------------------------------
 
 
+def first_proposal(panel) -> int:
+    """Where the first proposal is in the panel's flag list."""
+    return next(
+        n for n, e in enumerate(panel.state["items"]) if e[1].endswith(" (proposal)")
+    )
+
+
 def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_t_g_j_do_nothing(
     zone, panel, qgis_app
 ):
@@ -543,8 +555,10 @@ def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_t_g_j_do_nothing(
     def status(row):
         return stored(zone, "SELECT status FROM labels WHERE fid = ?", row)
 
+    start = first_proposal(panel)
+    panel._jump(start)
     proposal = panel.state["item"]
-    assert proposal["kind"] == "proposal" and panel.state["index"] == 0
+    assert proposal["kind"] == "proposal" and panel.state["index"] == start
     (row,) = stored(
         zone, "SELECT proposal_fid FROM flags WHERE fid = ?", proposal["fid"]
     )[0]
@@ -567,7 +581,7 @@ def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_t_g_j_do_nothing(
     press(Qt.Key.Key_A)
     assert status(row) == [("added",)]
     assert (proposal["fid"], 1, panel.annotator) in flags()
-    assert panel.state["index"] == 1
+    assert panel.state["index"] == start + 1
     # Undo fix makes it a proposal again; X then rejects it.
     press(Qt.Key.Key_Comma)
     assert panel.undo_fix_button.isEnabled()
@@ -579,8 +593,12 @@ def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_t_g_j_do_nothing(
     assert status(row) == []
 
     # V toggles a flag reviewed; the button says which way it goes.
-    at = next(n for n, e in enumerate(panel.state["items"]) if e[0] == "flag")
-    fid = panel.state["items"][at][1]
+    at = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if not e[1].endswith(" (proposal)")
+    )
+    fid = panel.state["items"][at][0]
     panel._jump(at)
     assert panel.buttons["V"].text() == "Mark reviewed (V)"
     press(Qt.Key.Key_V)
@@ -685,6 +703,140 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
 
     # No <zone>_chips.gpkg side file is ever written.
     assert list(Path(zone.root).rglob("*_chips.gpkg")) == []
+
+
+# --- the flag list ------------------------------------------------------------
+
+
+def press_in(panel, qgis_app, key):
+    """Press ``key`` with focus in the panel, as an annotator does."""
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), key)
+    qgis_app.processEvents()
+
+
+def pick(box, qgis_app, value):
+    """Pick ``value`` in the panel's list ``box``, as an annotator does."""
+    index = box.findData(value)
+    box.setCurrentIndex(index)
+    box.activated.emit(index)
+    qgis_app.processEvents()
+
+
+@pytest.fixture(autouse=True)
+def chip_order_setting():
+    """The annotator's remembered chip order, put back after each test."""
+    settings = QgsSettings()
+    saved = settings.value(CHIP_ORDER_SETTING)
+    settings.remove(CHIP_ORDER_SETTING)
+    yield settings
+    if saved is None:
+        settings.remove(CHIP_ORDER_SETTING)
+    else:
+        settings.setValue(CHIP_ORDER_SETTING, saved)
+
+
+def test_the_flag_list_ticks_and_greys_reviewed_flags(panel, qgis_app):
+    first = panel.state["items"][0]
+    assert not panel.jump.itemText(0).endswith("✓")
+
+    panel.buttons["V"].click()
+    qgis_app.processEvents()
+
+    fids = [e[0] for e in panel.state["items"]]
+    at = fids.index(first[0])
+    assert panel.state["items"][at][3] is True
+    assert panel.jump.itemText(at) == f"1. {first[1]}, chip {first[4]} ✓"
+    grey = panel.jump.itemData(at, Qt.ItemDataRole.ForegroundRole)
+    assert QColor(grey) == REVIEWED_COLOUR
+    assert panel.jump.itemData(1, Qt.ItemDataRole.ForegroundRole) is None
+    assert not panel.jump.itemText(1).endswith("✓")
+
+
+def test_the_scope_type_and_hide_reviewed_filters_narrow_the_flag_list(
+    panel, qgis_app
+):
+    everything = [e[0] for e in panel.state["items"]]
+    panel.buttons["V"].click()
+    qgis_app.processEvents()
+
+    types = panel.filters["flag_type"]
+    types.setCurrentIndex(types.findData("stub"))
+    qgis_app.processEvents()
+    stubs = panel.state["items"]
+    assert stubs and all(e[2] == "stub" for e in stubs)
+    assert panel.jump.count() == len(stubs) < len(everything)
+    types.setCurrentIndex(0)
+
+    panel.hide_reviewed.setChecked(True)
+    qgis_app.processEvents()
+    assert [e[0] for e in panel.state["items"]] == everything[1:]
+    panel.hide_reviewed.setChecked(False)
+
+    panel._send_chip("go_to_chip", fid=panel.state["item"]["chip_fid"])
+    scope = panel.filters["scope"]
+    scope.setCurrentIndex(scope.findData("chip"))
+    qgis_app.processEvents()
+    chip = panel.state["chip"]["chip"]
+    in_chip = panel.state["items"]
+    assert in_chip and all(e[4] == chip for e in in_chip)
+    assert len(in_chip) < len(everything)
+    assert panel.jump.count() == len(in_chip)
+
+
+def test_comma_and_period_step_the_flag_list_and_brackets_follow_the_chip_order(
+    panel, qgis_app
+):
+    listed = [e[0] for e in panel.state["items"]]
+    press_in(panel, qgis_app, Qt.Key.Key_Period)
+    assert panel.state["item"]["fid"] == listed[1]
+    assert panel.jump.currentIndex() == 1
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    assert panel.state["item"]["fid"] == listed[0]
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    assert panel.message.text() == "That is the list's first flag."
+    # B and F are gone.
+    for key in (Qt.Key.Key_B, Qt.Key.Key_F):
+        press_in(panel, qgis_app, key)
+    assert panel.state["item"]["fid"] == listed[0]
+
+    # Snake rows by default: ] goes east along the tile's top row of chips.
+    assert panel.chip_order.currentData() == "snake_rows"
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+    assert panel.state["chip"]["chip"] == 2
+    pick(panel.chip_order, qgis_app, "columns")
+    while panel.message.text() != "That is the zone's first chip.":
+        press_in(panel, qgis_app, Qt.Key.Key_BracketLeft)
+    assert panel.state["chip"]["chip"] == 1
+    # Columns: ] goes south down the tile's first column of chips.
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+    assert panel.state["chip"]["chip"] == 5
+
+
+def test_the_chip_order_is_the_annotators_setting_and_survives_a_plugin_reload(
+    zone, canvas, client, window, chip_order_setting, qgis_app
+):
+    first = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, first)
+    first.bind(zone)
+    pick(first.chip_order, qgis_app, "snake_columns")
+    assert chip_order_setting.value(CHIP_ORDER_SETTING) == "snake_columns"
+    # Never stored in the zone.
+    assert b"snake_columns" not in Path(zone.gpkg).read_bytes()
+    first.release_tools()
+    window.removeDockWidget(first)
+
+    reloaded = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, reloaded)
+    reloaded.bind(zone)
+    qgis_app.processEvents()
+    try:
+        assert reloaded.chip_order.currentData() == "snake_columns"
+        reloaded.chip_key("]")
+        assert reloaded.state["chip"]["chip"] == 5
+    finally:
+        reloaded.release_tools()
 
 
 # --- the road label base switch ----------------------------------------------------
@@ -952,8 +1104,8 @@ def bounds(project, layer_id, fid) -> QgsRectangle:
 
 
 def last_flag(panel) -> int:
-    """The fid of the flag last in the queue, far from the current one."""
-    return panel.state["items"][-1][1]
+    """The fid of the flag last in the list, far from the current one."""
+    return panel.state["items"][-1][0]
 
 
 def test_a_search_zooms_to_and_selects_a_label_or_raw_label(
@@ -1185,7 +1337,8 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
     flag_points = project.mapLayer(FLAG_POINTS)
     flag_areas = project.mapLayer(FLAG_AREAS)
 
-    # Proposal on FLAG_POINTS (currently selected on bind).
+    # Proposal on FLAG_POINTS, the selected flag.
+    panel._jump(first_proposal(panel))
     proposal = panel.state["item"]
     assert proposal["kind"] == "proposal"
     proposal_fid = proposal["fid"]
@@ -1195,9 +1348,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
     proposal_pt = flag_points.getFeature(proposal_fid).geometry().asPoint()
 
     # Non-proposal point flag with roads (a stub).
-    stub_fid = next(
-        e[1] for e in panel.state["items"] if e[0] == "flag" and e[2] == "stub"
-    )
+    stub_fid = next(e[0] for e in panel.state["items"] if e[2] == "stub")
     stub_pt = flag_points.getFeature(stub_fid).geometry().asPoint()
 
     # Non-proposal area flag on FLAG_AREAS whose road lies wholly inside it.

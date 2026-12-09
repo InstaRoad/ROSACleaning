@@ -9,7 +9,7 @@ are thin layers over these functions.
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +24,6 @@ from sentinel2data.cleaning.contract import (
     CHIPS_LAYER,
     DETECTOR_RUNS_LAYER,
     FLAG_DELETIONS_LAYER,
-    FLAG_SOURCES,
     FLAG_TYPES,
     FLAGS_LAYER,
     LABEL_BASES,
@@ -122,8 +121,8 @@ class ReferenceAlreadyCopied(Exception):
         super().__init__(f"Reference {noun} {ids} {verb} already copied into this zone.")
 
 
-# The kinds of queue item. A proposal is a flag with a ``proposed`` label row.
-ITEM_KINDS = ("proposal", "flag")
+# What the flag list covers: the whole zone, or only the current chip.
+SCOPES = ("zone", "chip")
 
 # Chip traversal patterns across the zone's whole chip grid (kept tiles only).
 CHIP_ORDERS = ("rows", "snake_rows", "columns", "snake_columns")
@@ -144,8 +143,9 @@ class FlagItem:
     rejected: bool
     location: tuple[float, float]  # a point on the flag
     extent: Extent
-    # The chip containing the flag's representative point (first in chip order
-    # on a shared edge), or None when the point lies in no chip.
+    # The chip containing the flag's representative point (first in row,
+    # column, chip number order on a shared edge), or None when the point lies
+    # in no chip.
     chip_fid: int | None
     chip: int | None
 
@@ -188,33 +188,28 @@ QueueItem = FlagItem
 
 @dataclass(frozen=True)
 class QueueFilter:
-    """Which items the queue keeps. Every field given must match. None keeps
-    everything."""
+    """Which flags the flag list keeps: those in ``scope`` (the zone, or the
+    current chip), of ``flag_type`` (None keeps every type), and, with
+    ``hide_reviewed``, only those not reviewed."""
 
-    kind: str | None = None
+    scope: str = "zone"
     flag_type: str | None = None
-    source: str | None = None
+    hide_reviewed: bool = False
 
     def __post_init__(self):
-        if self.kind is not None and self.kind not in ITEM_KINDS:
-            raise ValueError(f"kind must be one of {ITEM_KINDS}, got {self.kind!r}")
+        if self.scope not in SCOPES:
+            raise ValueError(f"scope must be one of {SCOPES}, got {self.scope!r}")
         if self.flag_type is not None and self.flag_type not in FLAG_TYPES:
             raise ValueError(
                 f"flag type must be one of {FLAG_TYPES}, got {self.flag_type!r}"
             )
-        if self.source is not None and self.source not in FLAG_SOURCES:
-            raise ValueError(
-                f"source must be one of {FLAG_SOURCES}, got {self.source!r}"
-            )
 
-    def keeps(self, item: QueueItem) -> bool:
-        if self.kind is not None and item.kind != self.kind:
-            return False
-        if self.flag_type is None and self.source is None:
-            return True
+    def keeps(self, item: QueueItem, chip_fid: int | None) -> bool:
+        """Whether the list keeps ``item`` when the current chip is ``chip_fid``."""
         return (
-            self.flag_type in (None, item.type)
-            and self.source in (None, item.source)
+            (self.scope == "zone" or item.chip_fid == chip_fid)
+            and self.flag_type in (None, item.type)
+            and not (self.hide_reviewed and item.reviewed)
         )
 
 
@@ -256,11 +251,13 @@ class Snapshot:
 
     def queue(self, queue_filter: QueueFilter | None = None) -> list[FlagItem]:
         """See ``build_queue``."""
+        queue_filter = queue_filter or QueueFilter()
+        chip = self.current_chip() if queue_filter.scope == "chip" else None
+        chip_fid = None if chip is None else chip.fid
         return [
             i
             for i in self.items
-            if i.detector not in self.hidden
-            and (queue_filter is None or queue_filter.keeps(i))
+            if i.detector not in self.hidden and queue_filter.keeps(i, chip_fid)
         ]
 
     def current(self, queue_filter: QueueFilter | None = None) -> FlagItem | None:
@@ -328,8 +325,9 @@ def build_queue(
     *,
     chip_order: str = DEFAULT_CHIP_ORDER,
 ) -> list[FlagItem]:
-    """Every queued flag in chip order, then north to south, then west to east,
-    then by fid, keeping only the flags ``queue_filter`` keeps."""
+    """The flag list: every flag of a detector that is not hidden, in
+    ``chip_order``, then north to south, then west to east, then by fid,
+    keeping only the flags ``queue_filter`` keeps. Flags in no chip go last."""
     return snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
 
 
@@ -355,10 +353,6 @@ def hidden_detectors(gpkg) -> set[str]:
 def _all_items_and_chips(
     gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER
 ) -> tuple[list[FlagItem], list[ChipItem]]:
-    if chip_order not in CHIP_ORDERS:
-        raise ValueError(
-            f"chip order must be one of {CHIP_ORDERS}, got {chip_order!r}"
-        )
     tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, fid_as_index=True)
     chips_df = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, fid_as_index=True)
     flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, fid_as_index=True)
@@ -372,25 +366,22 @@ def _all_items_and_chips(
         return [], chip_items
 
     points = shapely.point_on_surface(flags.geometry.to_numpy())
-    if tiles.empty:
-        tile_pos = np.zeros(len(points), dtype=int)
-    else:
-        near_point, near_tile = shapely.STRtree(tiles.geometry.to_numpy()).query_nearest(
-            points, all_matches=True
-        )
-        # query_nearest gives every tied tile; tiles are sorted, so the lowest
-        # position is the first in row-column order.
-        tile_pos = np.full(len(points), len(tiles), dtype=int)
-        np.minimum.at(tile_pos, near_point, near_tile)
-
     chip_pos = _assign_chips(points, ordered_chips)
+    # Each canonical chip's place in the chosen order; flags in no chip last.
+    rank_of = {chip.fid: n for n, chip in enumerate(chip_items)}
+    chip_rank = np.array(
+        [
+            rank_of[canonical_chips[p].fid] if p < len(canonical_chips) else len(rank_of)
+            for p in chip_pos
+        ],
+        dtype=int,
+    )
     order = np.lexsort(
         (
             flags.index.to_numpy(),
             shapely.get_x(points),
             -shapely.get_y(points),
-            tile_pos,
-            flags["proposal_fid"].isna().to_numpy(),  # proposals first
+            chip_rank,
         )
     )
     reviewed_flags = is_reviewed(flags)
@@ -463,14 +454,18 @@ def _assign_chips(points, ordered_chips) -> np.ndarray:
     return chip_pos
 
 
-def current_item(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None:
-    """The item the annotator is on: the stored position, when it is in the
-    queue, or else the first item that is not done. None when all are done.
+def current_item(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """The flag the annotator is on: the stored position, when it is in the
+    list, or else the first flag not reviewed. None when all are reviewed.
 
-    The position is stored by the ``go_*`` functions and cleared by every
-    action, so reopening the zone resumes where the annotator was. The
-    review service then stores the next item with ``go_past``."""
-    return snapshot(gpkg).current(queue_filter)
+    The position is stored in ``review_position`` by the moves and by
+    ``go_past``, so reopening the zone resumes where the annotator was."""
+    return snapshot(gpkg, chip_order=chip_order).current(queue_filter)
 
 
 def current_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
@@ -607,10 +602,16 @@ def set_chip_reviewed(
     )
 
 
-def go_back(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None:
-    """Step to the item before the current one and store it as the position.
-    When every item is done, the last item. None, and no move, at the first."""
-    snap = snapshot(gpkg)
+def go_previous_flag(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """Step to the flag before the current one in the list and store it as the
+    position. When every flag is reviewed, the last flag. None, and no move,
+    at the first."""
+    snap = snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
     current = _current(snap.position, queue)
     at = len(queue) if current is None else queue.index(current)
@@ -620,10 +621,16 @@ def go_back(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None:
     return queue[at - 1]
 
 
-def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None:
-    """Step to the item after the current one and store it as the position.
-    None, and no move, at the last item or when every item is done."""
-    snap = snapshot(gpkg)
+def go_next_flag(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """Step to the flag after the current one in the list and store it as the
+    position. None, and no move, at the last flag or when every flag is
+    reviewed."""
+    snap = snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
     current = _current(snap.position, queue)
     if current is None or current == queue[-1]:
@@ -633,47 +640,24 @@ def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None
     return following
 
 
-def go_back_to_undone(
-    gpkg, queue_filter: QueueFilter | None = None
-) -> FlagItem | None:
-    """Step to the nearest item before the current one that is not done and
-    store it as the position. None, and no move, when there is none."""
-    snap = snapshot(gpkg)
-    queue = snap.queue(queue_filter)
-    current = _current(snap.position, queue)
-    at = len(queue) if current is None else queue.index(current)
-    item = next((i for i in reversed(queue[:at]) if not i.done), None)
-    if item is not None:
-        _store_position(gpkg, item)
-    return item
-
-
-def go_forward_to_undone(
-    gpkg, queue_filter: QueueFilter | None = None
-) -> FlagItem | None:
-    """Step to the nearest item after the current one that is not done and
-    store it as the position. None, and no move, when there is none."""
-    snap = snapshot(gpkg)
-    queue = snap.queue(queue_filter)
-    current = _current(snap.position, queue)
-    if current is None:
-        return None
-    after = queue[queue.index(current) + 1 :]
-    item = next((i for i in after if not i.done), None)
-    if item is not None:
-        _store_position(gpkg, item)
-    return item
-
-
 def go_past(
-    gpkg, layer: str, fid: int, queue_filter: QueueFilter | None = None
+    gpkg,
+    layer: str,
+    fid: int,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
 ) -> FlagItem | None:
-    """Store the first item not done after the one on ``layer`` with ``fid``
-    as the position, so actions walk the queue to the next unreviewed item.
-    When none follows, or the item is not in the queue, clear the position
-    instead, so the current item is the first not done. Returns the stored
-    item."""
-    queue = snapshot(gpkg).queue(queue_filter)
+    """Store the first flag not reviewed after the one on ``layer`` with
+    ``fid`` as the position, so actions walk the list to the next unreviewed
+    flag. When none follows, or the flag is not in the list, clear the
+    position instead, so the current flag is the first not reviewed. Returns
+    the stored flag.
+
+    The flag acted on is looked for with reviewed flags shown, as Hide
+    reviewed has just taken it out of the list."""
+    shown = replace(queue_filter or QueueFilter(), hide_reviewed=False)
+    queue = snapshot(gpkg, chip_order=chip_order).queue(shown)
     at = next((n for n, i in enumerate(queue) if _item_key(i) == (layer, fid)), None)
     following = (
         None if at is None else next((i for i in queue[at + 1 :] if not i.done), None)
@@ -687,13 +671,18 @@ def go_past(
 
 
 def stay_on(
-    gpkg, layer: str, fid: int, queue_filter: QueueFilter | None = None
+    gpkg,
+    layer: str,
+    fid: int,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
 ) -> FlagItem | None:
-    """Store the item on ``layer`` with ``fid`` as the position, so an action
+    """Store the flag on ``layer`` with ``fid`` as the position, so an action
     sent with ``stay`` leaves the annotator on it, where ``go_past`` would
-    walk on. One not in the queue clears the position instead. Returns the
-    stored item."""
-    queue = snapshot(gpkg).queue(queue_filter)
+    walk on. One not in the list clears the position instead. Returns the
+    stored flag."""
+    queue = snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
     item = next((i for i in queue if _item_key(i) == (layer, fid)), None)
     if item is None:
         with _writing(gpkg) as con:
@@ -716,14 +705,20 @@ def go_to(
     return item
 
 
-def select_flag(gpkg, fid: int, queue_filter: QueueFilter | None = None) -> FlagItem:
-    """Make the queued flag with ``fid`` (proposal or plain flag) the current
-    item and store it as the position. Refuses a flag not in the (filtered)
-    queue."""
-    queue = snapshot(gpkg).queue(queue_filter)
-    item = next((i for i in queue if isinstance(i, FlagItem) and i.fid == fid), None)
+def select_flag(
+    gpkg,
+    fid: int,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem:
+    """Make the listed flag with ``fid`` (proposal or plain flag) the current
+    flag and store it as the position. Refuses a flag not in the (filtered)
+    list."""
+    queue = snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
+    item = next((i for i in queue if i.fid == fid), None)
     if item is None:
-        raise ValueError(f"no flag with fid {fid} in this queue")
+        raise ValueError(f"no flag with fid {fid} in this list")
     _store_position(gpkg, item)
     return item
 

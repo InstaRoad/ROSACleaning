@@ -32,13 +32,6 @@ def zone(zones):
     return gpkg(zones)
 
 
-def test_the_queue_lists_proposals_then_flags_with_no_tiles(zone):
-    kinds = [item.kind for item in review.build_queue(zone)]
-    assert kinds[0] == "proposal"
-    assert "flag" in kinds and "tile" not in kinds
-    assert kinds == sorted(kinds, key=["proposal", "flag"].index)
-
-
 def gap_proposal(zone, shared_synthetic_zone):
     """The queue item of the gap case's proposal, and its labels fid."""
     end = Point(shared_synthetic_zone.cases["gap"].geometries[0].coords[-1])
@@ -312,7 +305,7 @@ def test_the_fix_of_an_overture_proposal_names_its_row_and_source(
 ):
     item, row, _ = overture_proposal(zones, tmp_path, shared_synthetic_zone)
 
-    fix = ask(gpkg(zones), "go_to", kind=item.kind, fid=item.fid)["state"]["fix"]
+    fix = ask(gpkg(zones), "select_flag", fid=item.fid)["state"]["fix"]
 
     assert fix == {
         "text": "Apply fix adds the proposed road as additional_reference_road, "

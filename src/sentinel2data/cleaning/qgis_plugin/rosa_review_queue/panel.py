@@ -7,10 +7,12 @@ from contextlib import contextmanager
 
 from qgis.core import QgsApplication, QgsSettings, QgsTolerance
 from qgis.PyQt.QtCore import QEvent, Qt, QTimer
+from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QCompleter,
     QDockWidget,
@@ -50,15 +52,12 @@ ACTIONS = {
     "A": ("Apply fix", ("proposal", "flag"), "apply_fix"),
     "X": ("Reject", ("proposal",), "reject"),
     "V": ("Mark reviewed", ("proposal", "flag"), "mark_reviewed"),
-    ",": ("Previous item", ("proposal", "flag", None), "previous"),
-    ".": ("Next item", ("proposal", "flag"), "next"),
-    "B": ("Back to undone", ("proposal", "flag"), "back"),
-    "F": ("Forward to undone", ("proposal", "flag"), "forward"),
+    ",": ("Previous flag", ("proposal", "flag", None), "previous_flag"),
+    ".": ("Next flag", ("proposal", "flag"), "next_flag"),
 }
 
-# Moves write nothing: previous and next step one item, back and forward
-# step to the nearest item not done.
-MOVES = ("previous", "next", "back", "forward")
+# Moves write nothing: they step one flag back or on in the flag list.
+MOVES = ("previous_flag", "next_flag")
 
 # The review service's actions on a flag. Undo fix has a button but no key.
 FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
@@ -100,11 +99,29 @@ LAYOUT_SETTING = "rosa_review_queue/layout"
 
 LABEL_BASE_NAMES = {"cdngi": "CDNGI", "overture": "Overture"}
 
+# The flag list's scope and type filters: the field, its label, and the
+# entry that keeps every flag.
 FILTER_LABELS = {
-    "kind": "Any kind",
-    "flag_type": "Any flag type",
-    "source": "Any source",
+    "scope": ("Scope", "Zone"),
+    "flag_type": ("Type", "Any flag type"),
 }
+SCOPE_NAMES = {"chip": "Current chip"}
+
+# The chip orders the review service takes, as the chip row lists them, and
+# the annotator's own QGIS setting that remembers the one chosen. It is sent
+# with each request and never stored in the zone.
+CHIP_ORDER_NAMES = {
+    "rows": "Rows",
+    "snake_rows": "Snake rows",
+    "columns": "Columns",
+    "snake_columns": "Snake columns",
+}
+DEFAULT_CHIP_ORDER = "snake_rows"
+CHIP_ORDER_SETTING = "rosa_review_queue/chip_order"
+
+# How the flag list marks a reviewed flag: a tick and greyed text.
+REVIEWED_MARK = "\u2713"
+REVIEWED_COLOUR = QColor("#9e9e9e")
 
 
 class ReviewPanel(QDockWidget):
@@ -175,28 +192,46 @@ class ReviewPanel(QDockWidget):
             chip_buttons.addWidget(button, 0, n)
             self.chip_buttons[key] = button
         chip_box.addLayout(chip_buttons)
+        # The order [ and ] follow across the zone's chips.
+        self.chip_order = QComboBox()
+        for order, name in CHIP_ORDER_NAMES.items():
+            self.chip_order.addItem(name, order)
+        saved_order = QgsSettings().value(CHIP_ORDER_SETTING)
+        self.chip_order.setCurrentIndex(
+            self.chip_order.findData(
+                saved_order if saved_order in CHIP_ORDER_NAMES else DEFAULT_CHIP_ORDER
+            )
+        )
+        self.chip_order.activated.connect(self._chip_order_picked)
+        order_row = QFormLayout()
+        order_row.addRow("Chip order", self.chip_order)
+        chip_box.addLayout(order_row)
 
         # Flag list: the filters, the list to jump in, and the moves through it.
         list_box = _section(layout, "Flags")
         filters = QFormLayout()
         self.filters = {}
-        for field, label in FILTER_LABELS.items():
+        for field, (label, every) in FILTER_LABELS.items():
             box = QComboBox()
-            box.addItem(label, None)
+            box.addItem(every, None)
             box.currentIndexChanged.connect(lambda _: self.refresh())
-            filters.addRow(field.replace("_", " ").capitalize(), box)
+            filters.addRow(label, box)
             self.filters[field] = box
+        self.filters["scope"].addItem(SCOPE_NAMES["chip"], "chip")
+        self.hide_reviewed = QCheckBox("Hide reviewed")
+        self.hide_reviewed.toggled.connect(lambda _: self.refresh())
+        filters.addRow("", self.hide_reviewed)
         list_box.addLayout(filters)
         self.hidden_label = QLabel()
         self.hidden_label.setWordWrap(True)
         list_box.addWidget(self.hidden_label)
-        # Jump to any item of the queue: pick it from the list, or type part
-        # of its name ("#12", "stub") and pick a match.
+        # Jump to any flag of the list: pick it, or type part of its name
+        # ("#12", "stub") and pick a match.
         self.jump = QComboBox()
         self.jump.setEditable(True)
         self.jump.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.jump.setMaxVisibleItems(20)
-        self.jump.lineEdit().setPlaceholderText("Jump to item: #flag number or type")
+        self.jump.lineEdit().setPlaceholderText("Jump to flag: #number or type")
         completer = self.jump.completer()
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
@@ -586,13 +621,12 @@ class ReviewPanel(QDockWidget):
             tolerance = QgsTolerance.vertexSearchRadius(self.canvas.mapSettings())
         fid = self.zone.flag_at(point, tolerance)
         entry = (
-            next((e for e in self._entries if e[1] == fid), None)
+            next((e for e in self._entries if e[0] == fid), None)
             if fid is not None
             else None
         )
         if entry is not None:
-            kind, _, _, status = entry
-            reviewed = bool(status)
+            _, name, _, reviewed, _ = entry
             if menu.actions():
                 menu.addSeparator()
             select_action = menu.addAction(f"Select flag #{fid}")
@@ -603,7 +637,7 @@ class ReviewPanel(QDockWidget):
             apply_action.triggered.connect(
                 lambda _=False, f=fid: self._context_act("apply_fix", f)
             )
-            if kind == "proposal":
+            if name.endswith(PROPOSAL_MARK):
                 reject_action = menu.addAction("Reject")
                 reject_action.triggered.connect(
                     lambda _=False, f=fid: self._context_act("reject", f)
@@ -646,6 +680,12 @@ class ReviewPanel(QDockWidget):
             zoom=False,
             reference_fids=sorted(fids),
         )
+
+    def _chip_order_picked(self, _index: int):
+        """Remember the chip order picked as the annotator's own setting, and
+        rebuild the flag list in it."""
+        QgsSettings().setValue(CHIP_ORDER_SETTING, self.chip_order.currentData())
+        self.refresh()
 
     def chip_key(self, key: str):
         """Run chip key ``key``: ``[`` / ``]`` step between chips in order,
@@ -1017,11 +1057,10 @@ class ReviewPanel(QDockWidget):
         return self._send(op, writes=True, fid=item["fid"], **args)
 
     def _jump(self, index: int):
-        """Go to the item picked in the jump list."""
+        """Go to the flag picked in the flag list."""
         if self.zone is None or not 0 <= index < len(self._entries):
             return
-        kind, fid, _, _ = self._entries[index]
-        self._send("go_to", kind=kind, fid=fid)
+        self._send("select_flag", fid=self._entries[index][0])
 
     def _request(self, op: str, writes: bool = False, **args) -> dict | None:
         """Send one request to the review service; return the answer or None
@@ -1042,7 +1081,13 @@ class ReviewPanel(QDockWidget):
         try:
             if writes:
                 self.zone.save_hand_edits()
-            answer = self.client.ask(op, self.zone.gpkg, filter=self._filter(), **args)
+            answer = self.client.ask(
+                op,
+                self.zone.gpkg,
+                filter=self._filter(),
+                chip_order=self.chip_order.currentData(),
+                **args,
+            )
         except (HandEditsNotSaved, ServiceError) as exc:
             self._say(str(exc), error=True)
             return None
@@ -1071,9 +1116,9 @@ class ReviewPanel(QDockWidget):
         self.state = answer["state"]
         if answer.get("moved") is False:
             self._say(
-                "No item left to do that way."
-                if op in ("back", "forward")
-                else "No item that way."
+                "That is the list's first flag."
+                if op == "previous_flag"
+                else "That is the list's last flag."
             )
         elif answer.get("deleted"):
             self._say(f"Deleted label rows {', '.join(map(str, answer['deleted']))}.")
@@ -1091,11 +1136,12 @@ class ReviewPanel(QDockWidget):
         return True
 
     def _filter(self) -> dict:
-        return {
+        chosen = {
             field: box.currentData()
             for field, box in self.filters.items()
             if box.currentData() is not None
         }
+        return chosen | ({"hide_reviewed": True} if self.hide_reviewed.isChecked() else {})
 
     def _show(self, zoom: bool = True, focus: bool = True):
         if not self.isVisible():
@@ -1156,9 +1202,9 @@ class ReviewPanel(QDockWidget):
             return
         self.item_label.setText(_describe(item))
         self.position_label.setText(
-            f"Item {state['index'] + 1} of {state['length']}"
+            f"Flag {state['index'] + 1} of {state['length']}"
             if item
-            else f"Every one of the {state['length']} items is done."
+            else f"Every one of the {state['length']} flags listed is reviewed."
         )
         p = state["progress"]
         self.progress_label.setText(
@@ -1168,25 +1214,36 @@ class ReviewPanel(QDockWidget):
         )
         hidden = ", ".join(state["hidden"])
         self.hidden_label.setText(f"Hidden detectors: {hidden}" if hidden else "")
-        for field, box in self.filters.items():
-            if box.count() == 1:
-                box.blockSignals(True)
-                for value in state["choices"][field]:
-                    box.addItem(value, value)
-                box.blockSignals(False)
+        types = self.filters["flag_type"]
+        if types.count() == 1:
+            types.blockSignals(True)
+            for value in state["choices"]["flag_type"]:
+                types.addItem(value, value)
+            types.blockSignals(False)
 
     def _render_jump(self, state: dict | None):
-        """List the queue in the jump list, on the current item. Rewrites
-        only the entries that changed, as most answers change one or none."""
+        """Show the flag list, on the current flag, with reviewed flags ticked
+        and greyed. Rewrites only the entries that changed, as most answers
+        change one or none."""
         entries = state["items"] if state else []
         self.jump.blockSignals(True)
-        if [e[:2] for e in entries] != [e[:2] for e in self._entries]:
+        if [e[0] for e in entries] != [e[0] for e in self._entries]:
             self.jump.clear()
             self.jump.addItems([_entry_text(n, e) for n, e in enumerate(entries)])
+            changed = range(len(entries))
         else:
-            for n, (new, old) in enumerate(zip(entries, self._entries)):
-                if new != old:
-                    self.jump.setItemText(n, _entry_text(n, new))
+            changed = [
+                n
+                for n, (new, old) in enumerate(zip(entries, self._entries))
+                if new != old
+            ]
+        for n in changed:
+            self.jump.setItemText(n, _entry_text(n, entries[n]))
+            self.jump.setItemData(
+                n,
+                REVIEWED_COLOUR if entries[n][3] else None,
+                Qt.ItemDataRole.ForegroundRole,
+            )
         self._entries = entries
         self.jump.setEnabled(bool(entries))
         self.jump.setCurrentIndex(state["index"] if state and state["item"] else -1)
@@ -1249,13 +1306,13 @@ class ReviewPanel(QDockWidget):
             self._say(answer["error"], error=True)
             return False
         found = answer["found"]
-        entry = next((e for e in self._entries if e[1] == fid), None)
+        entry = next((e for e in self._entries if e[0] == fid), None)
         if kind == "flag" and entry is not None:
             return self._send("select_flag", fid=fid)
         with self._ignoring_flag_selection():
             self.zone.show_found(self.canvas, kind, found["feature"], found["extent"])
         if kind == "flag":
-            self._say(f"Flag {fid} is not in the queue with these filters.")
+            self._say(f"Flag {fid} is not in the flag list with these filters.")
         else:
             self._say("")
         return True
@@ -1335,12 +1392,16 @@ def _describe(item: dict | None) -> str:
     )
 
 
+# The end of a proposal's name in the review service's flag list entries.
+PROPOSAL_MARK = " (proposal)"
+
+
 def _entry_text(n: int, entry: list) -> str:
-    """A jump list entry, numbered as the panel counts items and named as the
-    map labels flags: "3. #12 stub · reviewed"."""
-    kind, fid, name, status = entry
-    text = f"{n + 1}. #{fid} {name}" + (" (proposal)" if kind == "proposal" else "")
-    return text + (f" · {status}" if status else "")
+    """A flag list entry, numbered as the panel counts flags, with its chip
+    and a tick once reviewed: "3. #12 stub, chip 7 ✓"."""
+    _, name, _, reviewed, chip = entry
+    text = f"{n + 1}. {name}" + (f", chip {chip}" if chip is not None else "")
+    return text + (f" {REVIEWED_MARK}" if reviewed else "")
 
 
 def _ids(fids) -> str:

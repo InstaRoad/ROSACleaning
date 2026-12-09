@@ -51,34 +51,6 @@ def assert_same_rows(a, b):
     pd.testing.assert_frame_equal(values(a), values(b))
 
 
-def tile_of(tiles, point):
-    """(row, col) of the tile holding ``point``, the northernmost-westernmost
-    one when it lies on a shared edge."""
-    hits = tiles[tiles.geometry.intersects(point)]
-    return min(zip(hits["row"], hits["col"]))
-
-
-def test_the_queue_lists_flags_in_spatial_order_with_no_tiles(zone):
-    queue = review.build_queue(zone)
-
-    flags, tiles = read(zone, "flags"), read(zone, "tiles")
-    assert all(isinstance(item, review.FlagItem) for item in queue)
-    assert sorted(i.fid for i in queue) == sorted(flags.index)
-
-    # Proposals come first. Each group sweeps the kept tiles in row then column
-    # order, north to south and west to east inside each tile.
-    points = shapely.point_on_surface(
-        flags.geometry.loc[[i.fid for i in queue]].to_numpy()
-    )
-    order = [
-        (i.kind != "proposal", *tile_of(tiles, p), -shapely.get_y(p), shapely.get_x(p))
-        for i, p in zip(queue, points)
-    ]
-    assert order == sorted(order)
-    assert {o[1:3] for o in order} == {(0, 0), (0, 1)}
-    assert review.build_queue(zone) == queue
-
-
 def test_the_current_item_is_the_first_one_not_done_and_its_extent_holds_it(zone):
     queue = review.build_queue(zone)
     first, second = queue[0], queue[1]
@@ -227,45 +199,6 @@ def test_the_progress_command_prints_each_zones_progress(zones):
     assert result.output.splitlines() == [expected]
 
 
-@pytest.mark.parametrize(
-    ("queue_filter", "wanted"),
-    [
-        (review.QueueFilter(kind="proposal"), lambda f: f["proposal_fid"].notna()),
-        (review.QueueFilter(kind="flag"), lambda f: f["proposal_fid"].isna()),
-        (review.QueueFilter(flag_type="stub"), lambda f: f["type"] == "stub"),
-        (review.QueueFilter(source="reference"), lambda f: f["source"] == "reference"),
-        (
-            review.QueueFilter(kind="flag", source="labels"),
-            lambda f: f["proposal_fid"].isna() & (f["source"] == "labels"),
-        ),
-    ],
-)
-def test_a_filter_keeps_exactly_its_flags_in_the_default_order(
-    zone, zones, shared_synthetic_zone, queue_filter, wanted
-):
-    (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
-    add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
-    flags = read(zone, "flags")
-    expected = set(flags.index[wanted(flags)])
-    assert expected and expected != set(flags.index)
-
-    filtered = review.build_queue(zone, queue_filter)
-
-    everything = review.build_queue(zone)
-    assert filtered == [i for i in everything if i.fid in expected]
-
-
-def test_an_unknown_kind_flag_type_or_source_is_refused():
-    with pytest.raises(ValueError, match="kind"):
-        review.QueueFilter(kind="tile")
-    with pytest.raises(ValueError, match="kind"):
-        review.QueueFilter(kind="proposals")
-    with pytest.raises(ValueError, match="flag type"):
-        review.QueueFilter(flag_type="phantom")
-    with pytest.raises(ValueError, match="source"):
-        review.QueueFilter(source="osm")
-
-
 def detect_with_stub_hidden(zones):
     config = base_config()
     config["stub"]["hidden"] = True
@@ -294,64 +227,6 @@ def test_showing_a_detector_again_brings_its_flags_back(zones):
     assert review.progress(zone).flags_total == len(read(zone, "flags"))
 
 
-def test_going_back_steps_to_the_previous_item_and_reopening_resumes_there(
-    zone, tmp_path
-):
-    queue = review.build_queue(zone)
-    for item in queue[:3]:
-        review.set_reviewed(zone, item.fid, True, annotator="Thandi")
-    queue = review.build_queue(zone)
-    assert review.current_item(zone) == queue[3]
-
-    assert review.go_back(zone) == queue[2]
-    assert review.go_back(zone) == queue[1]
-
-    copy = shutil.copy(zone, tmp_path / "reopened.gpkg")
-    assert review.current_item(copy) == queue[1]
-    assert review.go_forward(copy) == queue[2]
-    assert review.current_item(copy) == queue[2]
-
-
-def test_reviewing_after_going_back_returns_to_the_first_item_not_done(
-    zone,
-):
-    queue = review.build_queue(zone)
-    review.apply_fix(zone, queue[0].fid, annotator="Thandi")
-    review.apply_fix(zone, queue[1].fid, annotator="Thandi")
-    queue = review.build_queue(zone)
-
-    assert review.go_back(zone) == queue[1]
-    review.set_reviewed(zone, queue[1].fid, True, annotator="Sipho")
-
-    assert review.current_item(zone) == queue[2]
-
-
-def test_going_back_from_the_first_item_or_forward_from_the_last_stays_put(zone):
-    queue = review.build_queue(zone)
-    assert review.go_back(zone) is None
-    assert review.current_item(zone) == queue[0]
-
-    for item in queue:
-        review.set_reviewed(zone, item.fid, True, annotator="Thandi")
-    assert review.current_item(zone) is None
-    queue = review.build_queue(zone)
-    assert review.go_back(zone) == queue[-1]
-    assert review.go_forward(zone) is None
-    assert review.current_item(zone) == queue[-1]
-
-
-def test_going_to_an_item_stores_it_as_the_position_until_an_action(zone):
-    queue = review.build_queue(zone)
-    assert review.go_to(zone, queue[4].kind, queue[4].fid) == queue[4]
-    assert review.current_item(zone) == queue[4]
-    assert review.go_back(zone) == queue[3]
-    review.set_reviewed(zone, queue[3].fid, True, annotator="Thandi")
-    assert review.current_item(zone) == queue[0]
-    proposal = next(i for i in queue if i.kind == "proposal")
-    with pytest.raises(ValueError, match="no proposal"):
-        review.go_to(zone, "proposal", proposal.fid, review.QueueFilter(kind="flag"))
-
-
 def test_staying_on_a_reviewed_item_keeps_it_current_unless_it_left_the_queue(zone):
     queue = review.build_queue(zone)
     review.set_reviewed(zone, queue[2].fid, True, annotator="Thandi")
@@ -359,26 +234,10 @@ def test_staying_on_a_reviewed_item_keeps_it_current_unless_it_left_the_queue(zo
     assert (stayed.fid, stayed.reviewed) == (queue[2].fid, True)
     assert review.current_item(zone) == stayed
     # A flag the filter leaves out clears the position: the first not done.
-    proposal = next(i for i in queue if i.kind == "proposal")
+    not_stub = next(i for i in queue if i.type != "stub")
     stubs = review.QueueFilter(flag_type="stub")
-    assert review.stay_on(zone, review.FLAGS_LAYER, proposal.fid, stubs) is None
+    assert review.stay_on(zone, review.FLAGS_LAYER, not_stub.fid, stubs) is None
     assert review.current_item(zone) == queue[0]
-
-
-def test_going_back_under_a_filter_steps_through_the_filtered_queue(zone):
-    proposals = review.QueueFilter(kind="proposal")
-    items = review.build_queue(zone, proposals)
-    assert len(items) >= 2
-    for item in items:
-        review.set_reviewed(zone, item.fid, True, annotator="Thandi")
-    items = review.build_queue(zone, proposals)
-
-    assert review.go_back(zone, proposals) == items[-1]
-    assert review.go_back(zone, proposals) == items[-2]
-    # Unfiltered, the stored proposal is in this queue too, so it stays current.
-    assert review.current_item(zone) == items[-2]
-    stubs = review.QueueFilter(flag_type="stub")
-    assert review.current_item(zone, stubs) == flag_of_type(zone, "stub")
 
 
 def test_progress_reports_every_copy_of_a_shared_zone_under_any_folder(tree):
