@@ -60,6 +60,7 @@ nav:
       - guides/setup.md
       - guides/data-and-files.md
       - guides/claim-and-download.md
+      - guides/review-tutorial.md
       - guides/review-with-plugin.md
       - guides/clean-by-hand.md
       - guides/change-detector-or-packager.md
