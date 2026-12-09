@@ -34,7 +34,6 @@ from qgis.PyQt.QtWidgets import (
     QApplication,
     QCheckBox,
     QDockWidget,
-    QGroupBox,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -1700,6 +1699,11 @@ def test_pick_and_cut_prompt_to_show_roads_when_roads_are_hidden(
         assert not panel.road_buttons[key].isChecked()
         assert "Roads" in panel.status.text
 
+        panel.road_buttons[key].click()
+        assert canvas.mapTool() is before_tool
+        assert not panel.road_buttons[key].isChecked()
+        assert "Roads" in panel.message.text()
+
     # If Cut was already armed and Roads is then hidden, clicking on the map
     # prompts instead of cutting.
     panel.roads_toggle.click()
@@ -2465,8 +2469,7 @@ def test_show_selection_highlight_hides_and_restores_selection_styling(
     assert isinstance(toggle, QCheckBox)
     assert toggle.text() == "Show selection highlight"
     assert toggle.isChecked() and toggle.isEnabled()
-    view_boxes = [b for b in panel.findChildren(QGroupBox) if b.title() == "View"]
-    assert len(view_boxes) == 1 and view_boxes[0].isAncestorOf(toggle)
+    assert panel.sections["View"].isAncestorOf(toggle)
     assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
 
     canvas.setFixedSize(140, 140)

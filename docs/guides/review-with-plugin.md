@@ -35,10 +35,10 @@ The panel has these parts, from top to bottom:
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** The tile, the chip number and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
-- **Selected flag.** The current flag in rows: **Flag**, for example `#12 (Flag)`, **Type**, **Status**, **Detector** and **Chip**. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
+- **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
 - **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
-- **View.** The four view buttons and the **Show selection highlight** checkbox. See [Switch the view](#switch-the-view).
+- **View.** The view buttons and the **Roads**, **Flags** and **Show selection highlight** checkboxes. See [Switch the view](#switch-the-view).
 - **Snapping.** Shows **Snapping on** or **Snapping off**. Click it to turn the project's snapping on or off.
 - **Undo.** **Undo (`Z`)** and **Redo (`Shift+Z`)** take back the panel's last action and put it in again. See [Saving and undo](#saving-and-undo).
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
@@ -135,7 +135,7 @@ The **Roads** and **Flags** checkboxes under the View buttons hide an overlay so
 - **Roads** shows or hides **Labels**, **Raw labels**, **Reference roads** and the cyan highlight of the flag's fix.
 - **Flags** shows or hides **Flags (points)** and **Flags (areas)**.
 
-Turn **Chips**, **Tiles** and the imagery on or off in the **Layers** panel. The checkboxes leave them alone, and they follow a layer you change in the **Layers** panel.
+Turn **Chips**, **Tiles** and the imagery on or off in the **Layers** panel. The **Roads** and **Flags** checkboxes reflect changes you make to their layers in the **Layers** panel.
 
 Your choice stays as you move between chips and flags and switch among views `1`, `2` and `3`. **Final preview** shows its own layers and greys out the checkboxes. Press `1`, `2` or `3` to leave it, and your roads, flags, chips and tiles come back as you left them.
 
@@ -146,7 +146,7 @@ Hiding a layer keeps what is selected on it. Show the layer, and the selection i
 
 While **Roads** is off, or **Final preview** is on, **Cut road** (`C`) and **Pick road** (`P`) do nothing on the map. The panel tells you to turn on **Roads** first. The right-click menu skips the hidden reference roads.
 
-**Show selection highlight** starts checked when a zone opens. Clear it to hide QGIS's selection colours and custom selection outlines on the map, so selected flags, chips and roads draw in their normal styles. Your selections stay in QGIS, the **Labels** attribute table still lists selected roads, the road tools still act on them, and the cyan fix highlight stays on the map. Check it again to bring the selection styling back at once. The setting stays as you leave it while you step through flags and chips switch views or switch the road label base in the open zone, and starts checked again when you open another zone.
+**Show selection highlight** starts checked when a zone opens. Clear it to hide QGIS's selection colours and custom selection outlines on the map, so selected flags, chips and roads draw in their normal styles. Your selections stay in QGIS, the **Labels** attribute table still lists selected roads, the road tools still act on them, and the cyan fix highlight stays visible while **Labels** is visible in a review view. Check it again to bring the selection styling back at once. The setting stays as you leave it while you step through flags and chips, switch views or switch the road label base in the open zone, and starts checked again when you open another zone.
 
 If the panel says the project has no map theme, the zone was packaged before the themes. Ask kelviy to migrate it, as [Migrate zones](migrate-zones.md) describes.
 
@@ -172,13 +172,14 @@ When only one flag is under the cursor, the menu offers that flag's actions:
 - **Apply fix (A).** Applies the flag's fix and marks it reviewed.
 - **Reject (X).** On a proposal, removes the proposed road and marks the flag reviewed.
 - **Mark reviewed (V)** or **Unmark reviewed (V)** toggles the flag's reviewed state without changing a road.
-- **Copy this road.** Copies the reference road under the cursor whole into **Labels** as `added` (`additional_reference_road`), with its mapped class and `data_source`, without moving the map or changing the active layer.
 
-When several flags overlap under the cursor, for example a point flag inside a large area flag, the menu lists one **Select** entry for each, such as **Select stub #12** or **Select missing_reference_road #40 (Reviewed)**. Point flags come first, nearest first. Areas that contain the cursor come next, smallest first, then other nearby flags. Choosing an entry only selects that flag. The map, the flag list's filters and the flag's reviewed state stay as they were. Its actions are then on the **Selected flag** buttons.
+When several flags overlap under the cursor, for example a point flag inside a large area flag, the menu lists one **Select** entry for each, such as **Select stub #12** or **Select missing_reference_road #40 (Reviewed)**. Point flags come first, nearest first. Areas that contain the cursor come next, smallest first, then other nearby flags by distance. Feature ID breaks ties. Choosing an entry selects that flag. The map, the flag list's filters and the flag's reviewed state stay as they were. Its actions are then on the **Selected flag** buttons.
 
 The menu lists flags you can see on the map, even when the flag list's filters or **Hide reviewed** leave them out. A flag is left out when its layer is hidden in the **Layers** panel or its type is unticked in the layer's legend.
 
-Flag actions from the right-click menu leave the map in place and keep their target selected. A reviewed flag turns grey and faint, so the flags left around it keep their colour.
+Flag actions from the right-click menu leave the map in place and keep their target selected. A reviewed flag turns grey and faint.
+
+If a visible reference road is within reach, **Copy this road** copies it whole into **Labels** as `added` with the reason `additional_reference_road`. The new label keeps the mapped class and `data_source`. The map and active layer stay where they are.
 
 QGIS shows this right-click menu with **Pan Map** and **Select Features by Area or Single Click**. It does not show it with **Identify Features** or **Select Features by Polygon**.
 

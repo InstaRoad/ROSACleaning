@@ -185,10 +185,10 @@ SECTION_HELP = {
         "feature with Previous and Next."
     ),
     "View": (
-        "Switches the map between saved map themes using keys 1 to 4: "
-        "Sentinel-2 RGB, NGI aerial, Sentinel-2 false colour, and Final "
-        "preview. Final preview draws saved kept, modified, and added roads "
-        "at twice their buffer width over Sentinel-2 RGB."
+        "Keys 1 to 3 switch imagery. Roads and Flags control the review "
+        "overlays, and Show selection highlight controls how selected "
+        "features are drawn. Final preview (4) draws saved roads at training "
+        "mask width and restores your review overlays when you leave it."
     ),
     "Snapping": (
         "Toggles QGIS's project snapping on or off while keeping the "
@@ -1163,13 +1163,17 @@ class ReviewPanel(QDockWidget):
             self._copy_reference(reference.selectedFeatureIds())
             return
         if key in MAP_TOOL_KEYS:
-            if key in self.tools and self._roads_shown():
-                self.canvas.setMapTool(self.tools[key])
+            tool = self.tools.get(key)
+            if tool is None:
+                return
+            if self._roads_shown():
+                self.canvas.setMapTool(tool)
                 self._say(
                     "Click a road to cut it there."
                     if key == "C"
                     else "Click a road piece to pick it."
                 )
+            self.road_buttons[key].setChecked(self.canvas.mapTool() is tool)
             return
         labels = self.zone.project.mapLayer(LABELS)
         picked = labels.selectedFeatureIds()
