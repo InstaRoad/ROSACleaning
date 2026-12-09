@@ -2,11 +2,13 @@
 of the train zone after ``detect``, with a real review service behind them."""
 
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
 import pytest
 from qgis.core import (
+    Qgis,
     QgsFeature,
     QgsGeometry,
     QgsMapRendererParallelJob,
@@ -19,17 +21,20 @@ from qgis.core import (
 )
 from qgis.gui import (
     QgsDualView,
+    QgsLayerTreeMapCanvasBridge,
     QgsMapCanvas,
     QgsMapMouseEvent,
     QgsMapTool,
 )
-from qgis.PyQt.QtCore import QEvent, QPoint, QSize, Qt
-from qgis.PyQt.QtGui import QColor, QMouseEvent
+from qgis.PyQt.QtCore import QEvent, QPoint, QPointF, QSize, Qt
+from qgis.PyQt.QtGui import QColor, QImage, QMouseEvent, QPainter, QWheelEvent
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import (
     QAction,
     QApplication,
+    QCheckBox,
     QDockWidget,
+    QGroupBox,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -409,6 +414,10 @@ def test_hovering_a_panel_button_or_tool_explains_it_then_restores_feedback(
         panel.road_buttons["C"],
         panel.road_buttons["O"],
         panel.view_buttons["Sentinel-2 RGB"],
+        panel.roads_toggle,
+        panel.flags_toggle,
+        panel.show_selection_highlight,
+        panel.help_buttons["Chips"],
         panel.undo_button,
         panel.reload_button,
         panel.snapping,
@@ -423,6 +432,8 @@ def test_hovering_a_panel_button_or_tool_explains_it_then_restores_feedback(
     # Each says something of its own, not just the button's label.
     assert len(set(hints)) == len(hovered)
     assert all(hint != button.text() for hint, button in zip(hints, hovered))
+    panel.roads_toggle.click()
+    assert (panel.status.kind, panel.status.text) == (KIND_INFO, "Roads are hidden.")
 
 
 def test_keys_reach_widgets_added_to_the_panel_later_but_not_text_fields(
@@ -1328,6 +1339,410 @@ def test_a_theme_leaves_a_layer_added_after_packaging_as_it_is(panel, qgis_app):
     assert shown(project) == sorted(MAP_THEMES["Sentinel-2 RGB"])
 
 
+# --- overlay toggles and preview handoff ------------------------------------
+
+
+def test_roads_and_flags_toggles_control_their_layers_and_fix_highlight_independently(
+    project, panel, qgis_app
+):
+    panel._jump(first_proposal(panel))
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+    assert sorted(panel.zone.highlighted) == fix_labels
+    assert panel.roads_toggle.isChecked() and panel.flags_toggle.isChecked()
+
+    # Roads hides Labels, Raw labels, Reference roads, and the cyan fix highlight,
+    # leaving Flags, Chips, Tiles, and imagery visible.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    assert not panel.roads_toggle.isChecked()
+    assert shown(project) == sorted(
+        ["Flags (points)", "Flags (areas)", "Tiles", "Chips", "NGI aerial"]
+    )
+    assert panel.zone.highlighted == []
+
+    # Flags hides Flags (points) and Flags (areas), leaving Chips, Tiles, and imagery.
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert not panel.flags_toggle.isChecked()
+    assert shown(project) == sorted(["Tiles", "Chips", "NGI aerial"])
+
+    # Imagery and chip outlines remain independently controllable.
+    root = project.layerTreeRoot()
+    root.findLayer(CHIPS).setItemVisibilityChecked(False)
+    ngi = project.mapLayersByName("NGI aerial")[0]
+    root.findLayer(ngi.id()).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+
+    panel.roads_toggle.click()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert shown(project) == sorted(
+        [
+            "Flags (points)",
+            "Flags (areas)",
+            "Labels",
+            "Raw labels",
+            "Reference roads",
+            "Tiles",
+        ]
+    )
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Hiding all road layers in QGIS's Layers panel updates the Roads toggle and
+    # hides the cyan fix highlight; showing Labels restores both.
+    for lid in (LABELS, RAW_LABELS, REFERENCE):
+        root.findLayer(lid).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    assert not panel.roads_toggle.isChecked()
+    assert panel.zone.highlighted == []
+
+    root.findLayer(LABELS).setItemVisibilityChecked(True)
+    qgis_app.processEvents()
+    assert panel.roads_toggle.isChecked()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+
+def test_overlay_settings_survive_navigation_and_imagery_view_switches(
+    project, panel, qgis_app
+):
+    proposal_idx = first_proposal(panel)
+    panel._jump(proposal_idx)
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+
+    panel.roads_toggle.click()
+    project.layerTreeRoot().findLayer(CHIPS).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    expected_base = ["Flags (points)", "Flags (areas)", "Tiles"]
+    assert shown(project) == sorted([*expected_base, "NGI aerial"])
+    assert panel.zone.highlighted == []
+
+    # Chip and flag navigation leave overlay visibility and hidden highlights alone.
+    press_in(panel, qgis_app, Qt.Key.Key_Period)
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+    press_in(panel, qgis_app, Qt.Key.Key_BracketLeft)
+    assert shown(project) == sorted([*expected_base, "NGI aerial"])
+    assert panel.zone.highlighted == []
+
+    # Switching among the three imagery views keeps Roads and Chips off and Flags on.
+    for key, imagery in (
+        (Qt.Key.Key_1, "Sentinel-2 RGB"),
+        (Qt.Key.Key_3, "Sentinel-2 false colour"),
+        (Qt.Key.Key_2, "NGI aerial"),
+    ):
+        press_in(panel, qgis_app, key)
+        assert shown(project) == sorted([*expected_base, imagery]), imagery
+        assert not panel.roads_toggle.isChecked()
+        assert panel.flags_toggle.isChecked()
+        assert panel.zone.highlighted == []
+
+    # Flip to Roads on, Flags off, and switch imagery views again.
+    panel.roads_toggle.click()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert sorted(panel.zone.highlighted) == fix_labels
+    roads_base = ["Labels", "Raw labels", "Reference roads", "Tiles"]
+    for key, imagery in (
+        (Qt.Key.Key_1, "Sentinel-2 RGB"),
+        (Qt.Key.Key_3, "Sentinel-2 false colour"),
+        (Qt.Key.Key_2, "NGI aerial"),
+    ):
+        press_in(panel, qgis_app, key)
+        assert shown(project) == sorted([*roads_base, imagery]), imagery
+        assert panel.roads_toggle.isChecked()
+        assert not panel.flags_toggle.isChecked()
+        assert sorted(panel.zone.highlighted) == fix_labels
+
+
+def test_final_preview_controls_its_own_layers_and_leaving_it_restores_review_overlays(
+    project, panel, qgis_app
+):
+    proposal_idx = first_proposal(panel)
+    panel._jump(proposal_idx)
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+
+    # Configure review overlays: Roads on, Flags off, Chips off.
+    panel.flags_toggle.click()
+    project.layerTreeRoot().findLayer(CHIPS).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Entering Final preview shows only Final preview + Sentinel-2 RGB and hides
+    # the cyan fix highlight while preserving stored toggle states.
+    press_in(panel, qgis_app, Qt.Key.Key_4)
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+    assert panel.zone.highlighted == []
+    assert not panel.roads_toggle.isEnabled() and not panel.flags_toggle.isEnabled()
+    assert panel.roads_toggle.isChecked() and not panel.flags_toggle.isChecked()
+
+    # Navigating flags while in Final preview keeps the preview layers and hides
+    # the new flag's cyan fix highlight too.
+    press_in(panel, qgis_app, Qt.Key.Key_Period)
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+    assert panel.zone.highlighted == []
+
+    # Leaving Final preview restores the stored review overlays and cyan highlight.
+    press_in(panel, qgis_app, Qt.Key.Key_3)
+    assert shown(project) == sorted(
+        ["Labels", "Raw labels", "Reference roads", "Tiles", "Sentinel-2 false colour"]
+    )
+    assert panel.roads_toggle.isEnabled() and panel.flags_toggle.isEnabled()
+    assert panel.roads_toggle.isChecked() and not panel.flags_toggle.isChecked()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Now flip to Roads off, Flags on; enter Final preview twice and leave to RGB.
+    panel.roads_toggle.click()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert panel.zone.highlighted == []
+
+    panel.view_buttons["Final preview"].click()
+    panel.view_buttons["Final preview"].click()
+    qgis_app.processEvents()
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+
+    panel.view_buttons["Sentinel-2 RGB"].click()
+    qgis_app.processEvents()
+    assert shown(project) == sorted(
+        ["Flags (points)", "Flags (areas)", "Tiles", "Sentinel-2 RGB"]
+    )
+    assert not panel.roads_toggle.isChecked() and panel.flags_toggle.isChecked()
+    assert panel.zone.highlighted == []
+
+
+def test_custom_preview_handoff_preserves_review_overlays_and_handles_failed_activation(
+    project, panel, qgis_app
+):
+    panel._jump(first_proposal(panel))
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    before = shown(project)
+
+    # A failed preview activation leaves the current review view intact.
+    assert not panel.enter_preview("Graph preview", lambda: False)
+    assert shown(project) == before
+    assert panel.zone.active_preview is None
+    assert panel.roads_toggle.isEnabled() and panel.flags_toggle.isEnabled()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Successful custom preview activation hides review overlays & highlights.
+    cleaned = []
+    root = project.layerTreeRoot()
+
+    def activate_graph():
+        for node in root.findLayers():
+            node.setItemVisibilityChecked(node.layerId() == S2_RGB)
+        return True
+
+    assert panel.enter_preview(
+        "Graph preview", activate_graph, cleanup=lambda: cleaned.append("graph")
+    )
+    assert panel.zone.active_preview == "Graph preview"
+    assert shown(project) == ["Sentinel-2 RGB"]
+    assert panel.zone.highlighted == []
+    assert not panel.roads_toggle.isEnabled() and not panel.flags_toggle.isEnabled()
+
+    # Switching from custom preview to Final preview cleans up the custom preview
+    # and keeps the original stored review overlay settings intact.
+    panel.view_buttons["Final preview"].click()
+    qgis_app.processEvents()
+    assert cleaned == ["graph"]
+    assert panel.zone.active_preview == "Final preview"
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+
+    # Returning to a review view restores the original review overlays.
+    panel.view_buttons["NGI aerial"].click()
+    qgis_app.processEvents()
+    assert panel.zone.active_preview is None
+    assert shown(project) == before
+    assert panel.roads_toggle.isEnabled() and panel.flags_toggle.isEnabled()
+    assert panel.roads_toggle.isChecked() and not panel.flags_toggle.isChecked()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+
+def test_hiding_overlays_preserves_selections_keeps_flag_list_usable_and_skips_hidden_right_click_hits(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    qgis_app.processEvents()
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_areas = project.mapLayer(FLAG_AREAS)
+    reference = project.mapLayer(REFERENCE)
+    chips = project.mapLayer(CHIPS)
+
+    stub_idx = next(n for n, e in enumerate(panel.state["items"]) if e[2] == "stub")
+    panel._jump(stub_idx)
+    stub_fid = panel.state["item"]["fid"]
+    stub_pt = flag_points.getFeature(stub_fid).geometry().asPoint()
+    ref_feat = max(reference.getFeatures(), key=lambda f: f.geometry().length())
+    ref_mid = (
+        ref_feat.geometry().interpolate(ref_feat.geometry().length() / 2).asPoint()
+    )
+    reference.selectByIds([ref_feat.id()])
+
+    selected_labels_before = sorted(labels.selectedFeatureIds())
+    selected_chips_before = list(chips.selectedFeatureIds())
+    assert selected_labels_before and selected_chips_before
+    assert selected(project, *FLAG_LAYERS) == [stub_fid]
+
+    # Hiding Flags and Roads preserves selections on every hidden layer.
+    panel.flags_toggle.click()
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    assert selected(project, *FLAG_LAYERS) == [stub_fid]
+    assert sorted(labels.selectedFeatureIds()) == selected_labels_before
+    assert reference.selectedFeatureIds() == [ref_feat.id()]
+    assert chips.selectedFeatureIds() == selected_chips_before
+
+    # While Roads is off, right-click skips hidden reference roads.
+    canvas.setExtent(
+        QgsRectangle(
+            ref_mid.x() - 300, ref_mid.y() - 300, ref_mid.x() + 300, ref_mid.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert "Copy this road" not in menu_labels(context_menu_at(canvas, ref_mid))
+
+    # Turn Roads back on while keeping Flags off: flag list stays usable.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    assert "Copy this road" in menu_labels(context_menu_at(canvas, ref_mid))
+
+    listed = [e[0] for e in panel.state["items"]]
+    next_idx = (stub_idx + 1) % len(listed)
+    panel._jump(next_idx)
+    assert panel.state["item"]["fid"] == listed[next_idx]
+    assert selected(project, *FLAG_LAYERS) == [listed[next_idx]]
+    assert not panel.flags_toggle.isChecked()
+
+    panel._jump(stub_idx)
+    press_in(panel, qgis_app, Qt.Key.Key_V)
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", stub_fid) == [(1,)]
+    panel._jump(stub_idx)
+    press_in(panel, qgis_app, Qt.Key.Key_V)
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", stub_fid) == [(0,)]
+
+    # Right-click menu skips hidden flags when Flags is off.
+    canvas.setExtent(
+        QgsRectangle(
+            stub_pt.x() - 300, stub_pt.y() - 300, stub_pt.x() + 300, stub_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert not any(
+        text.startswith("Select flag #")
+        for text in menu_labels(context_menu_at(canvas, stub_pt))
+    )
+
+    # Add an area flag; hiding only Flags (points) skips point flags but still
+    # offers visible area flags.
+    area_fid = add_area_flag(project, zone, panel, long_kept_road(labels))
+    area_pt = flag_areas.getFeature(area_fid).geometry().pointOnSurface().asPoint()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    project.layerTreeRoot().findLayer(FLAG_POINTS).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+
+    canvas.setExtent(
+        QgsRectangle(
+            stub_pt.x() - 300, stub_pt.y() - 300, stub_pt.x() + 300, stub_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert f"Select flag #{stub_fid}" not in menu_labels(
+        context_menu_at(canvas, stub_pt)
+    )
+
+    canvas.setExtent(
+        QgsRectangle(
+            area_pt.x() - 300, area_pt.y() - 300, area_pt.x() + 300, area_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert f"Select flag #{area_fid}" in menu_labels(context_menu_at(canvas, area_pt))
+
+    # Turning Flags on restores point-flag hits and keeps selections intact.
+    project.layerTreeRoot().findLayer(FLAG_POINTS).setItemVisibilityChecked(True)
+    qgis_app.processEvents()
+    canvas.setExtent(
+        QgsRectangle(
+            stub_pt.x() - 300, stub_pt.y() - 300, stub_pt.x() + 300, stub_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert f"Select flag #{stub_fid}" in menu_labels(context_menu_at(canvas, stub_pt))
+
+
+def test_pick_and_cut_prompt_to_show_roads_when_roads_are_hidden(
+    labels, canvas, panel, qgis_app
+):
+    road = long_kept_road(labels)
+    line, raw_id = road.geometry(), road["raw_id"]
+    mid = line.interpolate(line.length() / 2).asPoint()
+    canvas.setExtent(line.boundingBox().buffered(50))
+    other_fid = next(f.id() for f in labels.getFeatures() if f.id() != road.id())
+    labels.selectByIds([other_fid])
+
+    # When Roads is off, pressing C or P prompts the annotator to show Roads
+    # and does not arm the map tool.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    before_tool = canvas.mapTool()
+    for key, qt_key in (("C", Qt.Key.Key_C), ("P", Qt.Key.Key_P)):
+        press_in(panel, qgis_app, qt_key)
+        assert canvas.mapTool() is before_tool
+        assert not panel.road_buttons[key].isChecked()
+        assert "Roads" in panel.status.text
+
+    # If Cut was already armed and Roads is then hidden, clicking on the map
+    # prompts instead of cutting.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel.road("C")
+    assert canvas.mapTool() is panel.tools["C"]
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel._cut_at(mid)
+    assert len(same_raw(labels, raw_id)) == 1
+    assert not labels.isModified()
+    assert canvas.mapTool() is panel.tools["C"]
+    assert "Roads" in panel.status.text
+
+    # If Pick was armed and Roads is then hidden, clicking prompts and leaves
+    # the existing Labels selection untouched.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel.road("P")
+    assert canvas.mapTool() is panel.tools["P"]
+    labels.selectByIds([other_fid])
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    assert labels.selectedFeatureIds() == [other_fid]
+    assert "Roads" in panel.status.text
+
+    # In Final preview, Labels is also hidden so Pick and Cut prompt too.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel.view_buttons["Final preview"].click()
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    assert labels.selectedFeatureIds() == [other_fid]
+    assert "Roads" in panel.status.text
+
+    # Leaving Final preview back to a review view with Roads on lets Pick and Cut work.
+    panel.view_buttons["NGI aerial"].click()
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    assert labels.selectedFeatureIds() == [road.id()]
+
+
 def search(panel, qgis_app, text):
     panel.search.setText(text)
     QTest.keyClick(panel.search, Qt.Key.Key_Return)
@@ -1619,51 +2034,106 @@ def trigger_menu(canvas, point: QgsPointXY, label: str, qgis_app):
     qgis_app.processEvents()
 
 
-def test_right_click_uses_the_identify_radius_and_the_nearest_flag(
+def add_test_flag(
+    project,
+    layer_id: str,
+    geometry: QgsGeometry,
+    *,
+    key: str,
+    flag_type: str,
+    reviewed: bool = False,
+    detector: str | None = None,
+    source: str | None = None,
+    raw_ids: str | None = None,
+    proposal_fid: int | None = None,
+) -> int:
+    layer = project.mapLayer(layer_id)
+    feature = QgsFeature(layer.fields())
+    feature.setGeometry(geometry)
+    feature["flag_key"] = key
+    feature["type"] = flag_type
+    feature["detector"] = detector or flag_type
+    feature["source"] = source or (
+        "reference"
+        if flag_type
+        in (
+            "additional_reference_road",
+            "missing_reference_road",
+            "invalid_car_reference_road",
+        )
+        else "labels"
+    )
+    if raw_ids is not None:
+        feature["raw_ids"] = raw_ids
+    if proposal_fid is not None:
+        feature["proposal_fid"] = proposal_fid
+    feature["reviewed"] = reviewed
+    ok, (added,) = layer.dataProvider().addFeatures([feature])
+    assert ok
+    # Two QGIS layers share the flags table, so alternating provider inserts
+    # leaves GDAL's cached feature_count stale unless we reset it.
+    gpkg = layer.source().split("|")[0]
+    with sqlite3.connect(gpkg) as con:
+        con.execute(
+            "UPDATE gpkg_ogr_contents SET feature_count = NULL WHERE table_name = 'flags'"
+        )
+    for lid in FLAG_LAYERS:
+        project.mapLayer(lid).reload()
+    return added.id()
+
+
+def test_right_click_lists_every_flag_within_the_identify_radius(
     project, canvas, panel, qgis_app, monkeypatch
 ):
     center = project.mapLayer(CHIPS).extent().center()
-    center = QgsPointXY(center.x() - 10000, center.y())
-    canvas.setExtent(
-        QgsRectangle(
-            center.x() - 300, center.y() - 300, center.x() + 300, center.y() + 300
-        )
-    )
+    x, y = center.x() - 10000, center.y()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
     qgis_app.processEvents()
 
-    def add_flag(layer_id, geometry, key):
-        layer = project.mapLayer(layer_id)
-        feature = QgsFeature(layer.fields())
-        feature.setGeometry(geometry)
-        feature["flag_key"] = key
-        feature["type"] = "stub"
-        feature["detector"] = "stub"
-        feature["source"] = "labels"
-        feature["reviewed"] = False
-        ok, (added,) = layer.dataProvider().addFeatures([feature])
-        assert ok
-        return added.id()
-
-    x, y = center.x(), center.y()
-    nearest = add_flag(
+    area = add_test_flag(
+        project,
         FLAG_AREAS,
         QgsGeometry.fromRect(QgsRectangle(x - 50, y - 50, x + 50, y + 50)),
-        "test:near-area",
+        key="test:near-area",
+        flag_type="missing_reference_road",
     )
-    point = QgsPointXY(x + 64, y)
-    point_fid = add_flag(FLAG_POINTS, QgsGeometry.fromPointXY(point), "test:far-point")
-    add_flag(
+    point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 64, y)),
+        key="test:far-point",
+        flag_type="stub",
+    )
+    add_test_flag(
+        project,
         FLAG_AREAS,
         QgsGeometry.fromRect(QgsRectangle(x - 80, y + 60, x - 75, y + 65)),
-        "test:far-area",
+        key="test:far-area",
+        flag_type="missing_reference_road",
     )
     panel.refresh()
 
     monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 90.0)
-    assert f"Select flag #{nearest}" in menu_labels(context_menu_at(canvas, center))
-    assert f"Select flag #{point_fid}" in menu_labels(
-        context_menu_at(canvas, QgsPointXY(x + 135, y))
+    both = [f"Select stub #{point}", f"Select missing_reference_road #{area}"]
+    # The far area's nearest corner is 96 map units from the centre.
+    assert menu_labels(context_menu_at(canvas, QgsPointXY(x, y))) == both
+    menu = context_menu_at(canvas, QgsPointXY(x, y))
+    panel.view_buttons["Aerial"].click()
+    routine = panel.status.text
+    menu.hovered.emit(menu.actions()[0])
+    assert (panel.status.kind, panel.status.text) == (
+        KIND_HINT,
+        "Select this flag in the review panel and keep the map in place.",
     )
+    QApplication.sendEvent(menu, QEvent(QEvent.Type.Leave))
+    assert (panel.status.kind, panel.status.text) == (KIND_INFO, routine)
+    # 71 units from the point and 85 from the area's edge.
+    assert menu_labels(context_menu_at(canvas, QgsPointXY(x + 135, y))) == both
+    assert menu_labels(context_menu_at(canvas, QgsPointXY(x + 150, y))) == [
+        f"Select flag #{point}",
+        "Apply fix (A)",
+        "Mark reviewed (V)",
+    ]
     assert menu_labels(context_menu_at(canvas, QgsPointXY(x + 160, y))) == []
 
 
@@ -1963,3 +2433,1008 @@ def test_right_click_copy_this_road_works_with_labels_active_without_moving(
     trigger_menu(canvas, mid, "Copy this road", qgis_app)
     assert labels.featureCount() == before_count + 1
     assert "already copied" in panel.status.text
+
+
+# --- Show selection highlight toggle ----------------------------------------
+
+
+def grab_canvas(canvas, qgis_app) -> QImage:
+    """Wait for ``canvas`` to finish painting and return its current image."""
+    qgis_app.processEvents()
+    canvas.waitWhileRendering()
+    qgis_app.processEvents()
+    image = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+    painter = QPainter(image)
+    canvas.render(painter)
+    painter.end()
+    return image
+
+
+def render_canvas_layer(canvas, layer, extent, qgis_app) -> QImage:
+    """Render ``layer`` on ``canvas`` at ``extent`` as the annotator sees it."""
+    canvas.setLayers([layer])
+    canvas.setExtent(extent)
+    canvas.refresh()
+    return grab_canvas(canvas, qgis_app)
+
+
+def test_show_selection_highlight_hides_and_restores_selection_styling(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    toggle = panel.show_selection_highlight
+    assert isinstance(toggle, QCheckBox)
+    assert toggle.text() == "Show selection highlight"
+    assert toggle.isChecked() and toggle.isEnabled()
+    view_boxes = [b for b in panel.findChildren(QGroupBox) if b.title() == "View"]
+    assert len(view_boxes) == 1 and view_boxes[0].isAncestorOf(toggle)
+    assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    canvas.setFixedSize(140, 140)
+    qgis_app.processEvents()
+    canvas.setCachingEnabled(True)
+    canvas.setCanvasColor(QColor(0, 0, 0))
+    canvas.setSelectionColor(QColor(255, 255, 0))
+
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_areas = project.mapLayer(FLAG_AREAS)
+    chips = project.mapLayer(CHIPS)
+
+    point_feat = next(flag_points.getFeatures())
+    point_extent = point_feat.geometry().boundingBox().buffered(25)
+
+    road_feat = long_kept_road(labels)
+    road_mid = (
+        road_feat.geometry().interpolate(road_feat.geometry().length() / 2).asPoint()
+    )
+    road_extent = QgsRectangle(
+        road_mid.x() - 30, road_mid.y() - 30, road_mid.x() + 30, road_mid.y() + 30
+    )
+
+    area_fid = add_area_flag(project, zone, panel, road_feat)
+    area_feat = flag_areas.getFeature(area_fid)
+    area_extent = area_feat.geometry().boundingBox().buffered(10)
+
+    chip_feat = next(chips.getFeatures())
+    chip_extent = chip_feat.geometry().boundingBox().buffered(20)
+
+    # Check each target layer independently (point flag, area flag with custom
+    # outline, chip with custom outline, road) and confirm toggling immediately
+    # repaints cached canvas output without a manual refresh or extent change.
+    for name, layer, fid, extent in (
+        ("point flag", flag_points, point_feat.id(), point_extent),
+        ("area flag", flag_areas, area_fid, area_extent),
+        ("chip", chips, chip_feat.id(), chip_extent),
+        ("road", labels, road_feat.id(), road_extent),
+    ):
+        layer.removeSelection()
+        zone.clear_highlights()
+        unselected = render_canvas_layer(canvas, layer, extent, qgis_app)
+
+        layer.selectByIds([fid])
+        zone.clear_highlights()
+        selected_on = render_canvas_layer(canvas, layer, extent, qgis_app)
+        assert selected_on.size() == unselected.size()
+        assert selected_on != unselected, f"{name} should show selection styling"
+
+        # Turning off repaints immediately to the normal unselected styling.
+        toggle.click()
+        assert not toggle.isChecked()
+        assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+        assert layer.selectedFeatureIds() == [fid], f"{name} lost selection ID"
+        assert grab_canvas(canvas, qgis_app) == unselected, (
+            f"{name} should immediately render with normal styling when toggle is off"
+        )
+
+        # Turning back on immediately restores selection styling (including custom outlines).
+        toggle.click()
+        assert toggle.isChecked()
+        assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+        assert layer.selectedFeatureIds() == [fid], f"{name} lost selection ID"
+        assert grab_canvas(canvas, qgis_app) == selected_on, (
+            f"{name} should immediately restore selection styling when toggle is on"
+        )
+
+
+def test_hiding_selection_highlight_preserves_selection_table_editing_and_fix_overlay(
+    project, zone, labels, canvas, window, panel, browser, qgis_app
+):
+    # Open Split layout so the docked Labels attribute table (ShowSelected) is live.
+    panel.layout_buttons["split"].click()
+    qgis_app.processEvents()
+    table_view = panel.table_dock.findChild(QgsDualView)
+    assert table_view is not None
+
+    # Ensure we start on a flag that has a proposed fix highlight.
+    panel._jump(first_proposal(panel))
+    qgis_app.processEvents()
+    first_item = panel.state["item"]
+    first_fix = panel.state["fix"]
+    assert first_fix and first_fix["labels"]
+    assert sorted(panel.zone.highlighted) == sorted(first_fix["labels"])
+    assert panel.zone._highlights and all(h.isVisible() for h in panel.zone._highlights)
+
+    before_flags = selected(project, *FLAG_LAYERS)
+    before_chips = selected(project, CHIPS)
+    before_labels = selected(project, LABELS)
+    before_item_text = panel.flag_details["flag"].text()
+    before_fix_text = panel.fix_label.text()
+    before_chip_text = panel.chip_details["chip"].text()
+    assert before_flags and before_chips and before_labels
+    assert table_view.filteredFeatureCount() == len(before_labels)
+
+    # Turn Show selection highlight OFF.
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not panel.show_selection_highlight.isChecked()
+    assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    # Existing selections, attribute table, panel summaries, and cyan fix overlay stay.
+    assert selected(project, *FLAG_LAYERS) == before_flags
+    assert selected(project, CHIPS) == before_chips
+    assert selected(project, LABELS) == before_labels
+    assert table_view.filteredFeatureCount() == len(before_labels)
+    assert panel.flag_details["flag"].text() == before_item_text
+    assert panel.fix_label.text() == before_fix_text
+    assert panel.chip_details["chip"].text() == before_chip_text
+    assert sorted(panel.zone.highlighted) == sorted(first_fix["labels"])
+    assert panel.zone._highlights and all(h.isVisible() for h in panel.zone._highlights)
+
+    # Pick a different road while the toggle is OFF: selection, attribute table,
+    # and road editing tools (D / K) all work normally.
+    road = long_kept_road(labels)
+    mid = road.geometry().interpolate(road.geometry().length() / 2).asPoint()
+    panel.road("P")
+    canvas.setExtent(
+        QgsRectangle(mid.x() - 100, mid.y() - 100, mid.x() + 100, mid.y() + 100)
+    )
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    qgis_app.processEvents()
+    assert labels.selectedFeatureIds() == [road.id()]
+    assert table_view.filteredFeatureCount() == 1
+
+    panel.road("D")
+    qgis_app.processEvents()
+    assert labels.getFeature(road.id())["status"] == "deleted"
+    panel.road("K")
+    qgis_app.processEvents()
+    assert labels.getFeature(road.id())["status"] == "kept"
+
+    # Select another flag (a stub with a fix highlight) while the toggle is OFF.
+    stub_fid = next(
+        e[0]
+        for e in panel.state["items"]
+        if e[2] == "stub" and e[0] != first_item["fid"]
+    )
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_points.selectByIds([stub_fid])
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == stub_fid
+    assert str(stub_fid) in panel.flag_details["flag"].text()
+    assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, stub_fid)
+    assert table_view.filteredFeatureCount() == len(labels.selectedFeatureIds())
+    assert panel.zone.highlighted and all(h.isVisible() for h in panel.zone._highlights)
+    assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    # Turn Show selection highlight back ON: selection styling returns for the
+    # selection made while the toggle was off.
+    canvas.setFixedSize(140, 140)
+    qgis_app.processEvents()
+    canvas.setCachingEnabled(True)
+    canvas.setCanvasColor(QColor(0, 0, 0))
+    canvas.setSelectionColor(QColor(255, 255, 0))
+    stub_extent = flag_points.getFeature(stub_fid).geometry().boundingBox().buffered(25)
+    zone.clear_highlights()
+    rendered_off = render_canvas_layer(canvas, flag_points, stub_extent, qgis_app)
+    panel.show_selection_highlight.click()
+    rendered_on = grab_canvas(canvas, qgis_app)
+    assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+    assert flag_points.selectedFeatureIds() == [stub_fid]
+    assert rendered_on != rendered_off
+
+
+def test_show_selection_highlight_persists_in_zone_resets_on_new_zone_and_restores_on_leave_or_unload(
+    built, tmp_path, zone, canvas, client, window, panel, qgis_app
+):
+    draw_sel = Qgis.MapSettingsFlag.DrawSelection
+    other_flag = Qgis.MapSettingsFlag.Antialiasing
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() | other_flag)
+
+    # Turn off within the open zone.
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not panel.show_selection_highlight.isChecked()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    assert canvas.mapSettings().testFlag(other_flag)
+
+    # Persists through flag navigation, chip navigation, and all view/preview switches.
+    panel.act(".")
+    panel.act(",")
+    panel.chip_key("]")
+    panel.chip_key("[")
+    for theme in (
+        "Sentinel-2 RGB",
+        "Final preview",
+        "Sentinel-2 false colour",
+        "NGI aerial",
+    ):
+        panel.view_buttons[theme].click()
+        qgis_app.processEvents()
+        assert not panel.show_selection_highlight.isChecked(), theme
+        assert not canvas.mapSettings().testFlag(draw_sel), theme
+
+    # Resets to on when another zone opens directly.
+    other_project = open_copy(only_dir(built / "zones"), tmp_path / "other_zone")
+    other_zone = Zone.of(other_project)
+    panel.bind(other_zone)
+    qgis_app.processEvents()
+    assert panel.show_selection_highlight.isChecked()
+    assert panel.show_selection_highlight.isEnabled()
+    assert canvas.mapSettings().testFlag(draw_sel)
+
+    # Leaving ROSA review (bind(None)) restores the prior QGIS setting (True).
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    panel.bind(None)
+    qgis_app.processEvents()
+    assert not panel.show_selection_highlight.isEnabled()
+    assert panel.show_selection_highlight.isChecked()
+    assert canvas.mapSettings().testFlag(draw_sel)
+    assert canvas.mapSettings().testFlag(other_flag)
+
+    # When the prior QGIS setting was False, entering ROSA review turns it on
+    # and leaving ROSA review restores False.
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() & ~draw_sel)
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    panel.bind(other_zone)
+    qgis_app.processEvents()
+    assert panel.show_selection_highlight.isChecked()
+    assert canvas.mapSettings().testFlag(draw_sel)
+    panel.bind(None)
+    qgis_app.processEvents()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+
+    # Unloading the plugin (release_tools) restores the prior QGIS setting:
+    # 1) prior True, toggled off while in zone -> restored to True on unload.
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() | draw_sel)
+    second = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, second)
+    second.bind(other_zone)
+    second.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    second.release_tools()
+    window.removeDockWidget(second)
+    assert canvas.mapSettings().testFlag(draw_sel)
+
+    # 2) prior False, turned on by entering zone -> restored to False on unload.
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() & ~draw_sel)
+    third = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, third)
+    third.bind(other_zone)
+    qgis_app.processEvents()
+    assert canvas.mapSettings().testFlag(draw_sel)
+    third.release_tools()
+    window.removeDockWidget(third)
+    assert not canvas.mapSettings().testFlag(draw_sel)
+
+
+def test_show_selection_highlight_stays_off_through_a_road_label_base_switch(
+    zone, canvas, panel, qgis_app
+):
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+
+    pick_label_base(panel, qgis_app, "overture")
+
+    assert panel.zone.label_base == "overture"
+    assert not panel.show_selection_highlight.isChecked()
+    assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    # Leaving ROSA review still restores the canvas flag from before the zone.
+    panel.bind(None)
+    assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+
+# --- wheel-safe dropdowns ---------------------------------------------------
+
+
+def send_wheel(widget, delta: int, qgis_app):
+    """Send a vertical mouse-wheel event centered on ``widget``."""
+    center = widget.rect().center()
+    event = QWheelEvent(
+        QPointF(center),
+        QPointF(widget.mapToGlobal(center)),
+        QPoint(0, 0),
+        QPoint(0, delta),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(widget, event)
+    qgis_app.processEvents()
+
+
+def test_wheel_over_closed_dropdowns_scrolls_panel_and_keeps_open_and_keyboard(
+    window, panel, qgis_app
+):
+    window.resize(1200, 360)
+    qgis_app.processEvents()
+    bar = panel.scroll_area.verticalScrollBar()
+    assert bar.maximum() > 0
+
+    dropdowns = [
+        panel.label_base,
+        panel.chip_order,
+        panel.filters["scope"],
+        panel.filters["flag_type"],
+        panel.jump,
+        panel.delete_reason,
+        panel.add_reason,
+    ]
+    for box in dropdowns:
+        assert box.count() >= 2, box
+        before_index = box.currentIndex()
+        before_data = box.currentData()
+
+        # Unfocused closed dropdown: wheel down scrolls panel, keeps value.
+        bar.setValue(0)
+        qgis_app.processEvents()
+        send_wheel(box, -120, qgis_app)
+        assert box.currentIndex() == before_index
+        assert box.currentData() == before_data
+        assert bar.value() > 0
+
+        # Focused closed dropdown: wheel down and up still scroll panel, keep value.
+        (box.lineEdit() if box.isEditable() else box).setFocus()
+        qgis_app.processEvents()
+        mid = bar.value()
+        send_wheel(box, -120, qgis_app)
+        assert box.currentIndex() == before_index
+        assert box.currentData() == before_data
+        assert bar.value() > mid
+        down = bar.value()
+        send_wheel(box, 120, qgis_app)
+        assert box.currentIndex() == before_index
+        assert box.currentData() == before_data
+        assert bar.value() < down
+
+    # Open dropdown popup still scrolls its own list without scrolling the panel.
+    panel.jump.setMaxVisibleItems(3)
+    assert panel.jump.count() > 3
+    panel.jump.showPopup()
+    qgis_app.processEvents()
+    try:
+        popup_bar = panel.jump.view().verticalScrollBar()
+        assert popup_bar.maximum() > 0
+        panel_before = bar.value()
+        popup_before = popup_bar.value()
+        send_wheel(panel.jump.view().viewport(), -120, qgis_app)
+        assert popup_bar.value() > popup_before
+        assert bar.value() == panel_before
+    finally:
+        panel.jump.hidePopup()
+        qgis_app.processEvents()
+
+    # Keyboard navigation on a focused closed dropdown still changes selection.
+    panel.delete_reason.setCurrentIndex(0)
+    panel.delete_reason.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(panel.delete_reason, Qt.Key.Key_Down)
+    qgis_app.processEvents()
+    assert panel.delete_reason.currentIndex() == 1
+
+    # Flag search in the editable flag list keeps type-to-search and jump.
+    stub_index = next(
+        n for n, entry in enumerate(panel.state["items"]) if entry[2] == "stub"
+    )
+    stub_fid = panel.state["items"][stub_index][0]
+    edit = panel.jump.lineEdit()
+    edit.setFocus()
+    edit.selectAll()
+    qgis_app.processEvents()
+    QTest.keyClicks(edit, f"#{stub_fid}")
+    qgis_app.processEvents()
+    assert edit.text() == f"#{stub_fid}"
+    completer = panel.jump.completer()
+    assert completer.completionCount() >= 1
+    assert f"#{stub_fid}" in completer.currentCompletion()
+    panel.jump.setCurrentIndex(stub_index)
+    panel.jump.activated.emit(stub_index)
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == stub_fid
+
+
+# --- section help and detail rows -------------------------------------------
+
+
+def test_each_section_has_a_help_popover_that_a_second_click_closes(panel, qgis_app):
+    assert tuple(panel.help_buttons) == (
+        "Zone",
+        "Chips",
+        "Flags",
+        "Selected flag",
+        "Selected roads",
+        "Search",
+        "View",
+        "Snapping",
+        "Undo",
+        "Layout",
+    )
+    popover = panel.help_popover
+    for title, button in panel.help_buttons.items():
+        button.click()
+        qgis_app.processEvents()
+        assert popover.isVisible(), title
+        assert popover.title_label.text() == title
+        assert popover.body_label.text()
+        # Native QGIS styling: no stylesheet of the panel's own.
+        assert popover.styleSheet() == panel.sections[title].styleSheet() == ""
+
+    panel.help_buttons["Chips"].click()
+    qgis_app.processEvents()
+    chips_help = popover.body_label.text()
+    assert "marks every unreviewed flag" in chips_help
+    assert "rejects every pending proposal" in chips_help
+
+    panel.help_buttons["Chips"].click()
+    qgis_app.processEvents()
+    assert not popover.isVisible()
+
+    panel.help_buttons["Flags"].click()
+    qgis_app.processEvents()
+    QTest.keyClick(popover, Qt.Key.Key_Escape)
+    qgis_app.processEvents()
+    assert not popover.isVisible()
+
+
+def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
+    labels, panel, qgis_app
+):
+    chip = panel.state["chip"]
+    total = panel.state["progress"]["chips_total"]
+    assert panel.chip_details["tile"].text() == chip["tile_id"]
+    assert panel.chip_details["chip"].text() == f"{chip['chip']} of 16"
+    assert panel.chip_details["status"].text() == "Not reviewed"
+    assert panel.progress_label.text().startswith(f"0/{total} chips reviewed")
+    panel.chip_key("H")
+    assert panel.chip_details["status"].text() == "Reviewed"
+    assert panel.progress_label.text().startswith(f"1/{total} chips reviewed")
+    panel.chip_key("Z")
+
+    item = panel.state["item"]
+    assert panel.flag_details["flag"].text() == f"#{item['fid']} (Proposal)"
+    assert panel.flag_details["type"].text() == item["type"]
+    assert panel.flag_details["status"].text() == "Not reviewed"
+    assert panel.fix_label.text() == panel.state["fix"]["text"]
+
+    road = long_kept_road(labels)
+    labels.selectByIds([road.id()])
+    assert panel.road_details["selected"].text() == (
+        f"#{road.id()} (raw_id {road['raw_id']})"
+    )
+    assert panel.road_details["status"].text() == "kept"
+    assert panel.road_details["reason"].text() == "\u2014"
+    # A hand edit in the edit buffer shows at once.
+    panel.delete_reason.setCurrentText("stub")
+    panel.road("D")
+    assert panel.road_details["status"].text() == "deleted"
+    assert panel.road_details["reason"].text() == "stub"
+    labels.rollBack()
+    assert panel.road_details["status"].text() == "kept"
+
+    other = next(f for f in labels.getFeatures() if f["status"] != "kept")
+    labels.selectByIds([road.id(), other.id()])
+    first, second = sorted((road, other), key=lambda f: f.id())
+    assert panel.road_details["selected"].text() == (
+        f"2 roads: #{first.id()}, #{second.id()}"
+    )
+    assert panel.road_details["status"].text() == (
+        f"{first['status']} (1), {second['status']} (1)"
+    )
+    labels.removeSelection()
+    assert panel.road_details["selected"].text() == "None"
+
+
+def _vector(project, layer_id) -> QgsVectorLayer:
+    layer = project.mapLayer(layer_id)
+    assert isinstance(layer, QgsVectorLayer)
+    return layer
+
+
+def _render_canvas(canvas, qgis_app):
+    """Process events until ``canvas`` finishes rendering and return its image."""
+    qgis_app.processEvents()
+    canvas.waitWhileRendering()
+    qgis_app.processEvents()
+    return canvas.viewport().grab().toImage()
+
+
+def _pixel_at(canvas, image, point: QgsPointXY):
+    pt = canvas.getCoordinateTransform().transform(point)
+    return image.pixelColor(round(pt.x()), round(pt.y())).getRgb()
+
+
+def _reference_pixel(canvas, layers, point: QgsPointXY):
+    """Fresh, uncached render of ``layers`` at ``canvas``'s current view."""
+    settings = QgsMapSettings(canvas.mapSettings())
+    settings.setLayers(layers)
+    job = QgsMapRendererParallelJob(settings)
+    job.start()
+    job.waitForFinished()
+    img = job.renderedImage()
+    pt = settings.mapToPixel().transform(point)
+    return img.pixelColor(round(pt.x()), round(pt.y())).getRgb()
+
+
+def _open_preview_panel(built, tmp_path, client, qgis_app, *, legacy_id: bool):
+    """Open a copy of the zone in a window with a cached map canvas wired to
+    the project's layer tree, as in desktop QGIS."""
+    dest = tmp_path / ("legacy_zone" if legacy_id else "zone")
+    shutil.copytree(only_dir(built / "zones"), dest)
+    (qgs,) = dest.glob("*.qgs")
+    if legacy_id:
+        qgs.write_text(
+            qgs.read_text().replace(
+                "rosa_zone_final_preview", "rosa_zone_labels_preview"
+            )
+        )
+    project = open_copy(dest, tmp_path / ("opened_legacy" if legacy_id else "opened"))
+    zone = Zone.of(project)
+    assert zone is not None
+    canvas = QgsMapCanvas()
+    canvas.setDestinationCrs(project.crs())
+    canvas.setCachingEnabled(True)
+    canvas.setParallelRenderingEnabled(True)
+    canvas.setPreviewJobsEnabled(True)
+    bridge = QgsLayerTreeMapCanvasBridge(project.layerTreeRoot(), canvas)
+    window = QMainWindow()
+    window.setCentralWidget(canvas)
+    window.resize(700, 500)
+    panel = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, panel)
+    window.show()
+    panel.bind(zone)
+    qgis_app.processEvents()
+    canvas.waitWhileRendering()
+    return project, zone, canvas, bridge, window, panel
+
+
+@pytest.mark.parametrize("legacy_id", [False, True])
+def test_final_preview_button_and_key_4_draw_immediately_without_moving_or_saving_buffer(
+    built, tmp_path, client, qgis_app, legacy_id
+):
+    project, _zone, canvas, bridge, window, panel = _open_preview_panel(
+        built, tmp_path, client, qgis_app, legacy_id=legacy_id
+    )
+    try:
+        labels = _vector(project, LABELS)
+        (preview,) = project.mapLayersByName("Final preview")
+        s2_rgb = project.mapLayer(S2_RGB)
+        kept = next(f for f in labels.getFeatures() if f["status"] == "kept")
+        mid = kept.geometry().interpolate(kept.geometry().length() / 2).asPoint()
+
+        # Render Sentinel-2 RGB first so Labels populates the canvas cache.
+        canvas.setExtent(
+            QgsRectangle(mid.x() - 50, mid.y() - 50, mid.x() + 50, mid.y() + 50)
+        )
+        panel.view_buttons["Sentinel-2 RGB"].click()
+        _render_canvas(canvas, qgis_app)
+
+        # Leave a pending edit in Labels's edit buffer and let the canvas
+        # repaint (populating the Labels cache entry before switching views).
+        assert labels.startEditing()
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("status"), "deleted"
+        )
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("reason"), "stub"
+        )
+        assert labels.isEditable() and labels.isModified()
+        labels.triggerRepaint()
+        _render_canvas(canvas, qgis_app)
+
+        expected_preview = _reference_pixel(canvas, [preview, s2_rgb], mid)
+        imagery_only = _reference_pixel(canvas, [s2_rgb], mid)
+        assert expected_preview != imagery_only
+
+        # First activation via clicking Final preview button.
+        before_extent = QgsRectangle(canvas.extent())
+        panel.view_buttons["Final preview"].click()
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        assert labels.isEditable() and labels.isModified()
+        assert plain(labels.getFeature(kept.id())["status"]) == "deleted"
+        assert _pixel_at(canvas, img, mid) == expected_preview
+
+        # Return to Sentinel-2 RGB (re-populating Labels cache), then press key 4.
+        panel.view_buttons["Sentinel-2 RGB"].click()
+        _render_canvas(canvas, qgis_app)
+
+        before_extent = QgsRectangle(canvas.extent())
+        panel.body.setFocus()
+        qgis_app.processEvents()
+        focused = QApplication.focusWidget()
+        assert focused is not None
+        QTest.keyClick(focused, Qt.Key.Key_4)
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        assert labels.isEditable() and labels.isModified()
+        assert plain(labels.getFeature(kept.id())["status"]) == "deleted"
+        assert _pixel_at(canvas, img, mid) == expected_preview
+    finally:
+        panel.release_tools()
+        window.close()
+        del bridge
+        project.clear()
+
+
+@pytest.mark.parametrize("legacy_id", [False, True])
+def test_native_qgis_save_refreshes_final_preview_without_moving_the_map(
+    built, tmp_path, client, qgis_app, legacy_id
+):
+    project, _zone, canvas, bridge, window, panel = _open_preview_panel(
+        built, tmp_path, client, qgis_app, legacy_id=legacy_id
+    )
+    try:
+        labels = _vector(project, LABELS)
+        (preview,) = project.mapLayersByName("Final preview")
+        s2_rgb = project.mapLayer(S2_RGB)
+        kept = next(f for f in labels.getFeatures() if f["status"] == "kept")
+        mid = kept.geometry().interpolate(kept.geometry().length() / 2).asPoint()
+
+        canvas.setExtent(
+            QgsRectangle(mid.x() - 50, mid.y() - 50, mid.x() + 50, mid.y() + 50)
+        )
+        panel.view_buttons["Final preview"].click()
+        img = _render_canvas(canvas, qgis_app)
+        imagery_at_mid = _reference_pixel(canvas, [s2_rgb], mid)
+        assert _pixel_at(canvas, img, mid) == _reference_pixel(
+            canvas, [preview, s2_rgb], mid
+        )
+        assert _pixel_at(canvas, img, mid) != imagery_at_mid
+
+        # Native QGIS save (keeping edit mode open) deleting the kept road.
+        before_extent = QgsRectangle(canvas.extent())
+        assert labels.startEditing()
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("status"), "deleted"
+        )
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("reason"), "stub"
+        )
+        assert labels.commitChanges(stopEditing=False)
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        assert _pixel_at(canvas, img, mid) == imagery_at_mid
+
+        # Native QGIS save (closing edit mode) adding a new road inside the view.
+        new_mid = QgsPointXY(mid.x(), mid.y() + 25)
+        imagery_at_new = _reference_pixel(canvas, [s2_rgb], new_mid)
+        added = QgsVectorLayerUtils.createFeature(
+            labels,
+            QgsGeometry.fromPolylineXY(
+                [
+                    QgsPointXY(mid.x() - 30, mid.y() + 25),
+                    QgsPointXY(mid.x() + 30, mid.y() + 25),
+                ]
+            ),
+            context=labels.createExpressionContext(),
+        )
+        added["status"] = "added"
+        added["reason"] = "identified_satellite_road"
+        added["road_class"] = "Other Road"
+        added["buffer"] = 5.0
+        assert labels.addFeature(added)
+        assert labels.commitChanges(stopEditing=True)
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        expected_added = _reference_pixel(canvas, [preview, s2_rgb], new_mid)
+        assert expected_added != imagery_at_new
+        assert _pixel_at(canvas, img, new_mid) == expected_added
+    finally:
+        panel.release_tools()
+        window.close()
+        del bridge
+        project.clear()
+
+
+@pytest.mark.parametrize("legacy_id", [False, True])
+def test_review_service_write_refreshes_final_preview_without_moving_the_map(
+    built, tmp_path, client, qgis_app, legacy_id
+):
+    project, _zone, canvas, bridge, window, panel = _open_preview_panel(
+        built, tmp_path, client, qgis_app, legacy_id=legacy_id
+    )
+    try:
+        labels = _vector(project, LABELS)
+        reference = _vector(project, REFERENCE)
+        (preview,) = project.mapLayersByName("Final preview")
+        s2_rgb = project.mapLayer(S2_RGB)
+
+        # Pick a reference road, clear any shipped labels within 20 m of its
+        # midpoint so Final preview starts empty there, then copy it via the
+        # review service (O) while Final preview is active.
+        chosen_ref = max(reference.getFeatures(), key=lambda f: f.geometry().length())
+        chosen_pt = (
+            chosen_ref.geometry()
+            .interpolate(chosen_ref.geometry().length() / 2)
+            .asPoint()
+        )
+        pt_geom = QgsGeometry.fromPointXY(chosen_pt)
+        overlapping = [
+            f.id()
+            for f in labels.getFeatures()
+            if f["status"] in ("kept", "modified", "added")
+            and f.geometry().distance(pt_geom) <= 20.0
+        ]
+        if overlapping:
+            assert labels.startEditing()
+            status_idx = labels.fields().indexOf("status")
+            reason_idx = labels.fields().indexOf("reason")
+            for fid in overlapping:
+                assert labels.changeAttributeValue(fid, status_idx, "deleted")
+                assert labels.changeAttributeValue(fid, reason_idx, "stub")
+            assert labels.commitChanges(stopEditing=True)
+
+        canvas.setExtent(
+            QgsRectangle(
+                chosen_pt.x() - 50,
+                chosen_pt.y() - 50,
+                chosen_pt.x() + 50,
+                chosen_pt.y() + 50,
+            )
+        )
+        panel.view_buttons["Final preview"].click()
+        img = _render_canvas(canvas, qgis_app)
+        imagery_at_pt = _reference_pixel(canvas, [s2_rgb], chosen_pt)
+        assert _pixel_at(canvas, img, chosen_pt) == imagery_at_pt
+
+        # Copy the reference road through the review service without moving.
+        before_extent = QgsRectangle(canvas.extent())
+        reference.selectByIds([chosen_ref.id()])
+        panel.road_buttons["O"].click()
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        expected_after = _reference_pixel(canvas, [preview, s2_rgb], chosen_pt)
+        assert expected_after != imagery_at_pt
+        assert _pixel_at(canvas, img, chosen_pt) == expected_after
+    finally:
+        panel.release_tools()
+        window.close()
+        del bridge
+        project.clear()
+
+
+def test_right_click_ranks_overlapping_flags_and_selects_without_moving_or_writing(
+    project, zone, canvas, panel, qgis_app, monkeypatch
+):
+    center = project.mapLayer(CHIPS).extent().center()
+    click = QgsPointXY(center.x() - 10_000, center.y())
+    x, y = click.x(), click.y()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+
+    # Create overlapping flags in reverse of their expected rank order so the
+    # test cannot pass by insertion/fid order alone.
+    far_outside = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 95, y)),
+        key="test:outside",
+        flag_type="stub",
+    )
+    nearby_area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x + 30, y - 10, x + 50, y + 10)),
+        key="test:nearby-area",
+        flag_type="invalid_car_reference_road",
+    )
+    large_area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 100, y - 100, x + 100, y + 100)),
+        key="test:large-area",
+        flag_type="missing_reference_road",
+        reviewed=True,
+    )
+    small_area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 20, y - 20, x + 20, y + 20)),
+        key="test:small-area",
+        flag_type="additional_reference_road",
+    )
+    far_point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 12, y)),
+        key="test:far-point",
+        flag_type="crossing",
+        reviewed=True,
+    )
+    near_point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 4, y)),
+        key="test:near-point",
+        flag_type="stub",
+    )
+    panel.refresh()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+    view = canvas.extent()
+    before_flags = stored(
+        zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid"
+    )
+    before_filters = (
+        panel.filters["scope"].currentData(),
+        panel.filters["flag_type"].currentData(),
+        panel.hide_reviewed.isChecked(),
+    )
+
+    monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 60.0)
+    labels_shown = menu_labels(context_menu_at(canvas, click))
+    assert labels_shown == [
+        f"Select stub #{near_point}",
+        f"Select crossing #{far_point} (Reviewed)",
+        f"Select additional_reference_road #{small_area}",
+        f"Select missing_reference_road #{large_area} (Reviewed)",
+        f"Select invalid_car_reference_road #{nearby_area}",
+    ]
+    assert str(far_outside) not in " ".join(labels_shown)
+
+    # Choosing an entry loads it into Selected flag without changing extent,
+    # filters, or review status; applicable actions are enabled there.
+    trigger_menu(
+        canvas,
+        click,
+        f"Select missing_reference_road #{large_area} (Reviewed)",
+        qgis_app,
+    )
+    assert panel.state["item"]["fid"] == large_area
+    assert selected(project, *FLAG_LAYERS) == [large_area]
+    assert canvas.extent() == view
+    assert (
+        panel.filters["scope"].currentData(),
+        panel.filters["flag_type"].currentData(),
+        panel.hide_reviewed.isChecked(),
+    ) == before_filters
+    assert (
+        stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+        == before_flags
+    )
+    assert panel.buttons["V"].text() == "Unmark reviewed (V)"
+    assert panel.buttons["V"].isEnabled()
+    assert panel.buttons["A"].isEnabled()
+    assert not panel.buttons["X"].isEnabled()
+
+    # Choosing an unreviewed point flag inside the areas switches cleanly.
+    trigger_menu(canvas, click, f"Select stub #{near_point}", qgis_app)
+    assert panel.state["item"]["fid"] == near_point
+    assert selected(project, *FLAG_LAYERS) == [near_point]
+    assert canvas.extent() == view
+    assert (
+        stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+        == before_flags
+    )
+    assert panel.buttons["V"].text() == "Mark reviewed (V)"
+
+
+def test_right_click_orders_coincident_flags_by_fid_and_selects_filtered_ones(
+    project, zone, canvas, panel, qgis_app, monkeypatch
+):
+    center = project.mapLayer(CHIPS).extent().center()
+    click = QgsPointXY(center.x() - 10_000, center.y())
+    x, y = click.x(), click.y()
+    square = QgsRectangle(x - 30, y - 30, x + 30, y + 30)
+    first_area, second_area = (
+        add_test_flag(
+            project,
+            FLAG_AREAS,
+            QgsGeometry.fromRect(square),
+            key=f"test:same-area-{n}",
+            flag_type="missing_reference_road",
+        )
+        for n in (1, 2)
+    )
+    first_point, second_point = (
+        add_test_flag(
+            project,
+            FLAG_POINTS,
+            QgsGeometry.fromPointXY(click),
+            key=f"test:same-point-{n}",
+            flag_type="stub",
+            reviewed=n == 2,
+        )
+        for n in (1, 2)
+    )
+    panel.hide_reviewed.setChecked(True)
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+    view = canvas.extent()
+    monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 10.0)
+
+    assert menu_labels(context_menu_at(canvas, click)) == [
+        f"Select stub #{first_point}",
+        f"Select stub #{second_point} (Reviewed)",
+        f"Select missing_reference_road #{first_area}",
+        f"Select missing_reference_road #{second_area}",
+    ]
+
+    # Hide reviewed leaves the reviewed point out of the Flags list, but the
+    # map still shows it, so the menu selects it and keeps the filter on.
+    assert second_point not in [entry[0] for entry in panel._entries]
+    before = stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+    trigger_menu(canvas, click, f"Select stub #{second_point} (Reviewed)", qgis_app)
+    assert panel.state["item"]["fid"] == second_point
+    assert selected(project, *FLAG_LAYERS) == [second_point]
+    assert panel.hide_reviewed.isChecked()
+    assert canvas.extent() == view
+    assert (
+        stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+        == before
+    )
+
+
+def test_right_click_skips_flags_hidden_on_the_map(
+    project, zone, canvas, panel, qgis_app, monkeypatch
+):
+    center = project.mapLayer(CHIPS).extent().center()
+    click = QgsPointXY(center.x() - 10_000, center.y())
+    x, y = click.x(), click.y()
+    point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(click),
+        key="test:point",
+        flag_type="stub",
+    )
+    area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 30, y - 30, x + 30, y + 30)),
+        key="test:area",
+        flag_type="missing_reference_road",
+    )
+    add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 40, y - 40, x + 40, y + 40)),
+        key="test:undrawn-area",
+        flag_type="stub",  # Flags (areas) has no category for it, so it is not drawn
+    )
+    panel.refresh()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+    monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 10.0)
+    assert menu_labels(context_menu_at(canvas, click)) == [
+        f"Select stub #{point}",
+        f"Select missing_reference_road #{area}",
+    ]
+
+    # Unticking the Flags (points) layer leaves one hit and its quick actions.
+    project.layerTreeRoot().findLayer(FLAG_POINTS).setItemVisibilityChecked(False)
+    assert menu_labels(context_menu_at(canvas, click)) == [
+        f"Select flag #{area}",
+        "Apply fix (A)",
+        "Mark reviewed (V)",
+    ]
+
+    # Unticking the area's type in its legend hides that category too.
+    areas = project.mapLayer(FLAG_AREAS)
+    key = next(
+        item.ruleKey()
+        for item in areas.renderer().legendSymbolItems()
+        if item.label() == "missing_reference_road"
+    )
+    areas.renderer().checkLegendSymbolItem(key, False)
+    assert menu_labels(context_menu_at(canvas, click)) == []

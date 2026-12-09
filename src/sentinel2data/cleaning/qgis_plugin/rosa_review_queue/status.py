@@ -13,12 +13,15 @@ from qgis.PyQt.QtCore import QEvent, QObject, QSize, Qt
 from qgis.PyQt.QtGui import QPainter
 from qgis.PyQt.QtWidgets import (
     QLabel,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QStyle,
     QStyleOption,
     QWidget,
 )
+
+from .hints import MENU_HINT
 
 FOCUS_IN = "in_focus"
 FOCUS_OUT = "out_of_focus"
@@ -250,17 +253,28 @@ class ReviewStatusBar(QObject):
             widget.installEventFilter(self)
         self._hover_hints[widget] = hint
 
+    def register_menu(self, menu: QMenu):
+        menu.hovered.connect(self._menu_hovered)
+        menu.installEventFilter(self)
+
+    def _menu_hovered(self, action):
+        if self._bar is not None and (menu := self.sender()) is not None:
+            self._show_hover(menu, action.property(MENU_HINT))
+
+    def _show_hover(self, widget: QWidget, text: str | None):
+        self._hovered = widget
+        if self.has_error:
+            return
+        if text:
+            self.message_label.set_message(text, KIND_HINT)
+        else:
+            self.message_label.set_message(self._base_text, self._base_kind)
+
     def eventFilter(self, watched, event):  # QObject calls it by this name
-        hint = self._hover_hints.get(watched)
-        if hint is None:
-            return super().eventFilter(watched, event)
         etype = event.type()
         if etype == QEvent.Type.Enter:
-            self._hovered = watched
-            if not self.has_error:
-                text = hint() if callable(hint) else hint
-                if text:
-                    self.message_label.set_message(text, KIND_HINT)
+            if (hint := self._hover_hints.get(watched)) is not None:
+                self._show_hover(watched, hint() if callable(hint) else hint)
         elif (
             etype in (QEvent.Type.Leave, QEvent.Type.Hide) and self._hovered is watched
         ):

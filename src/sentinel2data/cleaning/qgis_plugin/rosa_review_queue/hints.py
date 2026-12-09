@@ -42,6 +42,16 @@ LIST_STEPS = {
     "next": "Go to the next entry of the pasted list.",
 }
 CLEAR_LIST = "Forget the pasted list."
+ROADS_OVERLAY = (
+    "Show or hide Labels, Raw labels, Reference roads and the cyan fix highlight."
+)
+FLAGS_OVERLAY = "Show or hide the flag points and areas on the map."
+SELECTION_HIGHLIGHT = (
+    "Show or hide selection colouring and outlines. The features stay selected."
+)
+MENU_HINT = "rosaReviewHint"
+SELECT_FLAG = "Select this flag in the review panel and keep the map in place."
+COPY_ROAD = "Copy this reference road into Labels as an added road."
 
 
 def view(theme: str, key: str) -> str:
