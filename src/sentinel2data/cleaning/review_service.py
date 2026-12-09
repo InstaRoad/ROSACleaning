@@ -73,6 +73,11 @@ def _answer(request: dict) -> dict:
         case "undo_fix":
             review.undo_fix(gpkg, request["fid"], annotator=request["annotator"])
             _after_action(gpkg, review.FLAGS_LAYER, request, queue_filter)
+        case "copy_reference":
+            copied = review.copy_reference(
+                gpkg, request["reference_fids"], annotator=request["annotator"]
+            )
+            answer["copied"] = list(copied)
         case "previous":
             answer["moved"] = review.go_back(gpkg, queue_filter) is not None
         case "next":

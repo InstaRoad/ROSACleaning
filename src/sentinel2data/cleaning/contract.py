@@ -19,6 +19,7 @@ FLAG_DELETIONS_LAYER = "flag_deletions"
 PROPOSAL_ROWS_LAYER = "proposal_rows"
 CONNECTOR_VERTICES_LAYER = "connector_vertices"
 REVIEW_POSITION_LAYER = "review_position"
+REFERENCE_COPIES_LAYER = "reference_copies"
 # The package's own tables, with no geometry.
 LABEL_REASONS_LAYER = "label_reasons"
 ADDED_ROAD_CLASSES_LAYER = "added_road_classes"
@@ -166,9 +167,36 @@ OVERTURE_TO_LABEL_CLASS = {
 }
 OVERTURE_TO_LABEL_DEFAULT = "Other Road"
 
+# CDNGI road_class -> the added-road class a copy of that CDNGI road takes in
+# an Overture version's labels. Any other class is CDNGI_TO_LABEL_DEFAULT.
+CDNGI_TO_LABEL_CLASS = {
+    "National Freeway": "primary",
+    "National Road": "primary",
+    "Arterial Road": "primary",
+    "Main Road": "primary",
+    "Street": "residential",
+}
+CDNGI_TO_LABEL_DEFAULT = "unclassified"
+
+_REFERENCE_CLASS_MAPS = {
+    "cdngi": (OVERTURE_TO_LABEL_CLASS, OVERTURE_TO_LABEL_DEFAULT),
+    "overture": (CDNGI_TO_LABEL_CLASS, CDNGI_TO_LABEL_DEFAULT),
+}
+
 
 def added_road_classes(label_base: str) -> list[tuple[str, str, float]]:
     """``(road_class, scale_class, buffer)`` of each class an added road of a
     ``label_base`` version may take, the default first."""
     scale, buffer, _ = flatten_classification(_CLASSIFICATIONS[label_base])
     return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[label_base]]
+
+
+def reference_label_class(
+    label_base: str, reference_class: str | None
+) -> tuple[str, str, float]:
+    """``(road_class, scale_class, buffer)`` for a reference road of class
+    ``reference_class`` copied into a ``label_base`` version's labels."""
+    mapping, default = _REFERENCE_CLASS_MAPS[label_base]
+    road_class = mapping.get(reference_class, default) if isinstance(reference_class, str) else default
+    by_class = {c: (c, scale, buf) for c, scale, buf in added_road_classes(label_base)}
+    return by_class[road_class]

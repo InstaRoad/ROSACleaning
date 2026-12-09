@@ -39,6 +39,7 @@ from .zone import (
     LABEL_BASES,
     LABELS,
     MAP_THEMES,
+    REFERENCE,
     HandEditsNotSaved,
     Zone,
 )
@@ -80,6 +81,7 @@ ROAD_KEYS = {
     "K": "Keep piece",
     "D": "Delete piece",
     "L": "Draw road",
+    "O": "Copy to labels",
 }
 MAP_TOOL_KEYS = ("C", "P", "L")
 # Road tool key -> (row, column, columns spanned) in the panel's grid.
@@ -89,6 +91,7 @@ ROAD_GRID = {
     "K": (1, 0, 1),
     "D": (1, 1, 1),
     "L": (2, 0, 2),
+    "O": (3, 0, 2),
 }
 
 
@@ -565,9 +568,9 @@ class ReviewPanel(QDockWidget):
         self._say(f"Road label base is now {LABEL_BASE_NAMES[label_base]}.")
 
     def _populate_context_menu(self, menu: QMenu, event):
-        """List the flag nearest the cursor within QGIS's search radius and
-        its quick actions in the map canvas's right-click menu, whatever layer
-        is active."""
+        """List the flag and the reference road nearest the cursor within QGIS's
+        search radius and their quick actions in the map canvas's right-click
+        menu, whatever layer is active."""
         if self.zone is None or self.state is None:
             return
         labels = self.zone.project.mapLayer(LABELS)
@@ -582,42 +585,67 @@ class ReviewPanel(QDockWidget):
             point = event.mapPoint()
             tolerance = QgsTolerance.vertexSearchRadius(self.canvas.mapSettings())
         fid = self.zone.flag_at(point, tolerance)
-        if fid is None:
-            return
-        entry = next((e for e in self._entries if e[1] == fid), None)
-        if entry is None:
-            return
-        kind, _, _, status = entry
-        reviewed = bool(status)
-        if menu.actions():
-            menu.addSeparator()
-        select_action = menu.addAction(f"Select flag #{fid}")
-        select_action.triggered.connect(
-            lambda _=False, f=fid: self._send("select_flag", zoom=False, fid=f)
+        entry = (
+            next((e for e in self._entries if e[1] == fid), None)
+            if fid is not None
+            else None
         )
-        apply_action = menu.addAction("Apply fix")
-        apply_action.triggered.connect(
-            lambda _=False, f=fid: self._context_act("apply_fix", f)
-        )
-        if kind == "proposal":
-            reject_action = menu.addAction("Reject")
-            reject_action.triggered.connect(
-                lambda _=False, f=fid: self._context_act("reject", f)
+        if entry is not None:
+            kind, _, _, status = entry
+            reviewed = bool(status)
+            if menu.actions():
+                menu.addSeparator()
+            select_action = menu.addAction(f"Select flag #{fid}")
+            select_action.triggered.connect(
+                lambda _=False, f=fid: self._send("select_flag", zoom=False, fid=f)
             )
-        review_action = menu.addAction(
-            "Unmark reviewed" if reviewed else "Mark reviewed"
-        )
-        review_action.triggered.connect(
-            lambda _=False, f=fid, r=not reviewed: self._context_act(
-                "mark_reviewed", f, reviewed=r
+            apply_action = menu.addAction("Apply fix")
+            apply_action.triggered.connect(
+                lambda _=False, f=fid: self._context_act("apply_fix", f)
             )
-        )
+            if kind == "proposal":
+                reject_action = menu.addAction("Reject")
+                reject_action.triggered.connect(
+                    lambda _=False, f=fid: self._context_act("reject", f)
+                )
+            review_action = menu.addAction(
+                "Unmark reviewed" if reviewed else "Mark reviewed"
+            )
+            review_action.triggered.connect(
+                lambda _=False, f=fid, r=not reviewed: self._context_act(
+                    "mark_reviewed", f, reviewed=r
+                )
+            )
+        ref_fid = self.zone.reference_at(point, tolerance)
+        if ref_fid is not None:
+            if menu.actions():
+                menu.addSeparator()
+            copy_action = menu.addAction("Copy this road")
+            copy_action.triggered.connect(
+                lambda _=False, f=ref_fid: self._copy_reference([f])
+            )
 
     def _context_act(self, op: str, fid: int, **args):
         """Run a right-click action on flag ``fid`` with ``stay`` so the panel
         stays on it and the map does not move."""
         if self._send(op, writes=True, zoom=False, fid=fid, stay=True, **args):
             self._say(f"#{fid}: {DONE[op]}. {self.message.text()}".strip())
+
+    def _copy_reference(self, fids: list[int]):
+        """Copy reference roads ``fids`` into labels through the review service,
+        without moving the map or changing the current flag."""
+        if not fids:
+            self._say(
+                "Select one or more roads on Reference roads first, then press O.",
+                error=True,
+            )
+            return
+        self._send(
+            "copy_reference",
+            writes=True,
+            zoom=False,
+            reference_fids=sorted(fids),
+        )
 
     def chip_key(self, key: str):
         """Run chip key ``key``: ``[`` / ``]`` step between chips in order,
@@ -715,6 +743,13 @@ class ReviewPanel(QDockWidget):
         if key == "L":
             self._draw()
             return
+        if key == "O":
+            reference = self.zone.project.mapLayer(REFERENCE)
+            if reference is None:
+                self._say("This project has no Reference roads layer.", error=True)
+                return
+            self._copy_reference(reference.selectedFeatureIds())
+            return
         if key in MAP_TOOL_KEYS:
             if key in self.tools:
                 self.canvas.setMapTool(self.tools[key])
@@ -800,7 +835,7 @@ class ReviewPanel(QDockWidget):
         self._say(
             "Draw the road from the aerial imagery: click each vertex, right-click "
             f"to finish, then OK. It is saved as added, {self.add_reason.currentData()}. "
-            "Never trace Overture."
+            "Never trace the reference roads; copy them with O instead."
         )
 
     @contextmanager
@@ -1042,6 +1077,13 @@ class ReviewPanel(QDockWidget):
             )
         elif answer.get("deleted"):
             self._say(f"Deleted label rows {', '.join(map(str, answer['deleted']))}.")
+        elif answer.get("copied"):
+            copied = answer["copied"]
+            noun = "road" if len(copied) == 1 else "roads"
+            rows = "row" if len(copied) == 1 else "rows"
+            self._say(
+                f"Copied {len(copied)} reference {noun} into labels ({rows} {_ids(copied)})."
+            )
         else:
             self._say("")
         self._render()
@@ -1094,6 +1136,7 @@ class ReviewPanel(QDockWidget):
         for key, button in self.road_buttons.items():
             button.setEnabled(
                 self.zone is not None
+                and (key != "O" or self.zone.project.mapLayer(REFERENCE) is not None)
                 and (
                     key not in MAP_TOOL_KEYS
                     or key in self.tools

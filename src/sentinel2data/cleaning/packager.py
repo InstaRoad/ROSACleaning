@@ -25,6 +25,8 @@ per copy, with ``output_dir`` the copy's ``<out>/<code>/<folder>`` (see
 Both versions take their tiles from the frozen baseline's tile-status table,
 so the road label base choice changes labels only, never which tiles exist.
 """
+import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -34,9 +36,9 @@ import numpy as np
 import pandas as pd
 import pyogrio
 import rasterio
-from rasterio.enums import Resampling
 import shapely
 import yaml
+from rasterio.enums import Resampling
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
@@ -55,6 +57,7 @@ from sentinel2data.cleaning.contract import (
     PACKAGE_METADATA_LAYER,
     PACKAGE_VERSION,
     RAW_LABELS_LAYER,
+    REFERENCE_COPIES_LAYER,
     REFERENCE_LAYER,
     ROAD_FIELDS,
     TILES_LAYER,
@@ -514,6 +517,16 @@ def zone_cleaning_work(gpkg) -> list:
         flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, read_geometry=False)
         reviewed = is_reviewed(flags)
         untouched = flags["annotator"].isna()
+        with closing(sqlite3.connect(gpkg)) as con:
+            has_copies = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (REFERENCE_COPIES_LAYER,),
+            ).fetchone()
+            copied = (
+                int(con.execute(f'SELECT COUNT(*) FROM "{REFERENCE_COPIES_LAYER}"').fetchone()[0])
+                if has_copies
+                else 0
+            )
     except Exception as exc:  # noqa: BLE001 - any failure means "don't touch it"
         return [f"not a readable zone GeoPackage: {exc}"]
 
@@ -542,6 +555,8 @@ def zone_cleaning_work(gpkg) -> list:
         work.append(f"{int(chips_reviewed.sum())} reviewed chip(s)")
     if chips["annotator"].notna().any():
         work.append("chips with an annotator")
+    if copied:
+        work.append(f"{copied} copied reference road(s)")
     return work
 
 

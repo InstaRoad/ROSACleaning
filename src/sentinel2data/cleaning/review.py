@@ -10,6 +10,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -26,16 +27,23 @@ from sentinel2data.cleaning.contract import (
     FLAG_SOURCES,
     FLAG_TYPES,
     FLAGS_LAYER,
+    LABEL_BASES,
     LABEL_REASONS,
     LABELS_LAYER,
     PROPOSAL_ROWS_LAYER,
     RAW_LABELS_LAYER,
+    REFERENCE_COPIES_LAYER,
+    REFERENCE_LAYER,
     REVIEW_POSITION_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
     is_reviewed,
     parse_raw_ids,
+    reference_label_class,
+    reference_of,
 )
+from sentinel2data.cleaning.detect import reference_path
+from sentinel2data.cleaning.packager import package_label_base
 
 # Flag types whose Apply fix deletes label rows, with the flag type as the
 # rows' reason.
@@ -101,6 +109,17 @@ class NoFixToUndo(Exception):
     def __init__(self, fid):
         self.fid = fid
         super().__init__(f"Flag {fid} has no fix or rejection to undo.")
+
+
+class ReferenceAlreadyCopied(Exception):
+    """Copy of a reference road that has already been copied into this zone."""
+
+    def __init__(self, fids):
+        self.fids = tuple(fids)
+        ids = ", ".join(str(f) for f in self.fids)
+        noun = "road" if len(self.fids) == 1 else "roads"
+        verb = "was" if len(self.fids) == 1 else "were"
+        super().__init__(f"Reference {noun} {ids} {verb} already copied into this zone.")
 
 
 # The kinds of queue item. A proposal is a flag with a ``proposed`` label row.
@@ -1211,6 +1230,9 @@ def ensure_review_tables(con):
         "status TEXT, reason TEXT, annotator TEXT",
         # At most one row per layer (flags, chips): the item the annotator moved to.
         REVIEW_POSITION_LAYER: "layer TEXT NOT NULL, item_fid INTEGER NOT NULL",
+        # One row per reference road copied into labels through the panel.
+        REFERENCE_COPIES_LAYER: "label_fid INTEGER NOT NULL, reference_fid INTEGER NOT NULL, "
+        "annotator TEXT",
     }
     for name, columns in (tables | proposals.TABLES).items():
         con.execute(
@@ -1267,6 +1289,97 @@ def _rows_to_delete(gpkg, flag, *, held: bool = False) -> list[int]:
     if held:
         live |= named["status"] == "deleted"
     return [int(f) for f in named[live].index]
+
+
+def copy_reference(gpkg, reference_fids, *, annotator: str) -> tuple[int, ...]:
+    """Copy reference roads ``reference_fids`` whole from ``<zone>_reference.gpkg``
+    into ``gpkg``'s ``labels`` as ``added`` rows with reason
+    ``additional_reference_road``.
+
+    Each copy takes ``data_source`` from the zone's reference source, its
+    ``road_class``, ``scale_class`` and ``buffer`` from the reference-to-label
+    class map, and is logged in ``reference_copies``. Existing label rows are
+    untouched. Copying a ``reference_fid`` already logged for this zone raises
+    ``ReferenceAlreadyCopied`` without writing anything.
+    """
+    annotator = _checked_annotator(annotator)
+    fids = [int(f) for f in reference_fids]
+    if not fids:
+        raise ValueError("Select at least one reference road to copy.")
+    if len(set(fids)) != len(fids):
+        raise ValueError(f"Duplicate reference road fid in {fids}")
+
+    label_base = package_label_base(gpkg) or "cdngi"
+    if label_base not in LABEL_BASES:
+        raise ValueError(f"{gpkg}: unknown label_base {label_base!r}")
+    data_source = reference_of(label_base)
+
+    ref_path = reference_path(Path(gpkg))
+    if not ref_path.exists():
+        raise FileNotFoundError(f"No reference roads file at {ref_path}")
+
+    where = f"fid IN ({', '.join(str(f) for f in fids)})"
+    ref = pyogrio.read_dataframe(
+        ref_path, layer=REFERENCE_LAYER, fid_as_index=True, where=where
+    )
+    missing = [f for f in fids if f not in ref.index]
+    if missing:
+        raise ValueError(f"{ref_path} has no reference road with fid {missing}")
+
+    labels_crs = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["crs"]
+    if ref.crs is not None and labels_crs is not None and ref.crs != labels_crs:
+        ref = ref.to_crs(labels_crs)
+
+    prepared = []
+    for ref_fid in fids:
+        row = ref.loc[ref_fid]
+        geom = row.geometry
+        if geom is None or geom.is_empty:
+            raise ValueError(f"{ref_path}: reference road {ref_fid} has empty geometry")
+        line = shapely.force_2d(geom)
+        if line.geom_type != "LineString":
+            raise ValueError(
+                f"{ref_path}: reference road {ref_fid} is {line.geom_type}, expected LineString"
+            )
+        ref_class = _or_none(row["road_class"]) if "road_class" in ref.columns else None
+        road_class, scale_class, buf = reference_label_class(label_base, ref_class)
+        prepared.append((ref_fid, line, road_class, scale_class, buf))
+
+    with _writing(gpkg) as con:
+        ensure_review_tables(con)
+        placeholders = ", ".join("?" * len(fids))
+        already = [
+            int(r[0])
+            for r in con.execute(
+                f'SELECT reference_fid FROM "{REFERENCE_COPIES_LAYER}" '
+                f"WHERE reference_fid IN ({placeholders}) ORDER BY reference_fid",
+                fids,
+            ).fetchall()
+        ]
+        if already:
+            raise ReferenceAlreadyCopied(already)
+        geom_col, srs = con.execute(
+            "SELECT column_name, srs_id FROM gpkg_geometry_columns WHERE table_name = ?",
+            (LABELS_LAYER,),
+        ).fetchone()
+        copied = []
+        for ref_fid, line, road_class, scale_class, buf in prepared:
+            blob = gpkg_geometry.encode(line, int(srs))
+            cursor = con.execute(
+                f'INSERT INTO "{LABELS_LAYER}" '
+                f'("{geom_col}", raw_id, status, reason, annotator, '
+                "data_source, road_class, scale_class, buffer, surface) "
+                "VALUES (?, NULL, 'added', 'additional_reference_road', ?, ?, ?, ?, ?, NULL)",
+                (blob, annotator, data_source, road_class, scale_class, float(buf)),
+            )
+            label_fid = int(cursor.lastrowid)
+            con.execute(
+                f'INSERT INTO "{REFERENCE_COPIES_LAYER}" '
+                "(label_fid, reference_fid, annotator) VALUES (?, ?, ?)",
+                (label_fid, ref_fid, annotator),
+            )
+            copied.append(label_fid)
+    return tuple(copied)
 
 
 def progress(gpkg) -> Progress:
