@@ -22,7 +22,7 @@ Every action is written into the zone GeoPackage at once, with your name as the 
 
 1. Open the zone's `<zone>.qgs` in QGIS.
 2. The **ROSA review queue** panel docks on the right.
-3. Click the grey **Click panel for keys** bar at the top of the panel. It turns green and reads **Keys active**. The keys work only while the panel has focus.
+3. Click the focus badge at the far right of the QGIS status bar. It turns green and reads **In Focus**.
 
 The project opens on the road label base that the zone's `label_base` file names. See [Choose the road label base](#choose-the-road-label-base).
 
@@ -32,7 +32,6 @@ A project that is not a zone project leaves the panel idle. It shows "Open a zon
 
 The panel has these parts, from top to bottom:
 
-- **Focus bar.** Green **Keys active** while the panel has focus, grey **Click panel for keys** otherwise. See [The keys need the panel to have focus](#the-keys-need-the-panel-to-have-focus).
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** Where you are in the chip sweep, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", chip and flag progress, the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
@@ -43,9 +42,8 @@ The panel has these parts, from top to bottom:
 - **Snapping.** Shows **Snapping on** or **Snapping off**. Click it to turn the project's snapping on or off.
 - **Undo.** **Undo (`Z`)** and **Redo (`Shift+Z`)** take back the panel's last action and put it in again. See [Saving and undo](#saving-and-undo).
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
-- **Message line.** What the last key did, or why it was refused, in red.
 
-The sections scroll. The focus bar and the message line stay in view.
+The QGIS status bar stays visible as you scroll the panel. A green message reports a completed change. A red message explains why an action failed and stays until your next action. Navigation and tool prompts use the default text colour. Hover over an action button for a hint. Move the pointer away to see the previous result again.
 
 For each flag, the map zooms to it and selects it, and selects the flag's roads in **Labels**, the rows of its `raw_ids` or its proposal row. The **Labels** attribute table and the road tools then point at them. A flag gets a 50 m margin on every side. A selected area flag or chip is drawn as a yellow outline with no fill, so you can see the imagery inside it.
 
@@ -93,7 +91,7 @@ Below the filters, the panel lists any hidden detectors. The team lead hides a d
 
 The flag list goes in the chip order, then north to south, then west to east inside each chip. Proposals are not put first. Each entry shows the flag's number, type and chip, for example `3. #12 stub, chip 7`. A proposal reads `#3 gap (proposal)`. A reviewed flag ends in ✓ and is grey.
 
-- Press `.` for the next flag in the list and `,` for the previous one. At either end, the message line says it is the list's first or last flag.
+- Press `.` for the next flag in the list and `,` for the previous one. The status bar tells you when you reach the first or last flag.
 - Pick an entry, and the panel goes straight to that flag. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. While you type in the list, the panel's keys type letters. Picking an entry moves focus back to the panel, and the keys work again.
 
 Moving writes nothing. After an action, from a key or a panel button, the panel goes on to the next flag in the list that is not reviewed.
@@ -164,7 +162,7 @@ Every kept tile is cut into 16 chips, 4 across and 4 down, stored in the **Chips
 
 1. Press `]` or `[` to step through the chips in the chip order. The map zooms to the current chip and outlines it in yellow on the **Chips** layer.
 2. Check the chip against the imagery. Fix any roads that need it, and act on any flags or proposals you want to accept or delete (for example from the map's right-click menu).
-3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. The panel marks every unreviewed flag assigned to the chip and rejects every pending proposal assigned to it, including one whose flag you already marked reviewed. A flag outside the kept tiles belongs to its nearest chip. Flags you already reviewed keep their original annotator. The message line reports what closed, for example `Chip 7 reviewed: 9 flags, 2 proposals rejected`.
+3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. The panel marks every unreviewed flag assigned to the chip and rejects every pending proposal assigned to it, including one whose flag you already marked reviewed. A flag outside the kept tiles belongs to its nearest chip. Flags you already reviewed keep their original annotator. The status bar reports the counts, such as `Chip 7 reviewed: 9 flags, 2 proposals rejected`.
 4. Press `]` to move to the next chip.
 
 The **Chip order** list sets the order `]` and `[` follow, across the zone's whole chip grid:
@@ -292,11 +290,9 @@ Each key also has a button in the panel. **Undo fix** is a button only. A key th
 
 ### The keys need the panel to have focus
 
-The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. The panel does not use `S` or `T`, so `S` turns QGIS's snapping on or off and `T` toggles tracing everywhere, and the panel's **Snapping** button follows `S`.
+The focus badge sits at the far right of the QGIS status bar. Green **In Focus** means review shortcuts are active. Grey **Out of Focus** means QGIS has the keys, for example after you click the map. **Typing** means you are in a panel text field such as the flag list or search. Click the badge to return to **In Focus**.
 
-A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS. Click the focus bar, or anywhere in the panel, before your next key.
-
-In a text field, such as the flag list or the search fields, letters are typed, not run as keys. The bar stays green there.
+While the panel has focus, its shortcuts take priority. The QGIS shortcuts `S` for snapping and `T` for tracing still work with panel focus. The panel's **Snapping** button follows `S`.
 
 ## Edit roads from the panel
 

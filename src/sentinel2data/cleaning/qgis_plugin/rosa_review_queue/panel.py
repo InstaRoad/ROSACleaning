@@ -38,9 +38,15 @@ from qgis.PyQt.QtWidgets import (
     QWidget,
 )
 
-from . import docks, roads
+from . import docks, hints, roads
 from .client import ReviewClient, ServiceError
 from .search import parse as parse_fids
+from .status import (
+    FOCUS_IN,
+    FOCUS_OUT,
+    FOCUS_TYPING,
+    ReviewStatusBar,
+)
 from .zone import (
     FLAG_LAYERS,
     LABEL_BASES,
@@ -169,8 +175,6 @@ class ReviewPanel(QDockWidget):
         self.fix_label.setWordWrap(True)
         self.progress_label = QLabel()
         self.progress_label.setWordWrap(True)
-        self.message = QLabel()
-        self.message.setWordWrap(True)
 
         # Zone header: the zone, the annotator, and the source the zone's raw
         # labels come from. Switching it moves the project and the queue to
@@ -253,9 +257,9 @@ class ReviewPanel(QDockWidget):
         list_box.addWidget(self.progress_label)
         self.buttons = {}
         list_box.addLayout(self._action_buttons(MOVES))
-        reload_button = QPushButton("Reload queue")
-        reload_button.clicked.connect(self.refresh)
-        list_box.addWidget(reload_button)
+        self.reload_button = QPushButton("Reload queue")
+        self.reload_button.clicked.connect(lambda: self.refresh(announce=True))
+        list_box.addWidget(self.reload_button)
 
         # Selected flag: the current item, its fix, and its actions.
         flag_box = _section(layout, "Selected flag")
@@ -387,10 +391,10 @@ class ReviewPanel(QDockWidget):
         self.table_dock: QDockWidget | None = None
         layout.addStretch()
 
-        # The focus bar sits above the sections and the message line below
-        # them, outside the scrolled part, so both always show.
-        self.focus_bar = FocusBar()
-        self.focus_bar.clicked.connect(lambda _=False: self.body.setFocus())
+        # Status bar: focus badge at the far right and styled action feedback.
+        self.status = ReviewStatusBar(on_focus_click=self.focus_panel)
+        self.status.attach(_status_bar_of(parent, iface))
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -401,16 +405,67 @@ class ReviewPanel(QDockWidget):
             body.minimumSizeHint().width()
             + scroll.verticalScrollBar().sizeHint().width()
         )
-        outer = QWidget()
-        outer_layout = QVBoxLayout(outer)
-        outer_layout.setContentsMargins(0, 0, 0, 0)
-        outer_layout.addWidget(self.focus_bar)
-        outer_layout.addWidget(scroll, 1)
-        outer_layout.addWidget(self.message)
-        self.setWidget(outer)
+        self.setWidget(scroll)
+        self._explain_buttons()
         QApplication.instance().focusChanged.connect(self._focus_changed)
         self._focus_changed(None, QApplication.focusWidget())
         self.bind(None)
+
+    @property
+    def focus_badge(self):
+        return self.status.focus_badge
+
+    @property
+    def status_message(self):
+        return self.status.message_label
+
+    def focus_panel(self):
+        """Show and focus the review panel so review shortcuts take over."""
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.body.setFocus()
+
+    def show_success(self, text: str):
+        """Report a completed change in the status bar with green styling."""
+        self.status.show_success(text)
+
+    def show_error(self, text: str):
+        """Report a failure in the status bar with red styling until the next action."""
+        self.status.show_error(text)
+
+    def show_info(self, text: str):
+        """Report navigation, tool activation, or status info in neutral styling."""
+        self.status.show_info(text)
+
+    def register_hover(self, widget: QWidget, hint):
+        """Show ``hint`` in the status bar while hovering ``widget``."""
+        self.status.register_hover(widget, hint)
+
+    def _explain_buttons(self):
+        """Give each button its tooltip and show it in the status bar while
+        the pointer is over the button."""
+        explained = [
+            *((self.buttons[k], hint) for k, hint in hints.ACTIONS.items()),
+            *((self.chip_buttons[k], hint) for k, hint in hints.CHIPS.items()),
+            *((self.road_buttons[k], hint) for k, hint in hints.ROADS.items()),
+            *((self.layout_buttons[m], hint) for m, hint in hints.LAYOUTS.items()),
+            *((self.list_buttons[n], hint) for n, hint in hints.LIST_STEPS.items()),
+            *(
+                (self.view_buttons[theme], hints.view(theme, key))
+                for key, theme in VIEW_KEYS.items()
+            ),
+            (self.reload_button, hints.RELOAD),
+            (self.undo_fix_button, hints.UNDO_FIX),
+            (self.snapping, hints.SNAPPING),
+            (self.load_list, hints.LOAD_LIST),
+            (self.clear_list, hints.CLEAR_LIST),
+        ]
+        for button, hint in explained:
+            button.setToolTip(hint)
+        # Undo and redo name the write they undo in their tooltip as it changes.
+        for button in (*(b for b, _ in explained), self.undo_button, self.redo_button):
+            self.register_hover(button, button.toolTip)
 
     def _action_buttons(self, whats) -> QGridLayout:
         """A grid of the ACTIONS buttons that do one of ``whats``."""
@@ -424,13 +479,16 @@ class ReviewPanel(QDockWidget):
         return grid
 
     def _focus_changed(self, _old, new):
-        """Show in the focus bar whether keys go to the panel, and hand the
-        panel's keys to the widget that just took focus inside it. Arming
-        the focused widget, not every widget at build time, means a widget
-        any section adds later gets the keys too."""
+        """Show in the status bar whether review shortcuts own keys, a text
+        field owns keystrokes, or focus is outside the panel, and arm the
+        focused non-text widget inside the panel for shortcuts."""
         inside = new is not None and (new is self or self.isAncestorOf(new))
-        self.focus_bar.show_active(inside)
-        if inside and not _takes_text(new):
+        if not inside:
+            self.status.set_focus_state(FOCUS_OUT)
+        elif _takes_text(new):
+            self.status.set_focus_state(FOCUS_TYPING)
+        else:
+            self.status.set_focus_state(FOCUS_IN)
             new.installEventFilter(self)
 
     def eventFilter(self, watched, event):  # QObject calls it by this name
@@ -479,6 +537,7 @@ class ReviewPanel(QDockWidget):
         self.layout_buttons[mode].setChecked(True)
         QgsSettings().setValue(LAYOUT_SETTING, mode)
         self.apply_layout()
+        self.show_info(f"Using the {self.layout_buttons[mode].text()} layout.")
 
     def apply_layout(self):
         """Arrange the panel in the layout chosen last, once it is docked."""
@@ -508,6 +567,8 @@ class ReviewPanel(QDockWidget):
                 "or rewrite its project with rewrite-qgis-project.",
                 error=True,
             )
+        else:
+            self.show_info(f"Showing {theme}.")
 
     def _follow_snapping(self, zone: Zone | None):
         """Show the snapping switch of ``zone``'s project, and keep showing
@@ -540,6 +601,7 @@ class ReviewPanel(QDockWidget):
         config.setEnabled(on)
         self._snapping_project.setSnappingConfig(config)
         self._show_snapping()
+        self.show_success(f"Snapping is {'on' if on else 'off'}.")
 
     @property
     def annotator(self) -> str:
@@ -588,8 +650,9 @@ class ReviewPanel(QDockWidget):
         ):
             self.apply_layout()
 
-    def refresh(self):
-        self._send("state")
+    def refresh(self, *, announce: bool = False):
+        if self._send("state") and announce:
+            self.show_info("Reloaded the flag list.")
 
     def _switch_label_base(self, index: int):
         """Move the zone to the road label base picked in the list: the zone points
@@ -613,7 +676,7 @@ class ReviewPanel(QDockWidget):
             return
         self.client.close()
         self.bind(zone)
-        self._say(f"Road label base is now {LABEL_BASE_NAMES[label_base]}.")
+        self._say(f"Road label base is now {LABEL_BASE_NAMES[label_base]}.", done=True)
 
     def _populate_context_menu(self, menu: QMenu, event):
         """List the flag and the reference road nearest the cursor within QGIS's
@@ -659,8 +722,7 @@ class ReviewPanel(QDockWidget):
     def _context_act(self, op: str, fid: int, **args):
         """Run a right-click action on flag ``fid`` with ``stay`` so the panel
         stays on it and the map does not move."""
-        if self._send(op, writes=True, zoom=False, fid=fid, stay=True, **args):
-            self._say(f"#{fid}: {DONE[op]}. {self.message.text()}".strip())
+        self._send(op, writes=True, zoom=False, fid=fid, stay=True, **args)
 
     def _copy_reference(self, fids: list[int]):
         """Copy reference roads ``fids`` into labels through the review service,
@@ -726,10 +788,13 @@ class ReviewPanel(QDockWidget):
                 self._say(
                     f"Chip {review['chip']} reviewed: "
                     f"{flags} flag{'s' if flags != 1 else ''}, "
-                    f"{proposals} proposal{'s' if proposals != 1 else ''} rejected"
+                    f"{proposals} proposal{'s' if proposals != 1 else ''} rejected",
+                    done=True,
                 )
             else:
-                self._say(f"Chip {review['chip']} unmarked.")
+                self._say(f"Chip {review['chip']} unmarked.", done=True)
+        elif (chip := answer["state"].get("chip")) is not None:
+            self._say(f"Chip {chip['chip']} of tile {chip['tile_id']}.")
         else:
             self._say("")
         self._render()
@@ -795,6 +860,7 @@ class ReviewPanel(QDockWidget):
                 reason = self.delete_reason.currentData()
                 roads.mark_deleted(labels, picked, reason, self.annotator)
                 text = f"Deleted road row(s) {_ids(picked)} as {reason}."
+                done = True
             else:
                 changed = roads.mark_kept(
                     labels, picked, self.add_reason.currentData(), self.annotator
@@ -806,14 +872,22 @@ class ReviewPanel(QDockWidget):
                     if changed
                     else f"Road row(s) {_ids(picked)} are already roads."
                 )
+                done = bool(changed)
         except roads.RoadEditError as exc:
             self._say(str(exc), error=True)
             return
         labels.triggerRepaint()
-        self._say(f"{text} Saved with your next action; Ctrl+Z undoes it.")
+        self._say(f"{text} Saved with your next action; Ctrl+Z undoes it.", done=done)
 
     def release_tools(self):
-        """Stop using the road map tools and canvas hooks, before unloading."""
+        """Stop using the road map tools, canvas hooks, and status bar, before unloading."""
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            try:
+                app.focusChanged.disconnect(self._focus_changed)
+            except (TypeError, RuntimeError):
+                pass
+        self.status.detach()
         self._watch_labels(None)
         self._watch_flags(None)
         if self.canvas is not None:
@@ -955,7 +1029,8 @@ class ReviewPanel(QDockWidget):
             labels.triggerRepaint()
             self._say(
                 f"Drew road row {fid} as added, {reason}. Press A to close the "
-                "flag, or draw another road."
+                "flag, or draw another road.",
+                done=True,
             )
 
     def _click_road(self, key, map_point, statuses):
@@ -987,7 +1062,8 @@ class ReviewPanel(QDockWidget):
         self.canvas.setMapTool(self.tools["P"])
         self._say(
             f"Cut road row {road.id()} into rows {_ids(pieces)}. Click the piece "
-            "to keep or delete."
+            "to keep or delete.",
+            done=True,
         )
 
     def _pick_at(self, map_point):
@@ -1049,7 +1125,7 @@ class ReviewPanel(QDockWidget):
             self._say(f"Nothing to {op}.")
             return
         if self._send(op, writes=True):
-            self._say(f"{'Undid' if op == 'undo' else 'Redid'} {name}.")
+            self._say(f"{'Undid' if op == 'undo' else 'Redid'} {name}.", done=True)
 
     def _act_on_flag(self, op: str, item: dict) -> bool:
         """Send flag action ``op`` on ``item``. Mark reviewed toggles it."""
@@ -1122,24 +1198,37 @@ class ReviewPanel(QDockWidget):
         if answer is None:
             return False
         self.state = answer["state"]
+        self._render()
+        deleted = answer.get("deleted")
+        deleted = (
+            f"Deleted label rows {', '.join(map(str, deleted))}." if deleted else ""
+        )
         if answer.get("moved") is False:
             self._say(
                 "That is the list's first flag."
                 if op == "previous_flag"
                 else "That is the list's last flag."
             )
-        elif answer.get("deleted"):
-            self._say(f"Deleted label rows {', '.join(map(str, answer['deleted']))}.")
+        elif op in DONE:
+            done = DONE[op] if args.get("reviewed", True) else "marked unreviewed"
+            self._say(f"#{args['fid']}: {done}. {deleted}".strip(), done=True)
+        elif deleted:
+            self._say(deleted, done=True)
         elif answer.get("copied"):
             copied = answer["copied"]
             noun = "road" if len(copied) == 1 else "roads"
             rows = "row" if len(copied) == 1 else "rows"
             self._say(
-                f"Copied {len(copied)} reference {noun} into labels ({rows} {_ids(copied)})."
+                f"Copied {len(copied)} reference {noun} into labels ({rows} {_ids(copied)}).",
+                done=True,
             )
+        elif op in (*MOVES, "select_flag", "select_found_flag") and (
+            item := answer["state"]["item"]
+        ):
+            place = self.position_label.text().rstrip(".")
+            self._say(f"{place}: #{item['fid']} {item['type']}.")
         else:
             self._say("")
-        self._render()
         self._show(zoom, focus)
         return True
 
@@ -1274,9 +1363,17 @@ class ReviewPanel(QDockWidget):
         self.jump.setCurrentIndex(index if index < len(entries) else -1)
         self.jump.blockSignals(False)
 
-    def _say(self, text: str, error: bool = False):
-        self.message.setStyleSheet("color: #c0392b;" if error else "")
-        self.message.setText(text)
+    def _say(self, text: str, error: bool = False, done: bool = False):
+        """Show ``text`` in the status bar: red for a failure, green for a
+        completed change, neutral otherwise."""
+        if error:
+            self.show_error(text)
+        elif done:
+            self.show_success(text)
+        elif text:
+            self.show_info(text)
+        else:
+            self.status.clear()
 
     def find_typed(self):
         """Go to the label, raw label or flag typed in the search box."""
@@ -1335,26 +1432,21 @@ class ReviewPanel(QDockWidget):
         found = answer["found"]
         with self._ignoring_flag_selection():
             self.zone.show_found(self.canvas, kind, found["feature"], found["extent"])
-        self._say("")
+        feature = "raw label" if kind == "raw" else kind
+        self.show_info(f"Selected {feature} {fid}.")
         return True
 
 
-class FocusBar(QPushButton):
-    """Green "Keys active" while focus is inside the panel, grey "Click panel
-    for keys" otherwise. A click on it gives the panel focus."""
-
-    def __init__(self):
-        super().__init__()
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.show_active(False)
-
-    def show_active(self, active: bool):
-        self.setText("Keys active" if active else "Click panel for keys")
-        colour = "#2e7d32" if active else "#9e9e9e"
-        self.setStyleSheet(
-            f"QPushButton {{ background: {colour}; color: white; border: none;"
-            " padding: 6px; font-weight: bold; }"
-        )
+def _status_bar_of(parent, iface):
+    """The QGIS status bar when running inside QGIS, or the main window's
+    status bar in headless tests, or None."""
+    if iface is not None and hasattr(iface, "statusBarIface"):
+        bar = iface.statusBarIface()
+        if bar is not None:
+            return bar
+    if isinstance(parent, QMainWindow):
+        return parent.statusBar()
+    return None
 
 
 def _section(layout: QVBoxLayout, title: str, kind=QVBoxLayout):
@@ -1388,7 +1480,8 @@ def _key_name(event) -> str:
 DONE = {
     "apply_fix": "fix applied, marked reviewed",
     "reject": "rejected, marked reviewed",
-    "mark_reviewed": "reviewed toggled",
+    "mark_reviewed": "marked reviewed",
+    "undo_fix": "fix undone",
 }
 
 

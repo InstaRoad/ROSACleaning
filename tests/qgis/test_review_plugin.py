@@ -17,8 +17,13 @@ from qgis.core import (
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
-from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent, QgsMapTool
-from qgis.PyQt.QtCore import QPoint, QSize, Qt
+from qgis.gui import (
+    QgsDualView,
+    QgsMapCanvas,
+    QgsMapMouseEvent,
+    QgsMapTool,
+)
+from qgis.PyQt.QtCore import QEvent, QPoint, QSize, Qt
 from qgis.PyQt.QtGui import QColor, QMouseEvent
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import (
@@ -36,6 +41,15 @@ from rosa_review_queue.panel import (
     LAYOUT_SETTING,
     REVIEWED_COLOUR,
     ReviewPanel,
+)
+from rosa_review_queue.status import (
+    FOCUS_IN,
+    FOCUS_OUT,
+    FOCUS_TYPING,
+    KIND_ERROR,
+    KIND_HINT,
+    KIND_INFO,
+    KIND_SUCCESS,
 )
 from rosa_review_queue.zone import (
     CHIPS,
@@ -274,29 +288,141 @@ def window_shortcuts(window, keys):
     return fired
 
 
-def test_the_focus_bar_shows_whether_keys_go_to_the_panel(
+def test_the_status_bar_focus_badge_tracks_focus_and_replaces_the_dock_strip(
     canvas, window, panel, qgis_app
 ):
+    assert not hasattr(panel, "focus_bar")
+    assert not hasattr(panel, "message")
+    assert panel.focus_badge.parentWidget() is window.statusBar()
+    assert panel.status_message.parentWidget() is window.statusBar()
+    assert not panel.isAncestorOf(panel.focus_badge)
+    assert not panel.isAncestorOf(panel.status_message)
+    assert (
+        panel.focus_badge.geometry().right() > panel.status_message.geometry().right()
+    )
+
     fired = window_shortcuts(window, "1")
     start = shown(panel.zone.project)
     canvas.setFocus()
     qgis_app.processEvents()
-    assert panel.focus_bar.text() == "Click panel for keys"
+    assert panel.focus_badge.state == FOCUS_OUT
+    assert panel.focus_badge.text() == "Out of Focus"
     QTest.keyClick(canvas, Qt.Key.Key_1)
     qgis_app.processEvents()
     assert fired == ["1"] and shown(panel.zone.project) == start
 
-    QTest.mouseClick(panel.focus_bar, Qt.MouseButton.LeftButton)
+    # Clicking the status-bar badge restores panel focus so shortcuts run.
+    QTest.mouseClick(panel.focus_badge, Qt.MouseButton.LeftButton)
     qgis_app.processEvents()
-    assert panel.focus_bar.text() == "Keys active"
+    assert panel.focus_badge.state == FOCUS_IN
+    assert panel.focus_badge.text() == "In Focus"
     QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_1)
     qgis_app.processEvents()
     assert fired == ["1"]
     assert shown(panel.zone.project) == sorted(MAP_THEMES["Sentinel-2 RGB"])
+    assert (panel.status.kind, panel.status.text) == (
+        KIND_INFO,
+        "Showing Sentinel-2 RGB.",
+    )
+
+    # Focusing a panel text input shows Typing; clicking the badge restores In Focus.
+    panel.search.setFocus()
+    qgis_app.processEvents()
+    assert panel.focus_badge.state == FOCUS_TYPING
+    assert panel.focus_badge.text() == "Typing"
+    QTest.mouseClick(panel.focus_badge, Qt.MouseButton.LeftButton)
+    qgis_app.processEvents()
+    assert panel.focus_badge.state == FOCUS_IN
+    assert panel.focus_badge.text() == "In Focus"
 
     canvas.setFocus()
     qgis_app.processEvents()
-    assert panel.focus_bar.text() == "Click panel for keys"
+    assert panel.focus_badge.state == FOCUS_OUT
+    assert panel.focus_badge.text() == "Out of Focus"
+
+
+def test_the_status_bar_reports_done_failed_and_neutral_outcomes(
+    labels, panel, qgis_app
+):
+    def press(key):
+        panel.body.setFocus()
+        qgis_app.processEvents()
+        QTest.keyClick(QApplication.focusWidget(), key)
+        qgis_app.processEvents()
+
+    # A key that completes a change: green, saying what it changed.
+    panel._jump(first_proposal(panel))
+    proposal = panel.state["item"]["fid"]
+    press(Qt.Key.Key_A)
+    assert panel.status.kind == KIND_SUCCESS
+    assert panel.status.text.startswith(f"#{proposal}: fix applied")
+
+    # Navigation: neutral, saying where it went.
+    press(Qt.Key.Key_Period)
+    assert panel.status.kind == KIND_INFO
+    item = panel.state["item"]
+    assert panel.status.text == (
+        f"Flag {panel.state['index'] + 1} of {panel.state['length']}: "
+        f"#{item['fid']} {item['type']}."
+    )
+
+    # A refused key: red, and it stays through a hover until the next action.
+    flag = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if not e[1].endswith(" (proposal)")
+    )
+    panel._jump(flag)
+    press(Qt.Key.Key_X)
+    assert panel.status.kind == KIND_ERROR
+    assert panel.status.text == "X does not apply to a flag."
+    QApplication.sendEvent(panel.buttons["A"], QEvent(QEvent.Type.Enter))
+    QApplication.sendEvent(panel.buttons["A"], QEvent(QEvent.Type.Leave))
+    assert panel.status.kind == KIND_ERROR
+
+    # A map tool button: neutral prompt; its click on a road: green result.
+    road = long_kept_road(labels)
+    line = road.geometry()
+    panel.road_buttons["C"].click()
+    assert panel.status.kind == KIND_INFO
+    assert panel.status.text == "Click a road to cut it there."
+    panel._cut_at(line.interpolate(line.length() / 2).asPoint())
+    assert panel.status.kind == KIND_SUCCESS
+    assert panel.status.text.startswith(f"Cut road row {road.id()} into rows ")
+    panel._pick_at(line.interpolate(line.length() / 4).asPoint())
+    assert panel.status.kind == KIND_INFO
+    press(Qt.Key.Key_D)
+    assert panel.status.kind == KIND_SUCCESS
+    assert panel.status.text.startswith("Deleted road row(s) ")
+    labels.rollBack()
+
+
+def test_hovering_a_panel_button_or_tool_explains_it_then_restores_feedback(
+    panel, qgis_app
+):
+    panel.road_buttons["C"].click()
+    routine = panel.status.text
+    hovered = [
+        panel.buttons["A"],
+        panel.buttons["."],
+        panel.chip_buttons["H"],
+        panel.road_buttons["C"],
+        panel.road_buttons["O"],
+        panel.view_buttons["Sentinel-2 RGB"],
+        panel.undo_button,
+        panel.reload_button,
+        panel.snapping,
+    ]
+    hints = []
+    for button in hovered:
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
+        assert panel.status.kind == KIND_HINT
+        hints.append(panel.status.text)
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+        assert (panel.status.kind, panel.status.text) == (KIND_INFO, routine)
+    # Each says something of its own, not just the button's label.
+    assert len(set(hints)) == len(hovered)
+    assert all(hint != button.text() for hint, button in zip(hints, hovered))
 
 
 def test_keys_reach_widgets_added_to_the_panel_later_but_not_text_fields(
@@ -314,7 +440,8 @@ def test_keys_reach_widgets_added_to_the_panel_later_but_not_text_fields(
     assert shown(panel.zone.project) == preview and fired == []
     field.setFocus()
     qgis_app.processEvents()
-    assert panel.focus_bar.text() == "Keys active"
+    assert panel.focus_badge.text() == "Typing"
+    assert panel.focus_badge.state == FOCUS_TYPING
     QTest.keyClicks(field, "2,")
     assert field.text() == "2," and shown(panel.zone.project) == preview
 
@@ -726,7 +853,7 @@ def test_an_undo_refused_after_a_hand_edit_says_which_rows_changed(
     panel.undo_button.click()
     qgis_app.processEvents()
 
-    assert f"label {row}" in panel.message.text()
+    assert f"label {row}" in panel.status.text
     assert stored(zone, "SELECT status, reason FROM labels WHERE fid = ?", row) == [
         ("added", "misalignment")
     ]
@@ -772,7 +899,7 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
     press(Qt.Key.Key_BracketLeft)
     assert panel.state["chip"]["chip"] == 1
-    assert panel.message.text() == "That is the zone's first chip."
+    assert panel.status.text == "That is the zone's first chip."
 
     # Find a chip that holds an unreviewed flag (or proposal) and step to it.
     target_chip = None
@@ -798,8 +925,8 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
     assert panel.state["chip"]["reviewed"] is True
     assert panel.state["progress"]["chips_reviewed"] == 1
     assert panel.chip_buttons["H"].text() == "Unmark chip (H)"
-    assert panel.message.text().startswith(f"Chip {target_chip['chip']} reviewed: ")
-    assert "flag" in panel.message.text() and "proposal" in panel.message.text()
+    assert panel.status.text.startswith(f"Chip {target_chip['chip']} reviewed: ")
+    assert "flag" in panel.status.text and "proposal" in panel.status.text
     flags_after_mark = stored(
         zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid"
     )
@@ -813,7 +940,7 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
     press(Qt.Key.Key_H)
     assert panel.state["chip"]["reviewed"] is False
     assert panel.state["progress"]["chips_reviewed"] == 0
-    assert panel.message.text() == f"Chip {target_chip['chip']} unmarked."
+    assert panel.status.text == f"Chip {target_chip['chip']} unmarked."
     assert (
         stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
         == flags_after_mark
@@ -872,9 +999,7 @@ def test_the_flag_list_ticks_and_greys_reviewed_flags(panel, qgis_app):
     assert not panel.jump.itemText(1).endswith("✓")
 
 
-def test_the_scope_type_and_hide_reviewed_filters_narrow_the_flag_list(
-    panel, qgis_app
-):
+def test_the_scope_type_and_hide_reviewed_filters_narrow_the_flag_list(panel, qgis_app):
     everything = [e[0] for e in panel.state["items"]]
     panel.buttons["V"].click()
     qgis_app.processEvents()
@@ -913,7 +1038,7 @@ def test_comma_and_period_step_the_flag_list_and_brackets_follow_the_chip_order(
     press_in(panel, qgis_app, Qt.Key.Key_Comma)
     assert panel.state["item"]["fid"] == listed[0]
     press_in(panel, qgis_app, Qt.Key.Key_Comma)
-    assert panel.message.text() == "That is the list's first flag."
+    assert panel.status.text == "That is the list's first flag."
     # B and F are gone.
     for key in (Qt.Key.Key_B, Qt.Key.Key_F):
         press_in(panel, qgis_app, key)
@@ -924,7 +1049,7 @@ def test_comma_and_period_step_the_flag_list_and_brackets_follow_the_chip_order(
     press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
     assert panel.state["chip"]["chip"] == 2
     pick(panel.chip_order, qgis_app, "columns")
-    while panel.message.text() != "That is the zone's first chip.":
+    while panel.status.text != "That is the zone's first chip.":
         press_in(panel, qgis_app, Qt.Key.Key_BracketLeft)
     assert panel.state["chip"]["chip"] == 1
     # Columns: ] goes south down the tile's first column of chips.
@@ -1086,7 +1211,7 @@ def test_a_switch_whose_open_edits_cannot_be_saved_stays_on_the_current_version(
         }
         with open(os.path.join(zone.root, "label_base")) as f:
             assert f.read().strip() == "cdngi"
-        assert "could not be saved" in panel.message.text()
+        assert "could not be saved" in panel.status.text
     finally:
         lock.execute("ROLLBACK")
         lock.close()
@@ -1233,6 +1358,10 @@ def test_a_search_zooms_to_and_selects_a_label_or_raw_label(
     search(panel, qgis_app, f"label {label}")
     assert selected(project, LABELS) == [label]
     assert canvas.extent().contains(bounds(project, LABELS, label))
+    assert (panel.status.kind, panel.status.text) == (
+        KIND_INFO,
+        f"Selected label {label}.",
+    )
 
     # raw takes the raw_id a report prints.
     ((raw_fid, raw_id),) = stored(
@@ -1244,7 +1373,7 @@ def test_a_search_zooms_to_and_selects_a_label_or_raw_label(
 
     view = canvas.extent()
     search(panel, qgis_app, "label 999999")
-    assert panel.message.text() == "No label 999999 in this zone"
+    assert panel.status.text == "No label 999999 in this zone"
     assert canvas.extent() == view
 
 
@@ -1256,10 +1385,12 @@ def test_a_flag_found_by_search_becomes_the_selected_flag(
     search(panel, qgis_app, f"flag {fid}")
     assert panel.state["item"]["fid"] == fid
     assert selected(project, *FLAG_LAYERS) == [fid]
+    assert panel.status.kind == KIND_INFO
+    assert f"#{fid}" in panel.status.text
 
     view = canvas.extent()
     search(panel, qgis_app, "flag 999999")
-    assert panel.message.text() == "No flag 999999 in this zone"
+    assert panel.status.text == "No flag 999999 in this zone"
     assert panel.state["item"]["fid"] == fid
     assert canvas.extent() == view
 
@@ -1281,7 +1412,7 @@ def test_search_activates_a_flag_excluded_from_the_list(project, zone, panel, qg
         )
     )
     point_layer.selectByIds([fid])
-    assert "Its detector is hidden, or a filter leaves it out" in panel.message.text()
+    assert "Its detector is hidden, or a filter leaves it out" in panel.status.text
     assert panel.state["item"]["fid"] != fid
 
     search(panel, qgis_app, f"flag {fid}")
@@ -1348,7 +1479,8 @@ def test_typing_in_the_search_fields_does_not_run_panel_keys(window, panel, qgis
     for field in (panel.search, panel.paste):
         field.setFocus()
         qgis_app.processEvents()
-        assert panel.focus_bar.text() == "Keys active"
+        assert panel.focus_badge.text() == "Typing"
+        assert panel.focus_badge.state == FOCUS_TYPING
         QTest.keyClicks(field, "1,.")
     assert panel.search.text() == "1,." and panel.paste.toPlainText() == "1,."
     assert shown(panel.zone.project) == before and fired == []
@@ -1718,7 +1850,7 @@ def test_o_key_and_button_copy_selected_reference_roads_and_refuse_repeat(
     QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_O)
     qgis_app.processEvents()
     assert labels.featureCount() == before_count
-    assert "Reference roads" in panel.message.text()
+    assert "Reference roads" in panel.status.text
 
     # Select two reference roads and leave an unsaved hand edit on Labels.
     ref_features = list(reference.getFeatures())[:2]
@@ -1770,7 +1902,7 @@ def test_o_key_and_button_copy_selected_reference_roads_and_refuse_repeat(
     panel.road_buttons["O"].click()
     qgis_app.processEvents()
     assert labels.featureCount() == before_count + 2
-    assert "already copied" in panel.message.text()
+    assert "already copied" in panel.status.text
 
 
 def test_right_click_copy_this_road_works_with_labels_active_without_moving(
@@ -1789,6 +1921,16 @@ def test_right_click_copy_this_road_works_with_labels_active_without_moving(
         QgsRectangle(mid.x() - 300, mid.y() - 300, mid.x() + 300, mid.y() + 300)
     )
     qgis_app.processEvents()
+    # Click a whole pixel: another reference road runs 0.75 m from this one,
+    # closer than half a pixel, so expect the road nearest the click itself.
+    pixel = canvas.getCoordinateTransform().transform(mid)
+    mid = canvas.getCoordinateTransform().toMapCoordinates(
+        round(pixel.x()), round(pixel.y())
+    )
+    here = QgsGeometry.fromPointXY(mid)
+    ref_feat = min(
+        reference.getFeatures(), key=lambda f: (f.geometry().distance(here), f.id())
+    )
     view = canvas.extent()
     before_count = labels.featureCount()
 
@@ -1820,4 +1962,4 @@ def test_right_click_copy_this_road_works_with_labels_active_without_moving(
     # Repeating on the same road refuses and writes nothing.
     trigger_menu(canvas, mid, "Copy this road", qgis_app)
     assert labels.featureCount() == before_count + 1
-    assert "already copied" in panel.message.text()
+    assert "already copied" in panel.status.text
