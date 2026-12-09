@@ -1,6 +1,7 @@
-"""Review core: the review queue over one zone GeoPackage, with no QGIS import.
+"""Review core: the review queue and chips over one zone GeoPackage, with no
+QGIS import.
 
-Every call reads the GeoPackage afresh and every decision is written straight
+Every call reads the GeoPackage afresh and every action is written straight
 into it, so there is no state outside the file. The QGIS plugin and the CLI
 are thin layers over these functions.
 """
@@ -8,33 +9,43 @@ are thin layers over these functions.
 import json
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pyogrio
 import shapely
 
-from sentinel2data.cleaning import gpkg_geometry, proposals
+from sentinel2data.cleaning import gpkg_geometry, proposals, review_history
 from sentinel2data.cleaning.contract import (
+    CHIP_COLUMNS,
+    CHIP_ROWS,
+    CHIPS_LAYER,
     DETECTOR_RUNS_LAYER,
-    FLAG_DECISIONS,
     FLAG_DELETIONS_LAYER,
-    FLAG_SOURCES,
     FLAG_TYPES,
     FLAGS_LAYER,
+    LABEL_BASES,
     LABEL_REASONS,
     LABELS_LAYER,
-    PENDING,
+    PROPOSAL_ROWS_LAYER,
     RAW_LABELS_LAYER,
+    REFERENCE_COPIES_LAYER,
+    REFERENCE_LAYER,
     REVIEW_POSITION_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
+    is_reviewed,
     parse_raw_ids,
+    reference_label_class,
+    reference_of,
 )
+from sentinel2data.cleaning.detect import reference_path
+from sentinel2data.cleaning.packager import package_label_base
 
-# Flag types whose ``real`` decision deletes label rows, with the flag type as
-# the rows' reason.
+# Flag types whose Apply fix deletes label rows, with the flag type as the
+# rows' reason.
 DELETING_FLAG_TYPES = (
     "stub",
     "missing_reference_road",
@@ -42,7 +53,7 @@ DELETING_FLAG_TYPES = (
     "duplicate",
 )
 assert set(DELETING_FLAG_TYPES) <= set(LABEL_REASONS["deleted"])
-# Deleting flag types that are areas: ``real`` deletes only the named rows
+# Deleting flag types that are areas: Apply fix deletes only the named rows
 # lying wholly inside the area.
 AREA_DELETING_FLAG_TYPES = ("missing_reference_road", "invalid_car_reference_road")
 
@@ -57,40 +68,65 @@ Extent = tuple[float, float, float, float]  # minx, miny, maxx, maxy
 
 
 class FlagChangedSinceRead(Exception):
-    """Someone else changed the flag's decision between the read and the write."""
+    """Someone else changed the flag between the read and the write."""
 
     def __init__(self, fid):
         self.fid = fid
-        super().__init__(f"Flag {fid} was decided by someone else since it was read.")
+        super().__init__(f"Flag {fid} was changed by someone else since it was read.")
 
 
 class NoRoadDrawn(Exception):
-    """``real`` on an ``additional_reference_road`` flag with no road drawn inside it."""
+    """Apply fix on an ``additional_reference_road`` flag with no road drawn
+    inside it."""
 
     def __init__(self, fid):
         self.fid = fid
         super().__init__(
             f"Flag {fid} is an additional_reference_road flag with no road drawn "
-            "inside it, so real would close it with nothing fixed. Draw the road "
-            "from the aerial imagery (L in the panel), then press R. Press N if "
-            "there is no road."
+            "inside it, so Apply fix would close it with nothing fixed. Draw the "
+            "road by hand from the aerial imagery (L in the panel), then press A. "
+            "If there is no road, mark it reviewed (V)."
         )
 
 
 class NothingToDelete(Exception):
-    """``real`` on a deleting flag whose label rows can't be deleted from the queue."""
+    """Apply fix on a deleting flag whose label rows can't be deleted from the
+    queue."""
 
     def __init__(self, fid, raw_ids):
         self.fid, self.raw_ids = fid, raw_ids
         super().__init__(
             f"Flag {fid} names road rows (raw_id {raw_ids}) that run outside it, so "
-            "deleting them would delete roads it does not cover. Mark it needs_qgis "
-            "and fix it in QGIS."
+            "deleting them would delete roads it does not cover. Split them by hand "
+            "at the area's edge (C in the panel), then press A."
         )
 
 
-# The kinds of queue item. A proposal is a flag with a ``proposed`` label row.
-ITEM_KINDS = ("proposal", "flag", "tile")
+class NoFixToUndo(Exception):
+    """Undo fix on a flag whose fix was never applied, or was undone."""
+
+    def __init__(self, fid):
+        self.fid = fid
+        super().__init__(f"Flag {fid} has no fix or rejection to undo.")
+
+
+class ReferenceAlreadyCopied(Exception):
+    """Copy of a reference road that has already been copied into this zone."""
+
+    def __init__(self, fids):
+        self.fids = tuple(fids)
+        ids = ", ".join(str(f) for f in self.fids)
+        noun = "road" if len(self.fids) == 1 else "roads"
+        verb = "was" if len(self.fids) == 1 else "were"
+        super().__init__(f"Reference {noun} {ids} {verb} already copied into this zone.")
+
+
+# What the flag list covers: the whole zone, or only the current chip.
+SCOPES = ("zone", "chip")
+
+# Chip traversal patterns across the zone's whole chip grid (kept tiles only).
+CHIP_ORDERS = ("rows", "snake_rows", "columns", "snake_columns")
+DEFAULT_CHIP_ORDER = "snake_rows"
 
 
 @dataclass(frozen=True)
@@ -100,9 +136,17 @@ class FlagItem:
     detector: str
     source: str
     is_proposal: bool
-    decision: str
+    reviewed: bool
+    # Read from the logs: Apply fix deleted rows or accepted the proposal,
+    # or Reject removed the proposed row. Undo fix clears both.
+    fix_applied: bool
+    rejected: bool
     location: tuple[float, float]  # a point on the flag
     extent: Extent
+    # The chip nearest the flag's representative point. Ties go to the first
+    # in row, column, chip number order. None when the zone has no chips.
+    chip_fid: int | None
+    chip: int | None
 
     @property
     def kind(self) -> str:
@@ -110,146 +154,189 @@ class FlagItem:
 
     @property
     def done(self) -> bool:
-        return self.decision != PENDING
-
-
-@dataclass(frozen=True)
-class TileItem:
-    fid: int
-    tile_id: str
-    reviewed: bool
-    extent: Extent
-
-    kind = "tile"
-
-    @property
-    def done(self) -> bool:
         return self.reviewed
 
 
-QueueItem = FlagItem | TileItem
+@dataclass(frozen=True)
+class ChipItem:
+    """One chip of a kept tile in the zone's ``chips`` layer."""
+
+    fid: int
+    tile_fid: int
+    tile_id: str
+    row: int
+    col: int
+    chip: int
+    reviewed: bool
+    extent: Extent
+
+
+@dataclass(frozen=True)
+class ChipReview:
+    """What marking or unmarking one chip changed."""
+
+    chip_fid: int
+    chip: int
+    reviewed: bool
+    flags_reviewed: int
+    proposals_rejected: int
+
+
+QueueItem = FlagItem
 
 
 @dataclass(frozen=True)
 class QueueFilter:
-    """Which items the queue keeps. Every field given must match, so a flag
-    type or source keeps no tiles. None keeps everything."""
+    """Which flags the flag list keeps: those in ``scope`` (the zone, or the
+    current chip), of ``flag_type`` (None keeps every type), and, with
+    ``hide_reviewed``, only those not reviewed."""
 
-    kind: str | None = None
+    scope: str = "zone"
     flag_type: str | None = None
-    source: str | None = None
+    hide_reviewed: bool = False
 
     def __post_init__(self):
-        if self.kind is not None and self.kind not in ITEM_KINDS:
-            raise ValueError(f"kind must be one of {ITEM_KINDS}, got {self.kind!r}")
+        if self.scope not in SCOPES:
+            raise ValueError(f"scope must be one of {SCOPES}, got {self.scope!r}")
         if self.flag_type is not None and self.flag_type not in FLAG_TYPES:
             raise ValueError(
                 f"flag type must be one of {FLAG_TYPES}, got {self.flag_type!r}"
             )
-        if self.source is not None and self.source not in FLAG_SOURCES:
-            raise ValueError(
-                f"source must be one of {FLAG_SOURCES}, got {self.source!r}"
-            )
 
-    def keeps(self, item: QueueItem) -> bool:
-        if self.kind is not None and item.kind != self.kind:
-            return False
-        if self.flag_type is None and self.source is None:
-            return True
+    def keeps(self, item: QueueItem, chip_fid: int | None) -> bool:
+        """Whether the list keeps ``item`` when the current chip is ``chip_fid``."""
         return (
-            isinstance(item, FlagItem)
+            (self.scope == "zone" or item.chip_fid == chip_fid)
             and self.flag_type in (None, item.type)
-            and self.source in (None, item.source)
+            and not (self.hide_reviewed and item.reviewed)
         )
 
 
 @dataclass(frozen=True)
 class Progress:
-    """How far through its queue a zone is. A flag with any decision, including
-    ``needs_qgis``, is done."""
+    """How far through its review a zone is: reviewed chips out of chips, and
+    reviewed flags out of queued flags."""
 
-    flags_decided: int
+    flags_reviewed: int
     flags_total: int
-    tiles_reviewed: int
-    tiles_kept: int
+    chips_reviewed: int
+    chips_total: int
 
     @property
     def done(self) -> int:
-        return self.flags_decided + self.tiles_reviewed
+        return self.chips_reviewed
 
     @property
     def total(self) -> int:
-        return self.flags_total + self.tiles_kept
+        return self.chips_total
 
     @property
     def remaining(self) -> int:
-        return self.total - self.done
+        return self.chips_total - self.chips_reviewed
 
 
 @dataclass(frozen=True)
 class Snapshot:
-    """One read of a zone's review state: every item, hidden detectors' flags
-    included, the hidden detectors and the stored position. The queue, the
-    current item, progress and the ``needs_qgis`` list all come from it, so a
-    caller that needs several of them reads the GeoPackage once."""
+    """One read of a zone's review state: every flag (hidden detectors' flags
+    included), every chip, the hidden detectors and the stored positions. The
+    queue, the current item, the current chip and progress all come from it, so
+    a caller that needs several of them reads the GeoPackage once."""
 
-    items: tuple[QueueItem, ...]
+    items: tuple[FlagItem, ...]
+    chips: tuple[ChipItem, ...]
     hidden: frozenset[str]
     position: tuple[str, int] | None
+    chip_position: int | None = None
 
-    def queue(self, queue_filter: QueueFilter | None = None) -> list[QueueItem]:
+    def queue(self, queue_filter: QueueFilter | None = None) -> list[FlagItem]:
         """See ``build_queue``."""
+        queue_filter = queue_filter or QueueFilter()
+        chip = self.current_chip() if queue_filter.scope == "chip" else None
+        chip_fid = None if chip is None else chip.fid
         return [
             i
             for i in self.items
-            if not (isinstance(i, FlagItem) and i.detector in self.hidden)
-            and (queue_filter is None or queue_filter.keeps(i))
+            if i.detector not in self.hidden and queue_filter.keeps(i, chip_fid)
         ]
 
-    def current(self, queue_filter: QueueFilter | None = None) -> QueueItem | None:
+    def current(self, queue_filter: QueueFilter | None = None) -> FlagItem | None:
         """See ``current_item``."""
         return _current(self.position, self.queue(queue_filter))
 
+    def current_chip(self) -> ChipItem | None:
+        """See ``current_chip``."""
+        return _current_chip(self.chip_position, list(self.chips))
+
     def progress(self) -> Progress:
         """See ``progress``."""
-        queue = self.queue()
-        flags = [i for i in queue if isinstance(i, FlagItem)]
-        tiles = [i for i in queue if isinstance(i, TileItem)]
+        flags = self.queue()
         return Progress(
-            flags_decided=sum(i.done for i in flags),
+            flags_reviewed=sum(i.done for i in flags),
             flags_total=len(flags),
-            tiles_reviewed=sum(i.done for i in tiles),
-            tiles_kept=len(tiles),
+            chips_reviewed=sum(c.reviewed for c in self.chips),
+            chips_total=len(self.chips),
         )
 
-    def needs_qgis(self) -> list[FlagItem]:
-        """See ``needs_qgis_items``."""
-        return [
-            i
-            for i in self.items
-            if isinstance(i, FlagItem) and i.decision == "needs_qgis"
-        ]
+
+def order_chips(
+    chip_items: list[ChipItem] | tuple[ChipItem, ...],
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> list[ChipItem]:
+    """Order ``chip_items`` across the zone's whole chip grid (tiles by row and
+    column, each with its 4x4 chips), skipping non-kept tiles."""
+    if chip_order not in CHIP_ORDERS:
+        raise ValueError(
+            f"chip order must be one of {CHIP_ORDERS}, got {chip_order!r}"
+        )
+
+    def key(chip: ChipItem) -> tuple[int, int, int]:
+        cr, cc = divmod(chip.chip - 1, CHIP_COLUMNS)
+        gr = chip.row * CHIP_ROWS + cr
+        gc = chip.col * CHIP_COLUMNS + cc
+        if chip_order == "rows":
+            return (gr, gc, chip.fid)
+        if chip_order == "snake_rows":
+            return (gr, gc if gr % 2 == 0 else -gc, chip.fid)
+        if chip_order == "columns":
+            return (gc, gr, chip.fid)
+        return (gc, gr if gc % 2 == 0 else -gr, chip.fid)
+
+    return sorted(chip_items, key=key)
 
 
-def snapshot(gpkg) -> Snapshot:
+def snapshot(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> Snapshot:
     """Read the zone's review state once (see ``Snapshot``)."""
+    return _snapshot(gpkg, _read_flags(gpkg), chip_order)
+
+
+def _snapshot(gpkg, flags, chip_order: str = DEFAULT_CHIP_ORDER) -> Snapshot:
+    flag_items, chip_items = _all_items_and_chips(gpkg, flags, chip_order=chip_order)
+    positions = _read_positions(gpkg)
+    flag_fid = positions.get(FLAGS_LAYER)
     return Snapshot(
-        items=tuple(_all_items(gpkg)),
+        items=tuple(flag_items),
+        chips=tuple(chip_items),
         hidden=frozenset(hidden_detectors(gpkg)),
-        position=_read_position(gpkg),
+        position=None if flag_fid is None else (FLAGS_LAYER, flag_fid),
+        chip_position=positions.get(CHIPS_LAYER),
     )
 
 
-def build_queue(gpkg, queue_filter: QueueFilter | None = None) -> list[QueueItem]:
-    """Every proposal, then every other flag, then every kept tile, each in
-    spatial order, keeping only the items ``queue_filter`` keeps.
+def build_queue(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> list[FlagItem]:
+    """The flag list: every flag of a detector that is not hidden, in
+    ``chip_order``, then north to south, then west to east, then by fid,
+    keeping only the flags ``queue_filter`` keeps. Flags in no chip go last."""
+    return snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
 
-    Tiles go in row then column order, north-west first. A flag goes with the
-    tile nearest its representative point (the first such tile in that order
-    when it lies on a shared edge), and inside a tile flags go north to south,
-    then west to east. Ties go by fid.
-    """
-    return snapshot(gpkg).queue(queue_filter)
+
+def chips(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> list[ChipItem]:
+    """Every chip in the zone, ordered by ``chip_order``."""
+    return list(snapshot(gpkg, chip_order=chip_order).chips)
 
 
 def hidden_detectors(gpkg) -> set[str]:
@@ -266,75 +353,235 @@ def hidden_detectors(gpkg) -> set[str]:
     }
 
 
-def _all_items(gpkg) -> list[QueueItem]:
+def _all_items_and_chips(
+    gpkg, flags, *, chip_order: str = DEFAULT_CHIP_ORDER
+) -> tuple[list[FlagItem], list[ChipItem]]:
     tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, fid_as_index=True)
-    flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, fid_as_index=True)
+    chips_df = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, fid_as_index=True)
     tiles = tiles.sort_values(["row", "col"], kind="stable")
+    fixed, rejected = _logged_fixes(gpkg)
+
+    canonical_chips, ordered_chips = _ordered_chips(chips_df, tiles)
+    chip_items = order_chips(canonical_chips, chip_order)
+
+    if flags.empty:
+        return [], chip_items
 
     points = shapely.point_on_surface(flags.geometry.to_numpy())
-    near_point, near_tile = shapely.STRtree(tiles.geometry.to_numpy()).query_nearest(
-        points, all_matches=True
+    chip_pos = _assign_chips(points, ordered_chips)
+    # Each canonical chip's place in the chosen order; flags in no chip last.
+    rank_of = {chip.fid: n for n, chip in enumerate(chip_items)}
+    chip_rank = np.array(
+        [
+            rank_of[canonical_chips[p].fid] if p < len(canonical_chips) else len(rank_of)
+            for p in chip_pos
+        ],
+        dtype=int,
     )
-    # query_nearest gives every tied tile; tiles are sorted, so the lowest
-    # position is the first in row-column order.
-    tile_pos = np.full(len(points), len(tiles))
-    np.minimum.at(tile_pos, near_point, near_tile)
     order = np.lexsort(
         (
             flags.index.to_numpy(),
             shapely.get_x(points),
             -shapely.get_y(points),
-            tile_pos,
-            flags["proposal_fid"].isna().to_numpy(),  # proposals first
+            chip_rank,
         )
     )
-    flag_items = [
-        FlagItem(
-            fid=int(flags.index[i]),
-            type=str(flags["type"].iloc[i]),
-            detector=str(flags["detector"].iloc[i]),
-            source=str(flags["source"].iloc[i]),
-            is_proposal=bool(pd.notna(flags["proposal_fid"].iloc[i])),
-            decision=_decision(flags["decision"].iloc[i]),
-            location=(float(shapely.get_x(points[i])), float(shapely.get_y(points[i]))),
-            extent=_grown(flags.geometry.iloc[i].bounds, FLAG_MARGIN_M),
+    reviewed_flags = is_reviewed(flags)
+    flag_items = []
+    for i in order:
+        cpos = int(chip_pos[i])
+        if cpos < len(canonical_chips):
+            chip_fid, chip_num = canonical_chips[cpos].fid, canonical_chips[cpos].chip
+        else:
+            chip_fid, chip_num = None, None
+        flag_items.append(
+            FlagItem(
+                fid=int(flags.index[i]),
+                type=str(flags["type"].iloc[i]),
+                detector=str(flags["detector"].iloc[i]),
+                source=str(flags["source"].iloc[i]),
+                is_proposal=bool(pd.notna(flags["proposal_fid"].iloc[i])),
+                reviewed=bool(reviewed_flags.iloc[i]),
+                fix_applied=int(flags.index[i]) in fixed,
+                rejected=int(flags.index[i]) in rejected,
+                location=(
+                    float(shapely.get_x(points[i])),
+                    float(shapely.get_y(points[i])),
+                ),
+                extent=_grown(flags.geometry.iloc[i].bounds, FLAG_MARGIN_M),
+                chip_fid=chip_fid,
+                chip=chip_num,
+            )
         )
-        for i in order
-    ]
+    return flag_items, chip_items
 
-    kept = tiles[tiles["status"] == "kept"]
-    tile_items = [
-        TileItem(
+
+def _ordered_chips(chips_df, tiles):
+    """Return ``(ChipItem list, sorted GeoDataFrame)`` in ``(row, col, chip)``
+    order."""
+    if chips_df.empty:
+        return [], chips_df
+    tile_meta = tiles[["tile_id", "row", "col"]]
+    joined = chips_df.join(tile_meta, on="tile_fid")
+    ordered = joined.sort_values(["row", "col", "chip"], kind="stable")
+    reviewed_chips = is_reviewed(ordered)
+    items = [
+        ChipItem(
             fid=int(fid),
-            tile_id=str(tile["tile_id"]),
-            reviewed=bool(pd.notna(tile["reviewed"]) and tile["reviewed"]),
-            extent=tuple(tile.geometry.bounds),
+            tile_fid=int(row["tile_fid"]),
+            tile_id=str(row["tile_id"]),
+            row=int(row["row"]),
+            col=int(row["col"]),
+            chip=int(row["chip"]),
+            reviewed=bool(rev),
+            extent=tuple(float(v) for v in row.geometry.bounds),
         )
-        for fid, tile in kept.iterrows()
+        for (fid, row), rev in zip(ordered.iterrows(), reviewed_chips)
     ]
-    return [*flag_items, *tile_items]
+    return items, ordered
 
 
-def needs_qgis_items(gpkg) -> list[FlagItem]:
-    """Every flag marked ``needs_qgis``, in queue order, hidden detectors'
-    flags included: a hidden flag marked so still needs fixing in QGIS."""
-    return snapshot(gpkg).needs_qgis()
+def _assign_chips(points, ordered_chips) -> np.ndarray:
+    """Index of the nearest chip to each point, first in chip order on a
+    tie. The sentinel marks points without a match."""
+    n_chips = len(ordered_chips)
+    chip_pos = np.full(len(points), n_chips, dtype=int)
+    if n_chips == 0 or len(points) == 0:
+        return chip_pos
+    hit_point, hit_chip = shapely.STRtree(
+        ordered_chips.geometry.to_numpy()
+    ).query_nearest(points, all_matches=True)
+    np.minimum.at(chip_pos, hit_point, hit_chip)
+    return chip_pos
 
 
-def current_item(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
-    """The item the annotator is on: the stored position, when it is in the
-    queue, or else the first item that is not done. None when all are done.
+def current_item(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """The flag the annotator is on: the stored position, when it is in the
+    list, or else the first flag not reviewed. None when all are reviewed.
 
-    The position is stored by the ``go_*`` functions and cleared by every
-    decision, so reopening the zone resumes where the annotator was. The
-    review service then stores the next item with ``go_past``."""
-    return snapshot(gpkg).current(queue_filter)
+    The position is stored in ``review_position`` by the moves and by
+    ``go_past``, so reopening the zone resumes where the annotator was."""
+    return snapshot(gpkg, chip_order=chip_order).current(queue_filter)
 
 
-def go_back(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
-    """Step to the item before the current one and store it as the position.
-    When every item is done, the last item. None, and no move, at the first."""
-    snap = snapshot(gpkg)
+def current_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
+    """The chip the annotator is on: the stored chip position when valid, else
+    the first unreviewed chip, else the first chip. None when the zone has no
+    chips."""
+    return snapshot(gpkg, chip_order=chip_order).current_chip()
+
+
+def go_previous_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
+    """Step to the chip before the current one and store it. None, and no move,
+    at the first chip or when the zone has no chips."""
+    snap = snapshot(gpkg, chip_order=chip_order)
+    ordered = list(snap.chips)
+    current = _current_chip(snap.chip_position, ordered)
+    if current is None:
+        return None
+    at = ordered.index(current)
+    if at == 0:
+        return None
+    target = ordered[at - 1]
+    _store_chip_position(gpkg, target.fid)
+    return target
+
+
+def go_next_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
+    """Step to the chip after the current one and store it. None, and no move,
+    at the last chip or when the zone has no chips."""
+    snap = snapshot(gpkg, chip_order=chip_order)
+    ordered = list(snap.chips)
+    current = _current_chip(snap.chip_position, ordered)
+    if current is None or current == ordered[-1]:
+        return None
+    target = ordered[ordered.index(current) + 1]
+    _store_chip_position(gpkg, target.fid)
+    return target
+
+
+def go_to_chip(gpkg, fid: int, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem:
+    """Jump to chip ``fid`` and store it as the current chip. Refuses an
+    unknown fid."""
+    ordered = list(snapshot(gpkg, chip_order=chip_order).chips)
+    target = next((c for c in ordered if c.fid == int(fid)), None)
+    if target is None:
+        raise ValueError(f"{gpkg} has no chip with fid {fid}")
+    _store_chip_position(gpkg, target.fid)
+    return target
+
+
+def set_chip_reviewed(
+    gpkg,
+    fid: int,
+    reviewed: bool,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+) -> ChipReview:
+    """Set the chip's review status. Marking it reviewed closes every
+    unreviewed visible flag assigned to it and rejects pending proposals,
+    including proposals on reviewed flags. Reviewed flags keep their
+    annotator. Unmarking a chip changes only its review status.
+    """
+    annotator = _checked_annotator(annotator)
+    rows = _read_flags(gpkg)
+    snap = _snapshot(gpkg, rows)
+    chip = next((c for c in snap.chips if c.fid == int(fid)), None)
+    if chip is None:
+        raise ValueError(f"{gpkg} has no chip with fid {fid}")
+
+    flags_reviewed = proposals_rejected = 0
+    with _writing(gpkg, record=record) as con:
+        ensure_review_tables(con)
+        if reviewed:
+            for item in snap.queue():
+                if item.chip_fid != chip.fid:
+                    continue
+                flag = rows.loc[item.fid]
+                proposal = _proposal_of(flag)
+                if not item.reviewed:
+                    _mark(con, flag, True, annotator)
+                    flags_reviewed += 1
+                    if snap.position == (FLAGS_LAYER, item.fid):
+                        _clear_position(con)
+                if proposal is not None and not (item.fix_applied or item.rejected):
+                    if item.reviewed:
+                        _mark(con, flag, True, _or_none(flag["annotator"]))
+                    proposals_rejected += proposals.reject(con, item.fid, proposal)
+            con.execute(
+                f'UPDATE "{CHIPS_LAYER}" SET reviewed = 1, annotator = ? WHERE fid = ?',
+                (annotator, chip.fid),
+            )
+        else:
+            con.execute(
+                f'UPDATE "{CHIPS_LAYER}" SET reviewed = 0 WHERE fid = ?', (chip.fid,)
+            )
+        _store_layer_position(con, CHIPS_LAYER, chip.fid)
+    return ChipReview(
+        chip_fid=chip.fid,
+        chip=chip.chip,
+        reviewed=bool(reviewed),
+        flags_reviewed=flags_reviewed,
+        proposals_rejected=proposals_rejected,
+    )
+
+
+def go_previous_flag(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """Step to the flag before the current one in the list and store it as the
+    position. When every flag is reviewed, the last flag. None, and no move,
+    at the first."""
+    snap = snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
     current = _current(snap.position, queue)
     at = len(queue) if current is None else queue.index(current)
@@ -344,10 +591,16 @@ def go_back(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
     return queue[at - 1]
 
 
-def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
-    """Step to the item after the current one and store it as the position.
-    None, and no move, at the last item or when every item is done."""
-    snap = snapshot(gpkg)
+def go_next_flag(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """Step to the flag after the current one in the list and store it as the
+    position. None, and no move, at the last flag or when every flag is
+    reviewed."""
+    snap = snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
     current = _current(snap.position, queue)
     if current is None or current == queue[-1]:
@@ -357,58 +610,61 @@ def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | Non
     return following
 
 
-def go_back_to_undone(
-    gpkg, queue_filter: QueueFilter | None = None
-) -> QueueItem | None:
-    """Step to the nearest item before the current one that is not done and
-    store it as the position. None, and no move, when there is none."""
-    snap = snapshot(gpkg)
-    queue = snap.queue(queue_filter)
-    current = _current(snap.position, queue)
-    at = len(queue) if current is None else queue.index(current)
-    item = next((i for i in reversed(queue[:at]) if not i.done), None)
-    if item is not None:
-        _store_position(gpkg, item)
-    return item
-
-
-def go_forward_to_undone(
-    gpkg, queue_filter: QueueFilter | None = None
-) -> QueueItem | None:
-    """Step to the nearest item after the current one that is not done and
-    store it as the position. None, and no move, when there is none."""
-    snap = snapshot(gpkg)
-    queue = snap.queue(queue_filter)
-    current = _current(snap.position, queue)
-    if current is None:
-        return None
-    after = queue[queue.index(current) + 1 :]
-    item = next((i for i in after if not i.done), None)
-    if item is not None:
-        _store_position(gpkg, item)
-    return item
-
-
 def go_past(
-    gpkg, layer: str, fid: int, queue_filter: QueueFilter | None = None
-) -> QueueItem | None:
-    """Store the item after the one on ``layer`` with ``fid`` as the
-    position, done or not, so decisions walk the queue in order. At the last
-    item, or one not in the queue, clear the position instead, so the
-    current item is the first not done. Returns the stored item."""
-    queue = snapshot(gpkg).queue(queue_filter)
+    gpkg,
+    layer: str,
+    fid: int,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """Store the first flag not reviewed after the one on ``layer`` with
+    ``fid`` as the position, so actions walk the list to the next unreviewed
+    flag. When none follows, or the flag is not in the list, clear the
+    position instead, so the current flag is the first not reviewed. Returns
+    the stored flag.
+
+    The flag acted on is looked for with reviewed flags shown, as Hide
+    reviewed has just taken it out of the list."""
+    shown = replace(queue_filter or QueueFilter(), hide_reviewed=False)
+    queue = snapshot(gpkg, chip_order=chip_order).queue(shown)
     at = next((n for n, i in enumerate(queue) if _item_key(i) == (layer, fid)), None)
-    if at is None or at == len(queue) - 1:
+    following = (
+        None if at is None else next((i for i in queue[at + 1 :] if not i.done), None)
+    )
+    if following is None:
         with _writing(gpkg) as con:
             _clear_position(con)
         return None
-    _store_position(gpkg, queue[at + 1])
-    return queue[at + 1]
+    _store_position(gpkg, following)
+    return following
+
+
+def stay_on(
+    gpkg,
+    layer: str,
+    fid: int,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> FlagItem | None:
+    """Store the flag on ``layer`` with ``fid`` as the position, so an action
+    sent with ``stay`` leaves the annotator on it, where ``go_past`` would
+    walk on. One not in the list clears the position instead. Returns the
+    stored flag."""
+    queue = snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
+    item = next((i for i in queue if _item_key(i) == (layer, fid)), None)
+    if item is None:
+        with _writing(gpkg) as con:
+            _clear_position(con)
+        return None
+    _store_position(gpkg, item)
+    return item
 
 
 def go_to(
     gpkg, kind: str, fid: int, queue_filter: QueueFilter | None = None
-) -> QueueItem:
+) -> FlagItem:
     """Jump to the queue item of ``kind`` and ``fid`` and store it as the
     position. Refuses an item that is not in the (filtered) queue."""
     queue = snapshot(gpkg).queue(queue_filter)
@@ -419,52 +675,162 @@ def go_to(
     return item
 
 
+def select_flag(
+    gpkg,
+    fid: int,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+    include_filtered: bool = False,
+) -> FlagItem:
+    """Store the selected flag. An explicit search can select any flag."""
+    snap = snapshot(gpkg, chip_order=chip_order)
+    item = next((i for i in snap.items if i.fid == fid), None)
+    if item is None:
+        if include_filtered:
+            raise NotInZone(f"No flag {fid} in this zone")
+        raise ValueError(f"{gpkg} has no flag with fid {fid}")
+    if not include_filtered and item not in snap.queue(queue_filter):
+        raise ValueError(
+            f"Flag #{fid} is outside the list. Its detector is hidden, or a filter leaves it out."
+        )
+    _store_position(gpkg, item)
+    return item
+
+
+def flag_roads(gpkg, fid: int) -> tuple[int, ...]:
+    """Labels fids belonging to flag ``fid``: its ``proposal_fid`` row when it
+    is a proposal (if still present in labels), otherwise every label row
+    whose ``raw_id`` is listed in ``raw_ids``, ordered by fid."""
+    with closing(sqlite3.connect(gpkg)) as con:
+        row = con.execute(
+            f'SELECT raw_ids, proposal_fid FROM "{FLAGS_LAYER}" WHERE fid = ?',
+            (int(fid),),
+        ).fetchone()
+        if row is None:
+            return ()
+        raw_ids_text, proposal_fid = row
+        if proposal_fid is not None:
+            found = con.execute(
+                f'SELECT fid FROM "{LABELS_LAYER}" WHERE fid = ?',
+                (int(proposal_fid),),
+            ).fetchone()
+            return (int(found[0]),) if found else ()
+        raw_ids = parse_raw_ids(raw_ids_text)
+        if not raw_ids:
+            return ()
+        placeholders = ", ".join("?" * len(raw_ids))
+        rows = con.execute(
+            f'SELECT fid FROM "{LABELS_LAYER}" WHERE raw_id IN ({placeholders}) '
+            "ORDER BY fid",
+            raw_ids,
+        ).fetchall()
+    return tuple(int(r) for (r,) in rows)
+
+
+# What fid search finds: kind -> (layer, the column it matches, the name a
+# refusal uses). ``raw`` matches ``raw_id``, the number the migrate-zones
+# report prints and the labels carry, not the raw_labels row's fid.
+FIND_KINDS = {
+    "label": (LABELS_LAYER, "fid", "label"),
+    "raw": (RAW_LABELS_LAYER, "raw_id", "raw label"),
+    "flag": (FLAGS_LAYER, "fid", "flag"),
+}
+
+
+class NotInZone(LookupError):
+    """Fid search found no feature of that kind and number."""
+
+
+@dataclass(frozen=True)
+class Found:
+    kind: str
+    fid: int  # the number searched for: a fid, or a raw_id for ``raw``
+    feature: int  # the row's fid in its layer, for selecting it
+    extent: Extent
+
+
+def find(gpkg, kind: str, fid: int) -> Found:
+    """The feature of ``kind`` (``label``, ``raw`` or ``flag``) numbered
+    ``fid``, with its bounds grown by ``FLAG_MARGIN_M``. Refuses a number no
+    feature has and a kind fid search does not cover."""
+    if kind not in FIND_KINDS:
+        raise ValueError(
+            f"Cannot search for {kind} {fid}: search a label, raw label or flag"
+        )
+    layer, column, name = FIND_KINDS[kind]
+    rows = pyogrio.read_dataframe(
+        gpkg, layer=layer, columns=[], where=f"{column} = {int(fid)}", fid_as_index=True
+    )
+    if rows.empty or rows.geometry.iloc[0] is None:
+        raise NotInZone(f"No {name} {fid} in this zone")
+    bounds = rows.geometry.iloc[0].bounds
+    return Found(kind, int(fid), int(rows.index[0]), _grown(bounds, FLAG_MARGIN_M))
+
+
 def _current(
-    position: tuple[str, int] | None, queue: list[QueueItem]
-) -> QueueItem | None:
+    position: tuple[str, int] | None, queue: list[FlagItem]
+) -> FlagItem | None:
     stored = next((i for i in queue if _item_key(i) == position), None)
     return stored or next((i for i in queue if not i.done), None)
 
 
-def _item_key(item: QueueItem) -> tuple[str, int]:
+def _current_chip(position: int | None, ordered: list[ChipItem]) -> ChipItem | None:
+    if not ordered:
+        return None
+    stored = next((c for c in ordered if c.fid == position), None)
+    if stored is not None:
+        return stored
+    return next((c for c in ordered if not c.reviewed), ordered[0])
+
+
+def _item_key(item: FlagItem) -> tuple[str, int]:
     """The layer and fid that name a queue item."""
-    return (TILES_LAYER if isinstance(item, TileItem) else FLAGS_LAYER, item.fid)
+    return (FLAGS_LAYER, item.fid)
 
 
-def _read_position(gpkg) -> tuple[str, int] | None:
+def _read_positions(gpkg) -> dict[str, int]:
     with closing(sqlite3.connect(gpkg)) as con:
         exists = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (REVIEW_POSITION_LAYER,),
         ).fetchone()
-        row = (
-            exists
-            and con.execute(
-                f'SELECT layer, item_fid FROM "{REVIEW_POSITION_LAYER}"'
-            ).fetchone()
-        )
-    return (row[0], int(row[1])) if row else None
+        if not exists:
+            return {}
+        rows = con.execute(
+            f'SELECT layer, item_fid FROM "{REVIEW_POSITION_LAYER}"'
+        ).fetchall()
+    return {layer: int(fid) for layer, fid in rows}
 
 
-def _store_position(gpkg, item: QueueItem):
+def _store_position(gpkg, item: FlagItem):
+    layer, fid = _item_key(item)
     with _writing(gpkg) as con:
-        _clear_position(con)
-        con.execute(
-            f'INSERT INTO "{REVIEW_POSITION_LAYER}" (layer, item_fid) VALUES (?, ?)',
-            _item_key(item),
-        )
+        _store_layer_position(con, layer, fid)
 
 
-def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, ...]:
-    """Record ``decision`` on flag ``fid``, with the annotator. Returns the
-    labels fids the decision deleted.
+def _store_chip_position(gpkg, fid: int):
+    with _writing(gpkg) as con:
+        _store_layer_position(con, CHIPS_LAYER, fid)
 
-    ``real`` on a flag type in ``DELETING_FLAG_TYPES`` also sets label rows
-    to ``status = deleted``, with the flag type as the reason and the annotator. Rows
-    are never removed.
 
-    On a proposal, ``real`` accepts it and ``not_defect`` rejects it (see
-    ``proposals``). Any other decision changes no label.
+def _store_layer_position(con, layer: str, fid: int):
+    _clear_position(con, layer)
+    con.execute(
+        f'INSERT INTO "{REVIEW_POSITION_LAYER}" (layer, item_fid) VALUES (?, ?)',
+        (layer, int(fid)),
+    )
+
+
+def apply_fix(
+    gpkg, fid: int, *, annotator: str, record: review_history.Recording | None = None
+) -> tuple[int, ...]:
+    """Apply flag ``fid``'s fix and mark it reviewed, with the annotator.
+    Returns the labels fids the fix deleted.
+
+    On a flag type in ``DELETING_FLAG_TYPES`` it sets label rows to ``status
+    = deleted``, with the flag type as the reason and the annotator. Rows are
+    never removed.
 
     * ``stub``: every road row the flag's ``raw_ids`` name. They make up the
       short branch.
@@ -477,96 +843,225 @@ def decide_flag(gpkg, fid: int, decision: str, *, annotator: str) -> tuple[int, 
       second source. If named road rows exist but none lies inside, nothing
       is written and ``NothingToDelete`` is raised.
 
-    A decided flag can be decided again. The old decision's deletions are
-    undone first: each row goes back to the status, reason and annotator it
-    had, unless it changed since. The same decision again changes nothing.
-    Refuses a flag whose decision changed since it was read
-    (``FlagChangedSinceRead``), and ``real`` on an
+    On a proposal it accepts the proposed row (see ``proposals``), first
+    undoing a Reject. Any other flag is only marked reviewed.
+
+    A flag whose fix is applied already is marked reviewed if it was unmarked.
+    Refuses a flag changed since it was read (``FlagChangedSinceRead``), and an
     ``additional_reference_road`` flag with no proposal and no ``added`` or
     ``modified`` label row inside its area (``NoRoadDrawn``), because nothing
     would fix it.
     """
-    if decision not in FLAG_DECISIONS or decision == PENDING:
-        raise ValueError(
-            f"decision must be one of {[d for d in FLAG_DECISIONS if d != PENDING]}, "
-            f"got {decision!r}"
-        )
     annotator = _checked_annotator(annotator)
     flag = _read_flag(gpkg, fid)
-    old = _decision(flag["decision"])
-    if old == decision:
+    fixed, rejected = _logged_fixes(gpkg, fid)
+    if fid in fixed:
+        if _is_set(flag["reviewed"]):
+            return ()
+        with _writing(gpkg, record=record) as con:
+            _mark(con, flag, True, annotator)
+            _clear_position(con)
         return ()
-    proposal = None if pd.isna(flag["proposal_fid"]) else int(flag["proposal_fid"])
-    if (
-        decision == "real"
-        and flag["type"] == "additional_reference_road"
-        and proposal is None
-    ):
+    proposal = _proposal_of(flag)
+    if flag["type"] == "additional_reference_road" and proposal is None:
         _check_road_drawn(gpkg, flag)
     deletes = flag["type"] in DELETING_FLAG_TYPES
-    reason = flag["type"] if deletes and decision == "real" else None
-    deleted = _rows_to_delete(gpkg, flag) if reason else []
-    with _writing(gpkg) as con:
-        # Unchanged here, so a decision written since the read is kept.
-        written = con.execute(
-            f'UPDATE "{FLAGS_LAYER}" SET decision = ?, annotator = ? '
-            "WHERE fid = ? AND coalesce(decision, ?) = ?",
-            (decision, annotator, fid, PENDING, old),
-        ).rowcount
-        if not written:
-            raise FlagChangedSinceRead(fid)
+    deleted = _rows_to_delete(gpkg, flag, held=True) if deletes else []
+    with _writing(gpkg, record=record) as con:
+        _mark(con, flag, True, annotator)
         _clear_position(con)
-        if deletes:
-            _undo_deletions(con, fid, flag["type"], flag["annotator"])
         deleted = [
-            row for row in deleted if _delete_row(con, fid, row, reason, annotator)
+            row
+            for row in deleted
+            if _delete_row(con, fid, row, flag["type"], annotator)
         ]
         if proposal is not None:
-            proposals.undo(con, fid, _or_none(flag["annotator"]), flag["type"])
-            if decision == "real":
-                proposals.accept(con, fid, proposal, annotator, flag["type"])
-            elif decision == "not_defect":
-                proposals.reject(con, fid, proposal)
+            if fid in rejected:
+                proposals.undo(con, fid, flag["type"])
+            proposals.accept(con, fid, proposal, annotator, flag["type"])
     return tuple(deleted)
+
+
+def reject(
+    gpkg, fid: int, *, annotator: str, record: review_history.Recording | None = None
+):
+    """Reject proposal ``fid``: remove its proposed row and mark it reviewed,
+    with the annotator, first undoing an Apply fix. A proposal rejected
+    already is marked reviewed if it was unmarked. Refuses a flag that is not
+    a proposal."""
+    annotator = _checked_annotator(annotator)
+    flag = _read_flag(gpkg, fid)
+    proposal = _proposal_of(flag)
+    if proposal is None:
+        raise ValueError(
+            f"Flag {fid} is not a proposal, so there is nothing to reject. "
+            "Mark it reviewed (V) instead."
+        )
+    fixed, rejected = _logged_fixes(gpkg, fid)
+    if fid in rejected and _is_set(flag["reviewed"]):
+        return
+    with _writing(gpkg, record=record) as con:
+        _mark(con, flag, True, annotator)
+        _clear_position(con)
+        if fid in rejected:
+            return
+        if fid in fixed:
+            proposals.undo(con, fid, flag["type"])
+        proposals.reject(con, fid, proposal)
+
+
+def set_reviewed(
+    gpkg,
+    fid: int,
+    reviewed: bool,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+):
+    """Mark flag ``fid`` reviewed, or not, with the annotator. Changes no
+    label: a fix applied stays applied."""
+    annotator = _checked_annotator(annotator)
+    flag = _read_flag(gpkg, fid)
+    with _writing(gpkg, record=record) as con:
+        _mark(con, flag, bool(reviewed), annotator)
+        _clear_position(con)
+
+
+def undo_fix(
+    gpkg, fid: int, *, annotator: str, record: review_history.Recording | None = None
+):
+    """Put back what Apply fix or Reject did to the labels for flag ``fid``,
+    as the logs have it, leaving whatever changed since as it is. The flag
+    keeps its ``reviewed`` and takes the annotator.
+
+    * A deleted row goes back to the status, reason and annotator it had,
+      while it is still deleted for the flag's type. A row another flag's
+      fix also deletes stays deleted, now for that flag.
+    * An accepted proposal goes back to ``proposed``, and a rejected one's
+      row comes back (see ``proposals.undo``).
+
+    Refuses a flag with nothing to undo (``NoFixToUndo``)."""
+    annotator = _checked_annotator(annotator)
+    flag = _read_flag(gpkg, fid)
+    fixed, rejected = _logged_fixes(gpkg, fid)
+    if fid not in fixed | rejected:
+        raise NoFixToUndo(fid)
+    with _writing(gpkg, record=record) as con:
+        _mark(con, flag, _is_set(flag["reviewed"]), annotator)
+        _clear_position(con)
+        _undo_deletions(con, fid, flag["type"])
+        proposals.undo(con, fid, flag["type"])
+
+
+def _mark(con, flag, reviewed: bool, annotator: str | None):
+    """Write ``reviewed`` and the annotator on ``flag``, unless someone
+    changed either since it was read (``FlagChangedSinceRead``)."""
+    fid = int(flag.name)
+    written = con.execute(
+        f'UPDATE "{FLAGS_LAYER}" SET reviewed = ?, annotator = ? '
+        "WHERE fid = ? AND coalesce(reviewed, 0) = ? AND annotator IS ?",
+        (
+            int(reviewed),
+            annotator,
+            fid,
+            int(_is_set(flag["reviewed"])),
+            _or_none(flag["annotator"]),
+        ),
+    ).rowcount
+    if not written:
+        raise FlagChangedSinceRead(fid)
+
+
+def _proposal_of(flag) -> int | None:
+    """The labels fid of ``flag``'s proposed row, or None if it is no proposal."""
+    return None if pd.isna(flag["proposal_fid"]) else int(flag["proposal_fid"])
+
+
+def _logged_fixes(gpkg, fid: int | None = None) -> tuple[set[int], set[int]]:
+    """The fids of flags whose fix is applied, and of proposals rejected, as
+    the logs hold them: a flag with rows in ``flag_deletions`` or an accepted
+    row in ``proposal_rows`` has its fix applied, and one with a removed row
+    in ``proposal_rows`` was rejected. Only flag ``fid``, when given.
+
+    ``reviewed`` cannot say this: an annotator may unmark a fixed flag, and
+    a reviewed flag may have no fix."""
+    where, args = ("WHERE flag_fid = ?", (fid,)) if fid is not None else ("", ())
+    fixed, rejected = set(), set()
+    with closing(sqlite3.connect(gpkg)) as con:
+        tables = {
+            name
+            for (name,) in con.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        if FLAG_DELETIONS_LAYER in tables:
+            fixed |= {
+                f
+                for (f,) in con.execute(
+                    f'SELECT DISTINCT flag_fid FROM "{FLAG_DELETIONS_LAYER}" {where}',
+                    args,
+                )
+            }
+        if PROPOSAL_ROWS_LAYER in tables:
+            for f, removed in con.execute(
+                f'SELECT DISTINCT flag_fid, removed FROM "{PROPOSAL_ROWS_LAYER}" '
+                f"{where}",
+                args,
+            ):
+                (rejected if removed else fixed).add(f)
+    return fixed, rejected
 
 
 @dataclass(frozen=True)
 class FixPreview:
-    """What ``real`` on a flag does, or did, to the labels, so the annotator
-    can check it before deciding: a sentence and the labels fids it changes."""
+    """What Apply fix on a flag does, or did, to the labels, so the annotator
+    can check it before acting: a sentence and the labels fids it changes."""
 
     text: str
     labels: tuple[int, ...]
 
 
 def fix_preview(gpkg, fid: int) -> FixPreview:
-    """The fix ``real`` on flag ``fid`` applies (see ``decide_flag``), or, on a
-    flag already ``real``, the fix it applied. Reads only."""
+    """The fix Apply fix on flag ``fid`` applies (see ``apply_fix``), or, once
+    applied or rejected, what it did. Reads only."""
     flag = _read_flag(gpkg, fid)
     kind = flag["type"]
-    done = _decision(flag["decision"]) == "real"
+    fixed, rejected = _logged_fixes(gpkg, fid)
+    done = fid in fixed
+    if fid in rejected:
+        return FixPreview(
+            "Reject removed the proposed road. Undo fix puts it back.", ()
+        )
     if pd.notna(flag["proposal_fid"]):
         return _proposal_preview(gpkg, int(flag["proposal_fid"]), kind, done)
     if kind in DELETING_FLAG_TYPES:
         if done:
             rows = _logged_deletions(gpkg, fid)
-            return FixPreview(f"real deleted {_road_rows(rows)} as {kind}.", rows)
+            them = "it" if len(rows) == 1 else "them"
+            return FixPreview(
+                f"The fix deleted {_road_rows(rows)} as {kind}. "
+                f"Undo fix puts {them} back.",
+                rows,
+            )
         try:
             rows = tuple(_rows_to_delete(gpkg, flag))
         except NothingToDelete as refused:
-            return FixPreview(f"real is refused: {refused}", ())
+            return FixPreview(f"Apply fix is refused: {refused}", ())
         if not rows:
             return FixPreview(
-                "real deletes nothing: the rows it names are already deleted.", ()
+                "Apply fix deletes nothing: the rows it names are already deleted.",
+                (),
             )
-        return FixPreview(f"real deletes {_road_rows(rows)} as {kind}.", rows)
-    if kind == "additional_reference_road" and not done:
+        return FixPreview(f"Apply fix deletes {_road_rows(rows)} as {kind}.", rows)
+    if kind == "additional_reference_road" and not _is_set(flag["reviewed"]):
         return FixPreview(
-            "real needs a road drawn inside the area first. "
-            "not_defect if there is no road.",
+            "Apply fix needs a road drawn inside the area first. "
+            "Mark it reviewed (V) if there is no road.",
             (),
         )
-    return FixPreview("real records the flag and changes no label. Fix it in QGIS.", ())
+    return FixPreview(
+        "Apply fix marks the flag reviewed and changes no label. Fix it by hand.", ()
+    )
 
 
 def _proposal_preview(gpkg, row, kind, done) -> FixPreview:
@@ -578,16 +1073,20 @@ def _proposal_preview(gpkg, row, kind, done) -> FixPreview:
     from_source = f", data source {source}" if source else ""
     if done and status == "added":
         return FixPreview(
-            f"real added the proposed road as {kind}{from_source}.", (row,)
+            f"The fix added the proposed road as {kind}{from_source}. "
+            "Undo fix makes it a proposal again.",
+            (row,),
         )
     if not done and status == "proposed":
         return FixPreview(
-            f"real adds the proposed road as {kind}{from_source}. "
-            "not_defect removes it.",
+            f"Apply fix adds the proposed road as {kind}{from_source}. "
+            "Reject removes it.",
             (row,),
         )
     return FixPreview(
-        "The proposed road was changed in QGIS, so a decision changes no label.", ()
+        "The proposed road was changed by hand, so Apply fix and Reject change "
+        "no label.",
+        (),
     )
 
 
@@ -612,7 +1111,11 @@ def _road_rows(rows) -> str:
 
 def _delete_row(con, flag_fid, row, reason, annotator) -> bool:
     """Delete label ``row`` for ``flag_fid`` and log what it was, if it is
-    still a road here; a row changed in QGIS since the read is kept."""
+    still a road here; a row changed in QGIS since the read is kept.
+
+    A row another flag's fix deleted already is logged for this flag too,
+    with what it was before that fix, so it stays deleted until no fix holds
+    it (see ``_undo_deletions``). Returns whether this fix deleted the row."""
     still_roads = ", ".join("?" * len(ROAD_STATUSES))
     was = con.execute(
         f'SELECT status, reason, annotator FROM "{LABELS_LAYER}" '
@@ -620,12 +1123,17 @@ def _delete_row(con, flag_fid, row, reason, annotator) -> bool:
         (row, *ROAD_STATUSES),
     ).fetchone()
     if was is None:
+        held = con.execute(
+            f'SELECT l.status, l.reason, l.annotator FROM "{FLAG_DELETIONS_LAYER}" '
+            f'AS l JOIN "{LABELS_LAYER}" AS r ON r.fid = l.label_fid '
+            "WHERE l.label_fid = ? AND l.flag_fid != ? AND r.status = 'deleted' "
+            "ORDER BY l.fid LIMIT 1",
+            (row, flag_fid),
+        ).fetchone()
+        if held is not None:
+            _log_deletion(con, flag_fid, row, held)
         return False
-    con.execute(
-        f'INSERT INTO "{FLAG_DELETIONS_LAYER}" '
-        "(flag_fid, label_fid, status, reason, annotator) VALUES (?, ?, ?, ?, ?)",
-        (flag_fid, row, *was),
-    )
+    _log_deletion(con, flag_fid, row, was)
     con.execute(
         f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
         "WHERE fid = ?",
@@ -634,70 +1142,48 @@ def _delete_row(con, flag_fid, row, reason, annotator) -> bool:
     return True
 
 
-def _undo_deletions(con, flag_fid, reason, deleted_by):
-    """Put back each row ``flag_fid``'s decision deleted, as the log has it,
-    if the row is still deleted as that decision left it.
+def _log_deletion(con, flag_fid, row, was):
+    con.execute(
+        f'INSERT INTO "{FLAG_DELETIONS_LAYER}" '
+        "(flag_fid, label_fid, status, reason, annotator) VALUES (?, ?, ?, ?, ?)",
+        (flag_fid, row, *was),
+    )
 
-    A row that another ``real`` deleting flag also names stays deleted, now
-    for that flag: its log entry, reason and annotator move to it, so
-    changing that flag later puts the row back."""
+
+def _undo_deletions(con, flag_fid, reason):
+    """Put back each row flag ``flag_fid``'s fix deleted, as the log has it,
+    if the row is still deleted for ``reason``, the flag's type.
+
+    A row another flag's fix also logged stays deleted, now for that flag:
+    the row takes that flag's type as reason and its annotator, so undoing
+    that fix later puts the row back."""
     logged = con.execute(
-        f"SELECT l.fid, l.label_fid, l.status, l.reason, l.annotator, r.raw_id "
+        f"SELECT l.label_fid, l.status, l.reason, l.annotator "
         f'FROM "{FLAG_DELETIONS_LAYER}" AS l JOIN "{LABELS_LAYER}" AS r '
         "ON r.fid = l.label_fid WHERE l.flag_fid = ? AND r.status = 'deleted' "
-        "AND r.reason IS ? AND r.annotator IS ?",
-        (flag_fid, reason, _or_none(deleted_by)),
+        "AND r.reason IS ?",
+        (flag_fid, reason),
     ).fetchall()
-    others = _other_real_flags(con, flag_fid)
-    for log_fid, row, status, was_reason, was_annotator, raw_id in logged:
-        holder = next((o for o in others if raw_id in o[1]), None)
-        if holder is None:
-            con.execute(
-                f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
-                "WHERE fid = ?",
-                (status, was_reason, was_annotator, row),
-            )
-            continue
-        holder_fid, _, holder_reason, holder_annotator = holder
-        con.execute(
-            f'UPDATE "{FLAG_DELETIONS_LAYER}" SET flag_fid = ? WHERE fid = ?',
-            (holder_fid, log_fid),
+    for row, status, was_reason, was_annotator in logged:
+        holder = con.execute(
+            f'SELECT f.type, f.annotator FROM "{FLAG_DELETIONS_LAYER}" AS l '
+            f'JOIN "{FLAGS_LAYER}" AS f ON f.fid = l.flag_fid '
+            "WHERE l.label_fid = ? AND l.flag_fid != ? ORDER BY l.fid LIMIT 1",
+            (row, flag_fid),
+        ).fetchone()
+        restored = (
+            ("deleted", *holder) if holder else (status, was_reason, was_annotator)
         )
         con.execute(
-            f'UPDATE "{LABELS_LAYER}" SET reason = ?, annotator = ? WHERE fid = ?',
-            (holder_reason, holder_annotator, row),
+            f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
+            "WHERE fid = ?",
+            (*restored, row),
         )
     con.execute(f'DELETE FROM "{FLAG_DELETIONS_LAYER}" WHERE flag_fid = ?', (flag_fid,))
 
 
-def _other_real_flags(con, flag_fid):
-    """(fid, raw_ids, reason, annotator) of every other flag decided ``real``
-    whose type deletes rows."""
-    types = list(DELETING_FLAG_TYPES)
-    geom = gpkg_geometry.column(con, FLAGS_LAYER)
-    rows = con.execute(
-        f'SELECT fid, type, raw_ids, annotator, "{geom}" FROM "{FLAGS_LAYER}" '
-        f"WHERE decision = 'real' AND fid != ? AND type IN ({', '.join('?' * len(types))}) "
-        "ORDER BY fid",
-        (flag_fid, *types),
-    ).fetchall()
-    return [
-        (
-            fid,
-            set(
-                _deleted_raw_ids(
-                    con, kind, parse_raw_ids(raw_ids), gpkg_geometry.decode(blob)
-                )
-            ),
-            kind,
-            annotator,
-        )
-        for fid, kind, raw_ids, annotator, blob in rows
-    ]
-
-
 def _deleted_raw_ids(con, flag_type, raw_ids, location) -> list[int]:
-    """The raw_ids whose rows ``real`` on a flag of ``flag_type`` at
+    """The raw_ids whose rows Apply fix on a flag of ``flag_type`` at
     ``location`` deletes.
 
     A ``duplicate`` flag names two raw rows and sits at the middle of the
@@ -721,20 +1207,25 @@ def _deleted_raw_ids(con, flag_type, raw_ids, location) -> list[int]:
     return [int(covered)]
 
 
-def _clear_position(con):
+def _clear_position(con, layer: str = FLAGS_LAYER):
     ensure_review_tables(con)
-    con.execute(f'DELETE FROM "{REVIEW_POSITION_LAYER}"')
+    con.execute(
+        f'DELETE FROM "{REVIEW_POSITION_LAYER}" WHERE layer = ?', (layer,)
+    )
 
 
 def ensure_review_tables(con):
     """Create the review core's own tables, registered as GeoPackage
     attribute tables so GDAL and QGIS list them, if they are missing."""
     tables = {
-        # One row per label row a ``real`` decision deleted, with what it was.
+        # One row per label row a flag's Apply fix deleted, with what it was.
         FLAG_DELETIONS_LAYER: "flag_fid INTEGER NOT NULL, label_fid INTEGER NOT NULL, "
         "status TEXT, reason TEXT, annotator TEXT",
-        # At most one row: the layer and fid of the item the annotator moved to.
+        # At most one row per layer (flags, chips): the item the annotator moved to.
         REVIEW_POSITION_LAYER: "layer TEXT NOT NULL, item_fid INTEGER NOT NULL",
+        # One row per reference road copied into labels through the panel.
+        REFERENCE_COPIES_LAYER: "label_fid INTEGER NOT NULL, reference_fid INTEGER NOT NULL, "
+        "annotator TEXT",
     }
     for name, columns in (tables | proposals.TABLES).items():
         con.execute(
@@ -748,17 +1239,19 @@ def ensure_review_tables(con):
         )
 
 
+def _read_flags(gpkg, **kwargs):
+    return pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, fid_as_index=True, **kwargs)
+
+
 def _read_flag(gpkg, fid):
-    flags = pyogrio.read_dataframe(
-        gpkg, layer=FLAGS_LAYER, fid_as_index=True, where=f"fid = {int(fid)}"
-    )
+    flags = _read_flags(gpkg, where=f"fid = {int(fid)}")
     if flags.empty:
         raise ValueError(f"{gpkg} has no flag with fid {fid}")
     return flags.iloc[0]
 
 
 def _check_road_drawn(gpkg, flag):
-    """Refuse ``real`` on ``additional_reference_road`` flag ``flag`` unless an
+    """Refuse Apply fix on ``additional_reference_road`` flag ``flag`` unless an
     ``added`` or ``modified`` label row meets its area: the road the flag asks
     for."""
     statuses = ", ".join(f"'{s}'" for s in DRAWN_STATUSES)
@@ -773,44 +1266,125 @@ def _check_road_drawn(gpkg, flag):
         raise NoRoadDrawn(int(flag.name))
 
 
-def _rows_to_delete(gpkg, flag) -> list[int]:
-    """Labels fids of the rows ``real`` on ``flag`` deletes (see ``decide_flag``)."""
+def _rows_to_delete(gpkg, flag, *, held: bool = False) -> list[int]:
+    """Labels fids of the rows Apply fix on ``flag`` deletes (see
+    ``apply_fix``). With ``held``, also the rows it would delete that another
+    fix deleted already, so ``_delete_row`` can log them for this flag too."""
     raw_ids = parse_raw_ids(flag["raw_ids"])
     with closing(sqlite3.connect(gpkg)) as con:
         raw_ids = _deleted_raw_ids(con, flag["type"], raw_ids, flag.geometry)
     labels = pyogrio.read_dataframe(gpkg, layer=LABELS_LAYER, fid_as_index=True)
-    named = labels[
-        labels["raw_id"].isin(raw_ids) & labels["status"].isin(ROAD_STATUSES)
-    ]
+    named = labels[labels["raw_id"].isin(raw_ids)]
+    live = named["status"].isin(ROAD_STATUSES)
     if flag["type"] in AREA_DELETING_FLAG_TYPES:
-        inside = named[shapely.covers(flag.geometry, named.geometry.to_numpy())]
-        if len(named) and inside.empty:
+        inside = shapely.covers(flag.geometry, named.geometry.to_numpy())
+        if live.any() and not (live & inside).any():
             raise NothingToDelete(int(flag.name), raw_ids)
-        named = inside
-    return [int(f) for f in named.index]
+        named, live = named[inside], live[inside]
+    if held:
+        live |= named["status"] == "deleted"
+    return [int(f) for f in named[live].index]
 
 
-def review_tile(gpkg, fid: int, *, annotator: str, note: str | None = None):
-    """Mark kept tile ``fid`` reviewed, with the annotator and an optional note.
-    Reviewing it again replaces the annotator, and the note only when one is
-    given."""
+def copy_reference(
+    gpkg,
+    reference_fids,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+) -> tuple[int, ...]:
+    """Copy reference roads ``reference_fids`` whole from ``<zone>_reference.gpkg``
+    into ``gpkg``'s ``labels`` as ``added`` rows with reason
+    ``additional_reference_road``.
+
+    Each copy takes ``data_source`` from the zone's reference source, its
+    ``road_class``, ``scale_class`` and ``buffer`` from the reference-to-label
+    class map, and is logged in ``reference_copies``. Existing label rows are
+    untouched. Copying a ``reference_fid`` already logged for this zone raises
+    ``ReferenceAlreadyCopied`` without writing anything.
+    """
     annotator = _checked_annotator(annotator)
-    tiles = pyogrio.read_dataframe(
-        gpkg, layer=TILES_LAYER, read_geometry=False, where=f"fid = {int(fid)}"
+    fids = [int(f) for f in reference_fids]
+    if not fids:
+        raise ValueError("Select at least one reference road to copy.")
+    if len(set(fids)) != len(fids):
+        raise ValueError(f"Duplicate reference road fid in {fids}")
+
+    label_base = package_label_base(gpkg)
+    if label_base not in LABEL_BASES:
+        raise ValueError(f"{gpkg}: unknown label_base {label_base!r}")
+    data_source = reference_of(label_base)
+
+    ref_path = reference_path(Path(gpkg))
+    if not ref_path.exists():
+        raise FileNotFoundError(f"No reference roads file at {ref_path}")
+
+    where = f"fid IN ({', '.join(str(f) for f in fids)})"
+    ref = pyogrio.read_dataframe(
+        ref_path, layer=REFERENCE_LAYER, fid_as_index=True, where=where
     )
-    if tiles.empty or tiles["status"].iloc[0] != "kept":
-        raise ValueError(f"{gpkg}: tile {fid} is not a kept tile")
-    with _writing(gpkg) as con:
-        _clear_position(con)
-        con.execute(
-            f'UPDATE "{TILES_LAYER}" SET reviewed = 1, note = coalesce(?, note), '
-            "annotator = ? WHERE fid = ?",
-            (note, annotator, fid),
-        )
+    missing = [f for f in fids if f not in ref.index]
+    if missing:
+        raise ValueError(f"{ref_path} has no reference road with fid {missing}")
+
+    labels_crs = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["crs"]
+    if ref.crs is not None and labels_crs is not None and ref.crs != labels_crs:
+        ref = ref.to_crs(labels_crs)
+
+    prepared = []
+    for ref_fid in fids:
+        row = ref.loc[ref_fid]
+        geom = row.geometry
+        if geom is None or geom.is_empty:
+            raise ValueError(f"{ref_path}: reference road {ref_fid} has empty geometry")
+        line = shapely.force_2d(geom)
+        if line.geom_type != "LineString":
+            raise ValueError(
+                f"{ref_path}: reference road {ref_fid} is {line.geom_type}, expected LineString"
+            )
+        ref_class = _or_none(row["road_class"]) if "road_class" in ref.columns else None
+        road_class, scale_class, buf = reference_label_class(label_base, ref_class)
+        prepared.append((ref_fid, line, road_class, scale_class, buf))
+
+    with _writing(gpkg, record=record) as con:
+        ensure_review_tables(con)
+        placeholders = ", ".join("?" * len(fids))
+        already = [
+            int(r[0])
+            for r in con.execute(
+                f'SELECT reference_fid FROM "{REFERENCE_COPIES_LAYER}" '
+                f"WHERE reference_fid IN ({placeholders}) ORDER BY reference_fid",
+                fids,
+            ).fetchall()
+        ]
+        if already:
+            raise ReferenceAlreadyCopied(already)
+        geom_col, srs = con.execute(
+            "SELECT column_name, srs_id FROM gpkg_geometry_columns WHERE table_name = ?",
+            (LABELS_LAYER,),
+        ).fetchone()
+        copied = []
+        for ref_fid, line, road_class, scale_class, buf in prepared:
+            blob = gpkg_geometry.encode(line, int(srs))
+            cursor = con.execute(
+                f'INSERT INTO "{LABELS_LAYER}" '
+                f'("{geom_col}", raw_id, status, reason, annotator, '
+                "data_source, road_class, scale_class, buffer, surface) "
+                "VALUES (?, NULL, 'added', 'additional_reference_road', ?, ?, ?, ?, ?, NULL)",
+                (blob, annotator, data_source, road_class, scale_class, float(buf)),
+            )
+            label_fid = int(cursor.lastrowid)
+            con.execute(
+                f'INSERT INTO "{REFERENCE_COPIES_LAYER}" '
+                "(label_fid, reference_fid, annotator) VALUES (?, ?, ?)",
+                (label_fid, ref_fid, annotator),
+            )
+            copied.append(label_fid)
+    return tuple(copied)
 
 
 def progress(gpkg) -> Progress:
-    """Flags decided and kept tiles reviewed, out of the zone's queue."""
+    """Reviewed chips out of chips, and reviewed flags out of queued flags."""
     return snapshot(gpkg).progress()
 
 
@@ -821,21 +1395,27 @@ def _checked_annotator(annotator) -> str:
 
 
 @contextmanager
-def _writing(gpkg):
-    """A plain SQLite connection to ``gpkg`` in one transaction, committed on
-    success and rolled back on error."""
+def _writing(gpkg, *, record: review_history.Recording | None = None):
+    """Write in one transaction. Capture row changes before committing."""
+    change = None
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
+        con.execute("BEGIN IMMEDIATE")
+        before = review_history.read_rows(con) if record is not None else None
         yield con
+        if before is not None:
+            change = review_history.change(before, review_history.read_rows(con))
+    if record is not None:
+        record.change = change
 
 
 def _or_none(value):
     return None if pd.isna(value) else value
 
 
-def _decision(value) -> str:
-    """A flag's decision, with an empty one read as pending."""
-    return PENDING if pd.isna(value) else str(value)
+def _is_set(value) -> bool:
+    """A flag's ``reviewed``, with an empty one read as not reviewed."""
+    return False if pd.isna(value) else bool(value)
 
 
 def _grown(bounds, margin) -> Extent:

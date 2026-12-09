@@ -31,18 +31,16 @@ def client():
         yield c
 
 
-def test_the_client_decides_through_a_running_service(zone, client):
+def test_the_client_applies_a_fix_through_a_running_service(zone, client):
     first, second = review.build_queue(zone)[:2]
     assert client.ask("state", zone)["state"]["item"]["fid"] == first.fid
-    answer = client.ask(
-        "decide", zone, fid=first.fid, decision="real", annotator="Thandi"
-    )
+    answer = client.ask("apply_fix", zone, fid=first.fid, annotator="Thandi")
     assert answer["state"]["item"]["fid"] == second.fid
-    assert read(zone, "flags").loc[first.fid, "decision"] == "real"
+    assert bool(read(zone, "flags").loc[first.fid, "reviewed"])
 
 
 def test_a_refusal_comes_back_as_an_answer_and_the_service_keeps_running(zone, client):
-    refused = client.ask("decide", zone, fid=-1, decision="real", annotator="Thandi")
+    refused = client.ask("apply_fix", zone, fid=-1, annotator="Thandi")
     assert (refused["ok"], refused["error_type"]) == (False, "ValueError")
     assert client.ask("state", zone)["ok"]
 

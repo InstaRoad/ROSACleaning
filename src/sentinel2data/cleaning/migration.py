@@ -3,11 +3,13 @@ the cleaning work of its old package over.
 
 ``migrate_zone`` builds the zone fresh into a staging folder with the
 ``build-zones`` packager, both versions included. The old zone's work is
-carried version by version: a package from before the basemap choice, one
+carried version by version: a package from before the road label base choice, one
 flat GeoPackage, holds CDNGI raw labels, so its work goes into ``cdngi/`` and
-``overture/`` stays fresh; a zone folder carries each ``<basemap>/`` into its
-own. The ``basemap`` file is the old one's, ``cdngi`` for a flat package
-whatever the zone's suffix, so the work never hides behind a new default.
+``overture/`` stays fresh; a zone folder carries each ``<label_base>/`` into its
+own. The ``label_base`` file names the old folder's road label base, read
+from its ``basemap`` file up to package version 3, and ``cdngi`` for a flat
+package whatever the zone's suffix, so the work never hides behind a new
+default.
 
 Into each version, given its old package:
 
@@ -15,22 +17,25 @@ Into each version, given its old package:
    ``PACKAGE_VERSION``. A package newer than the code is refused.
 2. Compares its ``raw_labels`` with the rebuilt one by ``raw_id`` and exact
    geometry, and refuses the zone on any difference.
-3. Leaves out the ``proposed`` rows no annotator saved and no decided flag
+3. Leaves out the ``proposed`` rows no annotator saved and no reviewed flag
    names, and checks the other labels and the tiles with
    ``migration_checks``. A problem refuses the zone, a warning is listed. A
    single ``kept`` row whose geometry differs from its raw road gets the raw
    geometry back.
 4. Writes the labels into the staged package with their fids, copies the
-   tiles' ``reviewed``, ``note`` and ``annotator``, and writes its decided
-   flags with their fids.
+   chips' ``reviewed`` and ``annotator``, and writes its reviewed flags with
+   their fids. Up to version 3 a flag held a ``decision`` (``real`` and
+   ``not_defect`` become reviewed; ``pending`` and ``needs_qgis`` do not)
+   and tiles held ``reviewed``, ``note`` and ``annotator`` (each reviewed
+   kept tile becomes 16 reviewed chips, and the tile review fields drop).
 
 Then it runs the detectors on each staged version. ``detect`` never changes a
-decided flag and adds no flag with a key one already has, so a decided flag
-the run finds again stays as it was. A decided flag whose key the run did not
+reviewed flag and adds no flag with a key one already has, so a reviewed flag
+the run finds again stays as it was. A reviewed flag whose key the run did not
 find is dropped and listed. The flags that stay get their review logs back,
 which still name the right label rows because the label fids are kept, so
-undo in the review core works on them. Pending flags are never carried over:
-the run regenerates them.
+Undo fix in the review core works on them. Flags not reviewed are never
+carried over: the run regenerates them.
 
 It never writes the old package. The CLI moves the staged folder into
 ``--out`` once every zone is free of problems.
@@ -50,37 +55,44 @@ import pyogrio
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.allocation import annotator_of
 from sentinel2data.cleaning.contract import (
-    BASEMAPS,
+    CHIP_COLUMNS,
+    CHIP_ROWS,
+    CHIPS_LAYER,
     CONNECTOR_VERTICES_LAYER,
     FLAG_DELETIONS_LAYER,
     FLAG_TYPES,
     FLAGS_LAYER,
+    LABEL_BASES,
     LABELS_LAYER,
     PACKAGE_VERSION,
-    PENDING,
     PROPOSAL_ROWS_LAYER,
     RAW_LABELS_LAYER,
+    REFERENCE_COPIES_LAYER,
     TILES_LAYER,
+    is_reviewed,
 )
 from sentinel2data.cleaning.detect import detect_zone, find_packaged_zones
 from sentinel2data.cleaning.detectors import DetectorConfig
 from sentinel2data.cleaning.migration_checks import check_carried
 from sentinel2data.cleaning.packager import (
-    BasemapUnset,
+    LabelBaseUnset,
     ZoneFolder,
     ZoneInputs,
     is_open_elsewhere,
     package_version,
     package_zone,
+    read_label_base_file,
     zone_folder_of,
 )
 from sentinel2data.cleaning.review import ensure_review_tables
 
-# Tile fields that hold an annotator's review.
-TILE_WORK_FIELDS = ("reviewed", "note", "annotator")
+# Up to version 3, tile fields that held an annotator's review.
+V3_TILE_WORK_FIELDS = ("reviewed", "note", "annotator")
+# Columns carried for chips, matched to the rebuilt chips by (tile_id, chip).
+CHIP_CARRY_COLUMNS = ("tile_id", "chip", "reviewed", "annotator")
 # The column of ``OldPackage.labels`` and ``flags`` that holds each row's geometry blob.
 GEOMETRY = "__geometry__"
-# The review core's logs of what each decision did to labels, by ``flag_fid``.
+# The review core's logs of what each flag's fix did to labels, by ``flag_fid``.
 REVIEW_LOGS = (FLAG_DELETIONS_LAYER, PROPOSAL_ROWS_LAYER, CONNECTOR_VERTICES_LAYER)
 
 
@@ -98,16 +110,19 @@ class OldPackage:
     version: int
     labels: pd.DataFrame
     raw: pd.DataFrame  # raw_id and GEOMETRY
-    tiles: pd.DataFrame  # tile_id, status and TILE_WORK_FIELDS
+    tiles: pd.DataFrame  # tile_id, status (and V3_TILE_WORK_FIELDS up to version 3)
     flags: pd.DataFrame
     # The largest labels fid the package ever used, deleted rows included.
     last_label_fid: int
     # Review log table -> its rows, for the ones the package has.
     logs: dict[str, pd.DataFrame] = field(default_factory=dict)
+    # Carried chip review rows: tile_id, chip, reviewed, annotator.
+    chips: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=CHIP_CARRY_COLUMNS))
+    # Copied reference roads log (keyed by label_fid/reference_fid, not flag_fid).
+    reference_copies: pd.DataFrame | None = None
 
-    def decided_flags(self) -> pd.DataFrame:
-        decision = self.flags["decision"]
-        return self.flags.loc[decision.notna() & decision.ne(PENDING)]
+    def reviewed_flags(self) -> pd.DataFrame:
+        return self.flags.loc[is_reviewed(self.flags)]
 
 
 @dataclass(frozen=True)
@@ -261,8 +276,8 @@ def _v2_flag_key(key):
     return f"{V2_RENAMES.get(detector, detector)}:{V2_RENAMES.get(flag_type, flag_type)}:{rest}"
 
 
-# The detector and flag source that a package from before the basemap choice
-# names ``overture``, and the basemap-neutral names they have now.
+# The detector and flag source that a package from before the road label base
+# choice names ``overture``, and the names they have now, which fit either base.
 FLAT_RENAMES = {"overture": "reference"}
 
 
@@ -287,8 +302,55 @@ def _flat_flag_key(key):
     return f"{FLAT_RENAMES.get(detector, detector)}:{rest}"
 
 
+# v3 flag ``decision`` -> v4 ``reviewed``. ``pending`` is not reviewed too.
+V3_REVIEWED = {"real": True, "not_defect": True, "needs_qgis": False}
+
+
+def _v3_to_v4(package: OldPackage) -> StepResult:
+    """Turn each flag's ``decision`` into ``reviewed``, listing each decided
+    flag's new value with its fids. The annotator stays. Turn each reviewed
+    v3 kept tile into 16 reviewed chips with the tile's annotator, and drop
+    the tile review fields.
+
+    Version 4 also renames ``basemap`` to ``label_base``, but the folder's
+    file and the ``package_metadata`` column are written fresh by the
+    rebuild: ``_old_label_base`` reads the old file."""
+    flags = package.flags
+    decision = flags.pop("decision")
+    names = {d: "reviewed" if r else "not reviewed" for d, r in V3_REVIEWED.items()}
+    translations = _renamed("flag decision", decision, names, "flag")
+    flags["reviewed"] = decision.map(V3_REVIEWED).fillna(False).astype(bool)
+
+    problems = []
+    tiles = package.tiles
+    reviewed_col = tiles.pop("reviewed") if "reviewed" in tiles else pd.Series(0, index=tiles.index)
+    if "note" in tiles:
+        tiles.pop("note")
+    annotator_col = tiles.pop("annotator") if "annotator" in tiles else pd.Series(pd.NA, index=tiles.index)
+    chip_rows = []
+    n_chips = CHIP_COLUMNS * CHIP_ROWS
+    for fid, tile_id, status, reviewed, annotator in zip(
+        tiles.index.tolist(),
+        tiles["tile_id"].tolist(),
+        tiles["status"].tolist(),
+        reviewed_col.tolist(),
+        annotator_col.tolist(),
+    ):
+        if not _missing(reviewed) and reviewed not in (0, 1):
+            problems.append(f"tile fid {fid}: non-boolean reviewed: {reviewed!r} ({tile_id})")
+            continue
+        if not _missing(reviewed) and bool(reviewed) and status == "kept":
+            for chip in range(1, n_chips + 1):
+                chip_rows.append(
+                    {"tile_id": tile_id, "chip": chip, "reviewed": True, "annotator": annotator}
+                )
+            translations.append(f"reviewed tile {tile_id} -> {n_chips} reviewed chips")
+    package.chips = pd.DataFrame(chip_rows, columns=CHIP_CARRY_COLUMNS)
+    return StepResult(translations, problems)
+
+
 # Package version -> the step that translates a package of that version to the next.
-VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3}
+VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4}
 assert set(VERSION_STEPS) == set(range(1, PACKAGE_VERSION)), "every old version needs a step"
 
 
@@ -356,19 +418,19 @@ class VersionMigration:
         lines += [f"translated {t}" for t in self.translations]
         lines += [f"warning: {w}" for w in self.warnings]
         if self.carried_flags:
-            lines.append(f"carried over {self.carried_flags} decided flag(s)")
+            lines.append(f"carried over {self.carried_flags} reviewed flag(s)")
         if self.dropped_flags:
-            lines.append(f"dropped {len(self.dropped_flags)} decided flag(s): {'; '.join(self.dropped_flags)}")
+            lines.append(f"dropped {len(self.dropped_flags)} reviewed flag(s): {'; '.join(self.dropped_flags)}")
         return lines
 
 
 @dataclass
 class ZoneMigration:
-    """One zone copy's migration: the staged folder, its basemap and each
+    """One zone copy's migration: the staged folder, its road label base and each
     version's report."""
 
     staged: ZoneFolder
-    basemap: str
+    label_base: str
     versions: dict[str, VersionMigration]
     old: "OldZone | None" = None
     # Problems with the old zone as a whole, before any version is carried.
@@ -377,25 +439,25 @@ class ZoneMigration:
     @property
     def problems(self) -> list[str]:
         return self.zone_problems + [
-            f"{basemap}: {problem}" for basemap, v in self.versions.items() for problem in v.problems
+            f"{label_base}: {problem}" for label_base, v in self.versions.items() for problem in v.problems
         ]
 
     def report(self) -> list[str]:
         if self.old is None:
-            return [f"fresh build (no old copy), basemap {self.basemap}"]
-        lines = [f"basemap {self.basemap}"]
-        for basemap, version in self.versions.items():
-            lines += [f"{basemap}: {line}" for line in version.report()]
+            return [f"fresh build (no old copy), road label base {self.label_base}"]
+        lines = [f"road label base {self.label_base}"]
+        for label_base, version in self.versions.items():
+            lines += [f"{label_base}: {line}" for line in version.report()]
         return lines
 
 
 @dataclass(frozen=True)
 class OldZone:
-    """An old zone copy: its zone GeoPackage per basemap and its basemap. A
-    flat package, from before the basemap choice, is one CDNGI version."""
+    """An old zone copy: its zone GeoPackage per road label base and its road label base. A
+    flat package, from before the road label base choice, is one CDNGI version."""
 
     versions: dict[str, Path]
-    basemap: str
+    label_base: str
     flat: bool
 
 
@@ -403,8 +465,8 @@ def find_old_copies(old_dir, annotator: str) -> dict[str, list[tuple[str, "OldZo
     """zone filename -> the (key, old zone) of each zone in ``old_dir`` that
     can be ``annotator``'s old copy of it: one outside the annotator layout,
     as in a flat folder, or one under the annotator's code. A zone folder
-    whose ``basemap`` file is missing or names no basemap is a problem
-    string in place of the old zone."""
+    whose ``label_base`` file (``basemap`` up to version 3) is missing or
+    names no road label base is a problem string in place of the old zone."""
     by_folder: dict[Path, dict[str, Path]] = defaultdict(dict)
     keys: dict[Path, str] = {}
     for key, gpkg in find_packaged_zones(old_dir).items():
@@ -423,42 +485,54 @@ def find_old_copies(old_dir, annotator: str) -> dict[str, list[tuple[str, "OldZo
 def _old_zone(folder: ZoneFolder, versions: dict[str, Path]) -> "OldZone | str":
     if "" in versions:
         if len(versions) > 1:
-            return f"{folder.root} holds both a flat GeoPackage and basemap versions"
+            return f"{folder.root} holds both a flat GeoPackage and road label base versions"
         return OldZone({"cdngi": versions[""]}, "cdngi", flat=True)
     try:
-        basemap = folder.read_basemap()
-    except BasemapUnset as exc:
+        label_base = _old_label_base(folder)
+    except LabelBaseUnset as exc:
         return str(exc)
-    return OldZone({b: versions[b] for b in BASEMAPS if b in versions}, basemap, flat=False)
+    return OldZone({b: versions[b] for b in LABEL_BASES if b in versions}, label_base, flat=False)
+
+
+# The name of the zone folder's ``label_base`` file up to package version 3.
+V3_LABEL_BASE_FILE = "basemap"
+
+
+def _old_label_base(folder: ZoneFolder) -> str:
+    """The road label base an old zone folder names: in its ``label_base``
+    file, or in its ``basemap`` file if it is from version 3 or before."""
+    if folder.label_base_file.exists():
+        return folder.read_label_base()
+    return read_label_base_file(folder.root / V3_LABEL_BASE_FILE)
 
 
 def migrate_zone(
     zone: ZoneInputs, old: OldZone | None, staging_dir: Path, config: DetectorConfig, **build
 ) -> ZoneMigration:
-    """Build ``zone`` into ``staging_dir`` on ``old``'s basemap and carry each
+    """Build ``zone`` into ``staging_dir`` on ``old``'s road label base and carry each
     of ``old``'s versions into its own, then run the detectors on every
-    version and keep the carried decided flags the run found again. ``build``
+    version and keep the carried reviewed flags the run found again. ``build``
     holds the ``package_zone`` inputs. A problem in the carry-over stops the
     migration before the detector runs; writing the review logs after them
     can add one too. A migration with problems must not have its staged
     folder used."""
-    folder = package_zone(zone, output_dir=staging_dir, basemap=old.basemap if old else None, **build)
+    folder = package_zone(zone, output_dir=staging_dir, label_base=old.label_base if old else None, **build)
     migration = ZoneMigration(
-        folder, folder.read_basemap(), {b: VersionMigration() for b in BASEMAPS}, old
+        folder, folder.read_label_base(), {b: VersionMigration() for b in LABEL_BASES}, old
     )
     packages = {}
     if old is not None:
-        for basemap, old_gpkg in old.versions.items():
-            packages[basemap] = _carry_over(
-                Path(old_gpkg), folder.version(basemap).gpkg, migration.versions[basemap], old.flat
+        for label_base, old_gpkg in old.versions.items():
+            packages[label_base] = _carry_over(
+                Path(old_gpkg), folder.version(label_base).gpkg, migration.versions[label_base], old.flat
             )
     if migration.problems:
         return migration
     for version in folder.versions:
         run = detect_zone(version.gpkg, config)
-        package = packages.get(version.basemap)
+        package = packages.get(version.label_base)
         if package is not None:
-            _keep_found_flags(version.gpkg, package, run.flag_keys, migration.versions[version.basemap])
+            _keep_found_flags(version.gpkg, package, run.flag_keys, migration.versions[version.label_base])
     return migration
 
 
@@ -484,11 +558,11 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: VersionMigration, fla
     migration.problems += _raw_mismatch(old_gpkg, new_gpkg)
 
     old_labels = package.labels
-    # A decided flag keeps its proposed row, saved or not: needs_qgis leaves it unsaved.
-    decided_proposals = {int(fid) for fid in package.decided_flags()["proposal_fid"].dropna()}
+    # A reviewed flag keeps its proposed row, saved or not: Mark reviewed leaves it unsaved.
+    reviewed_proposals = {int(fid) for fid in package.reviewed_flags()["proposal_fid"].dropna()}
     unsaved_proposals = [
         fid for fid, status, annotator in zip(old_labels.index, old_labels["status"], old_labels["annotator"])
-        if status == "proposed" and _missing(annotator) and int(fid) not in decided_proposals
+        if status == "proposed" and _missing(annotator) and int(fid) not in reviewed_proposals
     ]
     labels = old_labels.drop(index=unsaved_proposals)
     # Checked against the old raw labels: the ones the annotator edited.
@@ -499,17 +573,17 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: VersionMigration, fla
         return None
     migration.summary = summarise_labels(labels)
     migration.problems += _write_rows(new_gpkg, LABELS_LAYER, labels, last_fid=package.last_label_fid)
-    _write_tiles(new_gpkg, package.tiles)
-    migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.decided_flags())
+    _write_chips(new_gpkg, package.chips)
+    migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.reviewed_flags())
     return package
 
 
 def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionMigration):
-    """Drop and list each carried decided flag whose key the detector run did
+    """Drop and list each carried reviewed flag whose key the detector run did
     not find, with its proposed row if no one saved it, and give the others
     their review logs back."""
-    decided = package.decided_flags()
-    not_found = decided[~decided["flag_key"].isin(list(found_keys))]
+    reviewed = package.reviewed_flags()
+    not_found = reviewed[~reviewed["flag_key"].isin(list(found_keys))]
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
         con.executemany(f'DELETE FROM "{FLAGS_LAYER}" WHERE fid = ?', [(int(fid),) for fid in not_found.index])
@@ -518,14 +592,13 @@ def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionM
             [(int(fid),) for fid in not_found["proposal_fid"] if not _missing(fid)],
         )
         ensure_review_tables(con)
-    migration.dropped_flags = [
-        f"fid {fid} {flag_type} {decision}"
-        for fid, flag_type, decision in zip(not_found.index, not_found["type"], not_found["decision"])
-    ]
-    carried = decided.index.difference(not_found.index)
+    migration.dropped_flags = [f"fid {fid} {flag_type}" for fid, flag_type in zip(not_found.index, not_found["type"])]
+    carried = reviewed.index.difference(not_found.index)
     migration.carried_flags = len(carried)
     for table, rows in package.logs.items():
         migration.problems += _write_rows(gpkg, table, rows.loc[rows["flag_fid"].isin(list(carried))])
+    if package.reference_copies is not None:
+        migration.problems += _write_rows(gpkg, REFERENCE_COPIES_LAYER, package.reference_copies)
 
 
 def _raw_mismatch(old_gpkg, new_gpkg) -> list[str]:
@@ -555,14 +628,41 @@ def _read_old(gpkg, version) -> OldPackage:
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         flags = _read_table(con, FLAGS_LAYER) if FLAGS_LAYER in tables else pd.DataFrame()
         logs = {table: _read_table(con, table) for table in REVIEW_LOGS if table in tables}
+        reference_copies = (
+            _read_table(con, REFERENCE_COPIES_LAYER)
+            if REFERENCE_COPIES_LAYER in tables
+            else None
+        )
+        chips = (
+            pd.read_sql_query(
+                f'SELECT c.fid, t.tile_id, c.chip, c.reviewed, c.annotator '
+                f'FROM "{CHIPS_LAYER}" AS c JOIN "{TILES_LAYER}" AS t ON t.fid = c.tile_fid',
+                con,
+                index_col="fid",
+            )
+            if version >= 4 and CHIPS_LAYER in tables
+            else pd.DataFrame(columns=CHIP_CARRY_COLUMNS)
+        )
         # GeoPackage fids only grow: sqlite_sequence holds the largest one ever used.
         sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (LABELS_LAYER,)).fetchone()
-    for column in ("flag_key", "type", "decision", "annotator", "proposal_fid"):
+    review_column = "decision" if version < 4 else "reviewed"
+    for column in ("flag_key", "type", review_column, "annotator", "proposal_fid"):
         if column not in flags:
             flags[column] = pd.Series(pd.NA, index=flags.index, dtype="object")
     last_fid = max([int(fid) for fid in labels.index] + [int(sequence[0]) if sequence else 0], default=0)
-    tiles = tiles.filter(items=["tile_id", "status", *TILE_WORK_FIELDS])
-    return OldPackage(version, labels, raw.filter(items=["raw_id", GEOMETRY]), tiles, flags, last_fid, logs)
+    tile_cols = ["tile_id", "status", *V3_TILE_WORK_FIELDS] if version < 4 else ["tile_id", "status"]
+    tiles = tiles.filter(items=tile_cols)
+    return OldPackage(
+        version,
+        labels,
+        raw.filter(items=["raw_id", GEOMETRY]),
+        tiles,
+        flags,
+        last_fid,
+        logs,
+        chips=chips,
+        reference_copies=reference_copies,
+    )
 
 
 def _tile_statuses(gpkg) -> dict[str, str | None]:
@@ -631,18 +731,24 @@ def _sql(value):
     return value.item() if hasattr(value, "item") else value
 
 
-def _write_tiles(gpkg, tiles: pd.DataFrame):
-    """Copy each old tile's review onto the staged tile with its ``tile_id``.
-    ``check_carried`` has made sure both packages have the same tiles."""
+def _write_chips(gpkg, chips: pd.DataFrame):
+    """Copy each carried chip's review onto the staged chip matching its
+    ``tile_id`` and ``chip`` number."""
+    if chips.empty:
+        return
+    worked = chips[chips["reviewed"].fillna(0).astype(bool) | chips["annotator"].notna()]
+    if worked.empty:
+        return
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
-        worked = tiles[tiles["reviewed"].fillna(0).astype(bool) | tiles["note"].notna() | tiles["annotator"].notna()]
+        tile_fids = dict(con.execute(f'SELECT tile_id, fid FROM "{TILES_LAYER}"').fetchall())
         con.executemany(
-            f'UPDATE "{TILES_LAYER}" SET reviewed = ?, note = ?, annotator = ? WHERE tile_id = ?',
+            f'UPDATE "{CHIPS_LAYER}" SET reviewed = ?, annotator = ? WHERE tile_fid = ? AND chip = ?',
             [
-                (int(bool(_sql(reviewed))), _sql(note), _sql(annotator), tile_id)
-                for tile_id, reviewed, note, annotator in zip(
-                    worked["tile_id"], worked["reviewed"], worked["note"], worked["annotator"]
+                (int(bool(_sql(reviewed))), _sql(annotator), tile_fids[tile_id], int(chip))
+                for tile_id, chip, reviewed, annotator in zip(
+                    worked["tile_id"], worked["chip"], worked["reviewed"], worked["annotator"]
                 )
+                if tile_id in tile_fids
             ],
         )

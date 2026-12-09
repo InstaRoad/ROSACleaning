@@ -2,7 +2,7 @@
 
 Each test builds annotator B's zones with ``build-zones``, turns the train
 zone's CDNGI version into an old flat package, ``<zone>/<zone>.gpkg`` from
-before the basemap choice, that holds cleaning work, and migrates it into a
+before the road label base choice, that holds cleaning work, and migrates it into a
 fresh ``--out``. B owns the train zone and has a copy of the shared test zone.
 The tests read what the command leaves in ``--out`` and what it prints.
 """
@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from contextlib import closing
 from pathlib import Path
 
+import pandas as pd
 import pyogrio
 import pytest
 import shapely
@@ -27,7 +28,7 @@ from typer.testing import CliRunner
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.detect import detect_zone
 from sentinel2data.cleaning.detectors import DetectorConfig
-from sentinel2data.cleaning.review import decide_flag
+from sentinel2data.cleaning.review import apply_fix, reject, undo_fix
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import (
     TEST_ZONE,
@@ -43,6 +44,7 @@ from tests.sentinel2data.test_build_zones import (
 )
 from tests.sentinel2data.test_detect import base_config
 from tests.sentinel2data.test_detect_reference import label_copies
+from tests.sentinel2data.zone_expectations import MAP_THEMES
 
 ANNOTATOR = "B"
 TRAIN_DIR = Path("B", "Train", TRAIN_ZONE)
@@ -62,27 +64,63 @@ def gpkg_path_of(packaged) -> Path:
     return version_gpkg(zone_dir(packaged, TRAIN_ZONE), "cdngi")
 
 
-def new_gpkg(folder: Path, basemap="cdngi") -> Path:
-    """A migrated zone folder's ``basemap`` version."""
-    return version_gpkg(folder, basemap)
+def new_gpkg(folder: Path, label_base="cdngi") -> Path:
+    """A migrated zone folder's ``label_base`` version."""
+    return version_gpkg(folder, label_base)
 
 
 def make_flat(zone_folder: Path, gpkg: Path) -> Path:
     """Write ``zone_folder``'s CDNGI version to ``gpkg`` as a package from
-    before the basemap choice (see ``drop_basemap``)."""
+    before the road label base choice (see ``drop_label_base``)."""
     gpkg.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(version_gpkg(zone_folder, "cdngi"), gpkg)
-    return drop_basemap(gpkg)
+    return drop_label_base(gpkg)
 
 
-def drop_basemap(gpkg: Path) -> Path:
-    """Turn a CDNGI version into a package from before the basemap choice: no
-    basemap in package_metadata and no added_road_classes table."""
+def to_v3_tiles(gpkg: Path) -> Path:
+    """Turn a version 4 package's tiles and chips back into version 3: drop the
+    ``chips`` layer and put ``reviewed``, ``note`` and ``annotator`` back on
+    ``tiles``."""
     with connect(gpkg) as con, con:
-        con.execute("ALTER TABLE package_metadata DROP COLUMN basemap")
+        con.execute('DROP TABLE IF EXISTS "chips"')
+        con.execute('DROP TABLE IF EXISTS "rtree_chips_geom"')
+        for table in ("gpkg_contents", "gpkg_geometry_columns", "gpkg_ogr_contents", "gpkg_extensions"):
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (table,)).fetchone():
+                con.execute(f"DELETE FROM {table} WHERE table_name = 'chips'")
+        con.execute("ALTER TABLE tiles ADD COLUMN reviewed INTEGER DEFAULT 0")
+        con.execute("ALTER TABLE tiles ADD COLUMN note TEXT")
+        con.execute("ALTER TABLE tiles ADD COLUMN annotator TEXT")
+    return gpkg
+
+
+def drop_label_base(gpkg: Path) -> Path:
+    """Turn a CDNGI version into a package from before the road label base choice: no
+    road label base in package_metadata, no added_road_classes table, version 3
+    tiles, and flags with a ``decision`` (see ``to_decisions``)."""
+    to_decisions(gpkg)
+    to_v3_tiles(gpkg)
+    with connect(gpkg) as con, con:
+        con.execute("ALTER TABLE package_metadata DROP COLUMN label_base")
         con.execute('DROP TABLE "added_road_classes"')
         for table in ("gpkg_contents", "gpkg_ogr_contents"):
             con.execute(f"DELETE FROM {table} WHERE table_name = 'added_road_classes'")
+    set_version(gpkg, 3)
+    return gpkg
+
+
+def to_decisions(gpkg: Path) -> Path:
+    """Give the flags version 3's ``decision`` in place of ``reviewed``, as
+    the version 3 review core left them: ``not_defect`` on a rejected
+    proposal, ``real`` on any other reviewed flag, else ``pending``."""
+    with connect(gpkg) as con, con:
+        con.execute("ALTER TABLE flags ADD COLUMN decision TEXT")
+        con.execute("UPDATE flags SET decision = CASE WHEN reviewed THEN 'real' ELSE 'pending' END")
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'proposal_rows'").fetchone():
+            con.execute(
+                "UPDATE flags SET decision = 'not_defect' "
+                "WHERE fid IN (SELECT flag_fid FROM proposal_rows WHERE removed = 1)"
+            )
+        con.execute("ALTER TABLE flags DROP COLUMN reviewed")
     return gpkg
 
 
@@ -213,7 +251,7 @@ def read_labels(gpkg):
     return pyogrio.read_dataframe(gpkg, layer="labels", fid_as_index=True)
 
 
-def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_reasons(
+def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_reasons(
     shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
 ):
     old, fids = flat_old
@@ -224,7 +262,7 @@ def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_rea
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     version = pyogrio.read_dataframe(gpkg, layer="package_metadata")
-    assert version["package_version"].tolist() == [3]
+    assert version["package_version"].tolist() == [4]
     after = read_labels(gpkg)
     carried = after.loc[after.index <= fids["proposal"]]
     # Every old row but the unsaved proposal, with its fid, raw_id and status.
@@ -243,18 +281,25 @@ def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_rea
     assert len(proposed) and min(proposed) > fids["gone"]
 
     tiles = pyogrio.read_dataframe(gpkg, layer="tiles", fid_as_index=True)
-    assert bool(tiles.at[1, "reviewed"]) and tiles.at[1, "note"] == "checked" and tiles.at[1, "annotator"] == "ann"
-    assert not tiles.drop(index=1)["reviewed"].astype(bool).any()
+    assert not ({"reviewed", "note", "annotator"} & set(tiles.columns))
+    chips = pyogrio.read_dataframe(gpkg, layer="chips", fid_as_index=True)
+    tile1_chips = chips[chips["tile_fid"] == 1]
+    assert len(tile1_chips) == 16
+    assert bool(tile1_chips["reviewed"].all()) and set(tile1_chips["annotator"]) == {"ann"}
+    other_chips = chips[chips["tile_fid"] != 1]
+    assert len(other_chips) == 16
+    assert not other_chips["reviewed"].astype(bool).any() and other_chips["annotator"].isna().all()
+    assert f"translated reviewed tile {tiles.at[1, 'tile_id']} -> 16 reviewed chips" in result.output
 
     flags = pyogrio.read_dataframe(gpkg, layer="flags", read_geometry=False)
-    assert (flags["decision"] == "pending").all() and flags["annotator"].isna().all()
+    assert not flags["reviewed"].any() and flags["annotator"].isna().all()
     assert "phantom?" not in set(flags["type"])
 
     # The summary: one entry per raw_id, the split with its piece statuses,
-    # the translations, and the dropped decided flag.
+    # the translations, and the dropped reviewed flag.
     assert "split 1" in result.output and "raw_id 3: deleted, kept" in result.output
     assert "added 1" in result.output and "deleted 1" in result.output and "modified 1" in result.output
-    # v1 -> v2, then v2 -> v3.
+    # v1 -> v2, then v2 -> v3, then v3 -> v4.
     assert "defect phantom -> reason missing_overture_road (1 row)" in result.output
     assert "flag type phantom? -> missing_overture_road" in result.output
     assert "reason missing_overture_road -> missing_reference_road (1 row: fid 1)" in result.output
@@ -262,7 +307,7 @@ def test_a_v1_package_comes_out_as_v3_with_the_same_rows_fids_and_translated_rea
         f"reason additional_overture_road -> additional_reference_road (1 row: fid {fids['added']})" in result.output
     )
     assert "flag type missing_overture_road -> missing_reference_road (1 flag, keys rewritten: fid" in result.output
-    assert "dropped" in result.output and "missing_reference_road real" in result.output
+    assert "dropped" in result.output and "missing_reference_road" in result.output.split("dropped")[1]
     # The shared zone had no old copy, so it is a fresh build.
     assert new_gpkg(out / SHARED_DIR).is_file()
     assert "fresh build" in result.output
@@ -329,8 +374,8 @@ def layout_old(packaged, tmp_path) -> Path:
     """An old folder in the annotator layout: every annotator's copies as v2
     flat packages."""
     old = tmp_path / "old"
-    for basemap_file in packaged.rglob("basemap"):
-        folder = basemap_file.parent
+    for label_base_file in packaged.rglob("label_base"):
+        folder = label_base_file.parent
         set_version(make_flat(folder, gpkg_in(old / folder.relative_to(packaged))), 2)
     return old
 
@@ -338,14 +383,14 @@ def layout_old(packaged, tmp_path) -> Path:
 def test_a_package_newer_than_the_code_is_refused_and_not_written(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
-    set_version(gpkg_in(layout_old / SHARED_DIR), 4)
+    set_version(gpkg_in(layout_old / SHARED_DIR), 5)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
 
     assert result.exit_code == 1
     assert f"Refused {SHARED_DIR.as_posix()}:" in result.output
-    assert "package version 4, newer than this code's 3" in result.output
+    assert "package version 5, newer than this code's 4" in result.output
     assert not (out / SHARED_DIR).exists()
     assert new_gpkg(out / TRAIN_DIR).is_file()
 
@@ -361,8 +406,10 @@ def test_in_the_annotator_layout_each_zone_comes_from_the_annotators_own_copy(
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
 
-    tiles = pyogrio.read_dataframe(new_gpkg(out / SHARED_DIR), layer="tiles", fid_as_index=True)
-    assert tiles.at[1, "note"] == "b's"
+    chips = pyogrio.read_dataframe(new_gpkg(out / SHARED_DIR), layer="chips", fid_as_index=True)
+    tile1_chips = chips[chips["tile_fid"] == 1]
+    assert len(tile1_chips) == 16 and bool(tile1_chips["reviewed"].all())
+    assert set(tile1_chips["annotator"]) == {"B"}
     assert "migrated from package version 2" in result.output
     assert sorted(p.relative_to(out).as_posix() for p in out.glob("*/*/*")) == [
         SHARED_DIR.as_posix(), TRAIN_DIR.as_posix(),
@@ -395,7 +442,7 @@ def test_old_is_unchanged_and_a_rerun_into_a_fresh_out_gives_the_same_result(
     assert tree_digest(old) == before
     for folder in (TRAIN_DIR, SHARED_DIR):
         first, second = new_gpkg(tmp_path / "first" / folder), new_gpkg(tmp_path / "second" / folder)
-        for layer in ("raw_labels", "labels", "tiles", "flags", "package_metadata"):
+        for layer in ("raw_labels", "labels", "tiles", "chips", "flags", "package_metadata"):
             assert table(first, layer).equals(table(second, layer)), (folder, layer)
 
 
@@ -442,7 +489,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
     # The shared zone is migrated first and passes; the train zone is refused.
-    set_version(gpkg_in(layout_old / TRAIN_DIR), 4)
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 5)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
@@ -454,7 +501,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     assert summary(1, 0, 1) in lines
     heading = lines.index("Refused zones, fix these in --old then rerun with --resume:")
     assert lines[heading + 1] == f"  {TRAIN_DIR.as_posix()}:"
-    assert lines[heading + 2].startswith("    - ") and "newer than this code's 3" in lines[heading + 2]
+    assert lines[heading + 2].startswith("    - ") and "newer than this code's 4" in lines[heading + 2]
     assert not (out / TRAIN_DIR).exists()
     # The refusals and the summary go to stderr; the zone reports and writes to stdout.
     stderr, stdout = result.stderr.splitlines(), result.stdout.splitlines()
@@ -468,7 +515,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
 def test_after_fixing_a_refused_zone_a_resume_run_writes_it_and_leaves_the_written_one_alone(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
-    set_version(gpkg_in(layout_old / TRAIN_DIR), 4)
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 5)
     out = tmp_path / "out"
     run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
     shared_before = tree_digest(out / SHARED_DIR)
@@ -720,7 +767,7 @@ def test_a_v2_package_has_its_reasons_and_flag_types_renamed_and_each_rename_lis
             f"(1 flag, keys rewritten: fid {flag})"
         ),
         # The base config runs no invalid_car detector, so the flag is not found again.
-        f"dropped 1 decided flag(s): fid {flag} invalid_car_reference_road real",
+        f"dropped 1 reviewed flag(s): fid {flag} invalid_car_reference_road",
     ):
         assert line in result.output, result.output
 
@@ -819,7 +866,7 @@ def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
     """An old flat folder holding B's train zone as a v1 package in which the
     annotator decided detect's ``missing_reference_road`` flag ``real``,
     deleting the Street's rows. Returns the folder, the detector config, the
-    flag's fid and v2 key, and the label fids the decision deleted."""
+    flag's fid and v2 key, and the label fids the fix deleted."""
     config = overture_detector_config(tmp_path, shared_synthetic_zone)
     old = tmp_path / "old"
     (old / TRAIN_ZONE).mkdir(parents=True)
@@ -827,16 +874,16 @@ def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
     detect_zone(gpkg, DetectorConfig.load(config))
     flags = read_flags(gpkg)
     (fid,) = flags.index[flags["type"] == "missing_reference_road"]
-    deleted = decide_flag(gpkg, int(fid), "real", annotator="ann")
+    deleted = apply_fix(gpkg, int(fid), annotator="ann")
     assert deleted
-    drop_basemap(gpkg)
+    drop_label_base(gpkg)
     make_v1(gpkg)
     make_v1_flags(gpkg)
     assert read_flags(gpkg).at[fid, "type"] == "phantom?"
     return old, config, int(fid), flags.at[fid, "flag_key"], list(deleted)
 
 
-def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still_be_undone(
+def test_a_real_v1_flag_the_rebuild_finds_again_is_carried_over_reviewed_and_can_still_be_undone(
     shared_synthetic_zone, baseline, reviewed_v1_old, tmp_path
 ):
     old, config, fid, key, deleted = reviewed_v1_old
@@ -849,8 +896,8 @@ def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still
     flags = read_flags(gpkg)
     flag = flags[flags["flag_key"] == key]
     assert flag.index.tolist() == [fid]
-    assert (flag.at[fid, "type"], flag.at[fid, "decision"], flag.at[fid, "annotator"]) == (
-        "missing_reference_road", "real", "ann",
+    assert (flag.at[fid, "type"], bool(flag.at[fid, "reviewed"]), flag.at[fid, "annotator"]) == (
+        "missing_reference_road", True, "ann",
     )
     assert (flag.at[fid, "detector"], flag.at[fid, "source"]) == ("reference", "reference")
     assert f"translated flag detector overture -> reference (1 flag, keys rewritten: fid {fid})" in result.output
@@ -861,14 +908,14 @@ def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still
     assert set(labels.loc[deleted, "reason"]) == {"missing_reference_road"}
     assert "dropped" not in result.output
 
-    # Undo in the review core puts the Street's rows back.
-    decide_flag(gpkg, fid, "not_defect", annotator="ann")
+    # Undo fix in the review core puts the Street's rows back.
+    undo_fix(gpkg, fid, annotator="ann")
     labels = read_labels(gpkg)
     assert set(labels.loc[deleted, "status"]) == {"kept"}
     assert labels.loc[deleted, "reason"].isna().all()
 
 
-def test_a_decided_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_listed(
+def test_a_reviewed_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_listed(
     shared_synthetic_zone, baseline, reviewed_v1_old, tmp_path
 ):
     old, config, found_fid, _, _ = reviewed_v1_old
@@ -887,25 +934,26 @@ def test_a_decided_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_
     gpkg = new_gpkg(out / TRAIN_DIR)
     flags = read_flags(gpkg)
     assert "stub:stub:999@370300,6249300" not in set(flags["flag_key"])
-    assert flags.at[found_fid, "decision"] == "real"
+    assert bool(flags.at[found_fid, "reviewed"])
     assert deletion_log(gpkg, gone_fid) == []
-    assert f"dropped 1 decided flag(s): fid {gone_fid} stub real" in result.output
-    assert "carried over 1 decided flag(s)" in result.output
+    assert f"dropped 1 reviewed flag(s): fid {gone_fid} stub" in result.output
+    assert "carried over 1 reviewed flag(s)" in result.output
 
 
-def test_decided_v1_gap_proposals_are_carried_over_and_their_decisions_can_still_be_undone(
+def test_accepted_and_rejected_v1_gap_proposals_are_carried_over_and_can_still_be_undone(
     shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
 ):
     old = tmp_path / "old"
     (old / TRAIN_ZONE).mkdir(parents=True)
     old_gpkg = Path(shutil.copy(gpkg_path_of(packaged), gpkg_in(old / TRAIN_ZONE)))
     detect_zone(old_gpkg, DetectorConfig.load(detector_config))
-    drop_basemap(old_gpkg)
     flags = read_flags(old_gpkg)
     accepted, rejected = flags.index[flags["proposal_fid"].notna()][:2]
     accepted_row, rejected_row = (int(flags.at[f, "proposal_fid"]) for f in (accepted, rejected))
-    decide_flag(old_gpkg, int(accepted), "real", annotator="ann")
-    decide_flag(old_gpkg, int(rejected), "not_defect", annotator="ann")
+    apply_fix(old_gpkg, int(accepted), annotator="ann")
+    reject(old_gpkg, int(rejected), annotator="ann")
+    drop_label_base(old_gpkg)
+    assert read_flags(old_gpkg).loc[[accepted, rejected], "decision"].tolist() == ["real", "not_defect"]
     make_v1(old_gpkg)
     with connect(old_gpkg) as con, con:
         for fid, before in con.execute("SELECT fid, before FROM proposal_rows").fetchall():
@@ -918,44 +966,47 @@ def test_decided_v1_gap_proposals_are_carried_over_and_their_decisions_can_still
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     carried = read_flags(gpkg).loc[[accepted, rejected]]
-    assert carried["decision"].tolist() == ["real", "not_defect"]
-    assert "carried over 2 decided flag(s)" in result.output
+    assert carried["reviewed"].tolist() == [True, True]
+    assert "carried over 2 reviewed flag(s)" in result.output
     labels = read_labels(gpkg)
     assert labels.at[accepted_row, "status"] == "added" and rejected_row not in labels.index
 
-    # Undo puts the accepted connector back to proposed and the rejected one back.
-    decide_flag(gpkg, int(accepted), "needs_qgis", annotator="ann")
-    decide_flag(gpkg, int(rejected), "needs_qgis", annotator="ann")
+    # Undo fix puts the accepted connector back to proposed and the rejected one back.
+    undo_fix(gpkg, int(accepted), annotator="ann")
+    undo_fix(gpkg, int(rejected), annotator="ann")
     labels = read_labels(gpkg)
     assert labels.at[accepted_row, "status"] == "proposed"
     assert labels.at[rejected_row, "status"] == "proposed"
 
 
-def test_a_gap_proposal_decided_needs_qgis_keeps_its_proposed_row(
+def test_a_gap_proposal_marked_needs_qgis_is_not_carried_and_the_rebuild_proposes_it_again(
     shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
 ):
     old = tmp_path / "old"
     (old / TRAIN_ZONE).mkdir(parents=True)
     old_gpkg = Path(shutil.copy(gpkg_path_of(packaged), gpkg_in(old / TRAIN_ZONE)))
     detect_zone(old_gpkg, DetectorConfig.load(detector_config))
-    drop_basemap(old_gpkg)
+    drop_label_base(old_gpkg)
     flags = read_flags(old_gpkg)
     fid = flags.index[flags["proposal_fid"].notna()][0]
-    row = int(flags.at[fid, "proposal_fid"])
-    # needs_qgis leaves the proposed row as detect wrote it, with no annotator.
-    decide_flag(old_gpkg, int(fid), "needs_qgis", annotator="ann")
+    key = flags.at[fid, "flag_key"]
+    # needs_qgis left the proposed row as detect wrote it, with no annotator.
+    with connect(old_gpkg) as con, con:
+        con.execute("UPDATE flags SET decision = 'needs_qgis', annotator = 'ann' WHERE fid = ?", (int(fid),))
     out = tmp_path / "out"
 
-    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     gpkg = new_gpkg(out / TRAIN_DIR)
-    assert read_flags(gpkg).at[fid, "decision"] == "needs_qgis"
-    assert read_labels(gpkg).at[row, "status"] == "proposed"
-    decide_flag(gpkg, int(fid), "real", annotator="ann")
-    assert read_labels(gpkg).at[row, "status"] == "added"
+    flags = read_flags(gpkg)
+    (again,) = flags.index[flags["flag_key"] == key]
+    assert (bool(flags.at[again, "reviewed"]), flags.at[again, "annotator"]) == (False, None)
+    assert read_labels(gpkg).at[int(flags.at[again, "proposal_fid"]), "status"] == "proposed"
+    assert f"translated flag decision needs_qgis -> not reviewed (1 flag: fid {fid})" in result.output
+    assert "carried over" not in result.output
 
 
-# --- the basemap versions ----------------------------------------------------
+# --- the road label base versions ----------------------------------------------------
 
 
 def test_a_flat_packages_work_lands_in_the_cdngi_version_and_the_overture_version_is_fresh(
@@ -967,19 +1018,19 @@ def test_a_flat_packages_work_lands_in_the_cdngi_version_and_the_overture_versio
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     folder = out / TRAIN_DIR
-    assert (folder / "basemap").read_text() == "cdngi\n"
+    assert (folder / "label_base").read_text() == "cdngi\n"
     assert read_labels(new_gpkg(folder)).at[fids["added"], "status"] == "added"
     overture = read_labels(new_gpkg(folder, "overture"))
     fresh = read_labels(version_gpkg(zone_dir(packaged, TRAIN_ZONE), "overture"))
     assert overture.loc[overture["status"] != "proposed", "raw_id"].tolist() == fresh["raw_id"].tolist()
     assert set(overture["status"]) <= {"kept", "proposed"} and overture["annotator"].isna().all()
     overture_flags = read_flags(new_gpkg(folder, "overture"))
-    assert len(overture_flags) and (overture_flags["decision"] == "pending").all()
-    assert f"{TRAIN_DIR.as_posix()}:\n  basemap cdngi\n  cdngi: migrated from package version 1" in result.output
+    assert len(overture_flags) and not overture_flags["reviewed"].any()
+    assert f"{TRAIN_DIR.as_posix()}:\n  road label base cdngi\n  cdngi: migrated from package version 1" in result.output
     assert "  overture: fresh build (no old work)" in result.output
 
 
-def test_a_flat_urban_zone_keeps_cdngi_as_its_basemap(shared_synthetic_zone, baseline, detector_config, packaged, tmp_path):
+def test_a_flat_urban_zone_keeps_cdngi_as_its_label_base(shared_synthetic_zone, baseline, detector_config, packaged, tmp_path):
     # The val zone is _Urban, so a fresh build starts on Overture.
     old = tmp_path / "old"
     make_flat(zone_dir(packaged, VAL_ZONE), gpkg_in(old / VAL_ZONE))
@@ -988,28 +1039,51 @@ def test_a_flat_urban_zone_keeps_cdngi_as_its_basemap(shared_synthetic_zone, bas
     run_migrate(shared_synthetic_zone, baseline, detector_config, old, out, annotator="C")
 
     folder = out / "C" / "Val" / VAL_ZONE
-    assert (folder / "basemap").read_text() == "cdngi\n"
+    assert (folder / "label_base").read_text() == "cdngi\n"
     root = ET.parse(folder / f"{VAL_ZONE}.qgs").getroot()
     labels = [ml.findtext("datasource") for ml in root.iter("maplayer") if ml.findtext("layername") == "Labels"]
     assert labels == [f"./cdngi/{VAL_ZONE}.gpkg|layername=labels"]
+    # The project is the current writer's: its map themes and Final preview.
+    assert [p.get("name") for p in root.iter("visibility-preset")] == list(MAP_THEMES)
+    preview = [ml.findtext("datasource") for ml in root.iter("maplayer") if ml.findtext("layername") == "Final preview"]
+    assert preview == [f"./cdngi/{VAL_ZONE}.gpkg|layername=labels|subset=\"status\" IN ('kept', 'modified', 'added')"]
     # With no old copy, the shared zone C also owns starts on its default.
-    assert (out / "C" / "Shared" / TEST_ZONE / "basemap").read_text() == "cdngi\n"
+    assert (out / "C" / "Shared" / TEST_ZONE / "label_base").read_text() == "cdngi\n"
+
+
+def make_v3(folder: Path) -> Path:
+    """Turn a zone folder from today's packager into package version 3,
+    undoing each version 4 change: the ``label_base`` file and metadata
+    column are named ``basemap`` again, tiles hold ``reviewed``/``note``/
+    ``annotator`` with no ``chips`` layer, and flags hold a ``decision`` (see
+    ``to_decisions``)."""
+    (folder / "label_base").rename(folder / "basemap")
+    for label_base in ("cdngi", "overture"):
+        gpkg = to_v3_tiles(to_decisions(new_gpkg(folder, label_base)))
+        with connect(gpkg) as con, con:
+            con.execute("ALTER TABLE package_metadata RENAME COLUMN label_base TO basemap")
+        set_version(gpkg, 3)
+    return folder
 
 
 @pytest.fixture
 def folder_old(packaged, tmp_path) -> Path:
-    """An old folder holding B's train zone in the basemap layout, its
-    basemap switched to Overture, with a reviewed tile in each version."""
+    """An old folder holding B's train zone as a version 3 zone folder, its
+    road label base switched to Overture, with a reviewed tile in each version."""
     old = tmp_path / "old"
     folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
-    (folder / "basemap").write_text("overture\n")
-    for basemap in ("cdngi", "overture"):
-        with connect(new_gpkg(folder, basemap)) as con, con:
-            con.execute("UPDATE tiles SET reviewed = 1, note = ? WHERE fid = 1", (f"{basemap} note",))
+    (folder / "label_base").write_text("overture\n")
+    make_v3(folder)
+    for label_base in ("cdngi", "overture"):
+        with connect(new_gpkg(folder, label_base)) as con, con:
+            con.execute(
+                "UPDATE tiles SET reviewed = 1, note = ?, annotator = ? WHERE fid = 1",
+                (f"{label_base} note", f"{label_base}_ann"),
+            )
     return old
 
 
-def test_a_zone_folder_carries_each_version_into_its_own_and_keeps_its_basemap(
+def test_a_v3_zone_folder_carries_each_version_into_its_own_and_keeps_its_road_label_base(
     shared_synthetic_zone, baseline, detector_config, folder_old, tmp_path
 ):
     out = tmp_path / "out"
@@ -1017,17 +1091,29 @@ def test_a_zone_folder_carries_each_version_into_its_own_and_keeps_its_basemap(
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, folder_old, out)
 
     folder = out / TRAIN_DIR
-    assert (folder / "basemap").read_text() == "overture\n"
-    for basemap in ("cdngi", "overture"):
-        tiles = pyogrio.read_dataframe(new_gpkg(folder, basemap), layer="tiles", fid_as_index=True)
-        assert tiles.at[1, "note"] == f"{basemap} note"
+    # The v3 basemap file comes out as label_base, naming the same version.
+    assert (folder / "label_base").read_text() == "overture\n"
+    assert not (folder / "basemap").exists()
+    for label_base in ("cdngi", "overture"):
+        gpkg = new_gpkg(folder, label_base)
+        tiles = pyogrio.read_dataframe(gpkg, layer="tiles", fid_as_index=True)
+        assert not ({"reviewed", "note", "annotator"} & set(tiles.columns))
+        chips = pyogrio.read_dataframe(gpkg, layer="chips", fid_as_index=True)
+        tile1 = chips[chips["tile_fid"] == 1]
+        assert len(tile1) == 16 and bool(tile1["reviewed"].all())
+        assert set(tile1["annotator"]) == {f"{label_base}_ann"}
+        other = chips[chips["tile_fid"] != 1]
+        assert len(other) == 16 and not other["reviewed"].astype(bool).any()
+        metadata = pyogrio.read_dataframe(gpkg, layer="package_metadata")
+        assert metadata.columns.tolist() == ["package_version", "label_base"]
+        assert metadata.values.tolist() == [[4, label_base]]
     assert "cdngi: migrated from package version 3" in result.output
     assert "overture: migrated from package version 3" in result.output
     # Only a flat package names the overture detector.
     assert "flag detector" not in result.output
 
 
-def test_a_zone_folder_with_no_basemap_file_is_refused(
+def test_a_v3_zone_folder_with_no_basemap_file_is_refused(
     shared_synthetic_zone, baseline, detector_config, folder_old, tmp_path
 ):
     (folder_old / TRAIN_ZONE / "basemap").unlink()
@@ -1038,3 +1124,64 @@ def test_a_zone_folder_with_no_basemap_file_is_refused(
     assert result.exit_code == 1
     assert f"Refused {TRAIN_DIR.as_posix()}: " in result.output and "no basemap file" in result.output
     assert_only_shared_zone_written(out)
+
+
+def test_a_v3_flags_decision_becomes_reviewed_and_keeps_its_annotator(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
+    old_gpkg = new_gpkg(folder)
+    detect_zone(old_gpkg, DetectorConfig.load(detector_config))
+    make_v3(folder)
+    flags = read_flags(old_gpkg)
+    real, not_defect, needs_qgis = (int(f) for f in flags.index[flags["proposal_fid"].isna()][:3])
+    pending = int(flags.index[flags["proposal_fid"].notna()][0])
+    keys = flags["flag_key"]
+    with connect(old_gpkg) as con, con:
+        for fid, decision in ((real, "real"), (not_defect, "not_defect"), (needs_qgis, "needs_qgis")):
+            con.execute("UPDATE flags SET decision = ?, annotator = 'ann' WHERE fid = ?", (decision, fid))
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+
+    flags = read_flags(new_gpkg(out / TRAIN_DIR))
+    assert "decision" not in flags.columns
+    for fid in (real, not_defect):
+        assert (bool(flags.at[fid, "reviewed"]), flags.at[fid, "annotator"]) == (True, "ann")
+    # Not reviewed: regenerated by the rebuild's detect, as detector output.
+    for fid in (needs_qgis, pending):
+        (again,) = flags.index[flags["flag_key"] == keys[fid]]
+        assert not flags.at[again, "reviewed"] and pd.isna(flags.at[again, "annotator"])
+    for line in (
+        f"translated flag decision real -> reviewed (1 flag: fid {real})",
+        f"translated flag decision not_defect -> reviewed (1 flag: fid {not_defect})",
+        f"translated flag decision needs_qgis -> not reviewed (1 flag: fid {needs_qgis})",
+        "carried over 2 reviewed flag(s)",
+    ):
+        assert line in result.output, result.output
+
+
+def test_a_v4_zone_folder_carries_reviewed_chips_over(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
+    old_gpkg = new_gpkg(folder)
+    chips_before = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
+    picked = [int(chips_before.index[2]), int(chips_before.index[20])]
+    with connect(old_gpkg) as con, con:
+        con.executemany(
+            "UPDATE chips SET reviewed = 1, annotator = ? WHERE fid = ?",
+            [("Thandi", picked[0]), ("Sipho", picked[1])],
+        )
+    out = tmp_path / "out"
+
+    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+
+    chips_after = pyogrio.read_dataframe(new_gpkg(out / TRAIN_DIR), layer="chips", fid_as_index=True)
+    assert len(chips_after) == 32
+    assert (bool(chips_after.at[picked[0], "reviewed"]), chips_after.at[picked[0], "annotator"]) == (True, "Thandi")
+    assert (bool(chips_after.at[picked[1], "reviewed"]), chips_after.at[picked[1], "annotator"]) == (True, "Sipho")
+    rest = chips_after.drop(index=picked)
+    assert not rest["reviewed"].astype(bool).any() and rest["annotator"].isna().all()

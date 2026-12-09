@@ -3,8 +3,14 @@
 QGIS's Python has none of the review core's dependencies (pandas, shapely,
 pyogrio), so the plugin runs this module in the repo's Python and sends one
 JSON request per line on stdin. Each answer is one JSON line on stdout. Every
-request names its GeoPackage and the service keeps no state between
-requests, like the review core under it.
+request names its GeoPackage, and the zone's whole review state lives in it.
+
+The one thing the service keeps between requests is its undo history: a
+``Service`` holds, for the session, what each write changed (see
+``review_history``), so ``undo`` and ``redo`` can take a write back and put it
+in again. The history is never stored in the zone. It clears when a request
+names another GeoPackage (another zone, or another road label base's
+version) and when the service restarts.
 
 Run it with ``python -m sentinel2data.cleaning.review_service``.
 """
@@ -13,83 +19,248 @@ import dataclasses
 import json
 import sys
 
-from sentinel2data.cleaning import review
-from sentinel2data.cleaning.contract import FLAG_SOURCES, FLAG_TYPES
+from sentinel2data.cleaning import graph_preview, review, review_history
+from sentinel2data.cleaning.contract import FLAG_TYPES
 
-# The values each ``QueueFilter`` field takes, for the plugin's filter lists.
-FILTER_CHOICES = {
-    "kind": list(review.ITEM_KINDS),
+# The values the plugin's lists offer: the ``QueueFilter`` scope and flag
+# type, and the chip order.
+CHOICES = {
+    "scope": list(review.SCOPES),
     "flag_type": list(FLAG_TYPES),
-    "source": list(FLAG_SOURCES),
+    "chip_order": list(review.CHIP_ORDERS),
 }
 
 
-def handle(request: dict) -> dict:
-    """Answer one request: ``{"ok": true, "state": ...}`` with the zone's
-    review state after the request, or ``{"ok": false, "error": ...,
-    "error_type": ...}`` when the review core refused it or failed.
+@dataclasses.dataclass(frozen=True)
+class Action:
+    """The undo label and optional flag or chip to return to."""
 
-    This is the plugin's only way in, so every error comes back as an answer
-    and the service keeps running."""
-    try:
-        return _answer(request)
-    except Exception as exc:  # noqa: BLE001 (the plugin shows every failure)
-        return {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
+    name: str
+    layer: str | None = None
+    fid: int | None = None
 
 
-def _answer(request: dict) -> dict:
+@dataclasses.dataclass(frozen=True)
+class Step:
+    action: Action
+    change: review_history.Change
+
+
+class Service:
+    """The review service for one session: answers requests and keeps the
+    undo history of its writes."""
+
+    def __init__(self):
+        self.gpkg: str | None = None
+        self.undo: list[Step] = []
+        self.redo: list[Step] = []
+
+    def handle(self, request: dict) -> dict:
+        """Answer one request: ``{"ok": true, "state": ...}`` with the zone's
+        review state after the request, or ``{"ok": false, "error": ...,
+        "error_type": ...}`` when the review core refused it or failed.
+
+        This is the plugin's only way in, so every error comes back as an
+        answer and the service keeps running."""
+        try:
+            return self._answer(request)
+        except Exception as exc:  # noqa: BLE001 (the plugin shows every failure)
+            return {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
+
+    def _answer(self, request: dict) -> dict:
+        gpkg, op = request["gpkg"], request["op"]
+        if gpkg != self.gpkg:
+            self.gpkg, self.undo, self.redo = gpkg, [], []
+        if op == "find":
+            found = review.find(gpkg, request["kind"], request["fid"])
+            return {"ok": True, "found": dataclasses.asdict(found)}
+        if op == "graph_preview":
+            graph = graph_preview.training_graph(gpkg, request.get("chip_fid"))
+            return {"ok": True, "graph": graph}
+
+        listed = _listed(request)
+        if op in ("undo", "redo"):
+            self._step(gpkg, op, **listed)
+            return {"ok": True, "state": self._state(gpkg, **listed)}
+
+        record = review_history.Recording()
+        answer, action = _dispatch(request, record, **listed)
+        if action is not None and record.change is not None and record.change.rows:
+            self.undo.append(Step(action, record.change))
+            self.redo = []
+        active_fid = None
+        if action is not None and action.layer == review.FLAGS_LAYER:
+            assert action.fid is not None
+            if request.get("stay"):
+                review.select_flag(gpkg, action.fid, include_filtered=True, **listed)
+                active_fid = action.fid
+            else:
+                review.go_past(gpkg, action.layer, action.fid, **listed)
+        elif op == "select_found_flag":
+            active_fid = request["fid"]
+        elif op in ("state", "copy_reference"):
+            active_fid = request.get("active_fid")
+
+        return answer | {"state": self._state(gpkg, **listed, active_fid=active_fid)}
+
+    def _step(self, gpkg, op, *, queue_filter, chip_order):
+        """Undo the last write, or redo the last undone, and stay on its flag
+        or chip. A write whose rows changed since is refused and kept."""
+        side, other = (self.undo, self.redo) if op == "undo" else (self.redo, self.undo)
+        if not side:
+            raise NothingToStep(op)
+        step = side[-1]
+        put = review_history.undo if op == "undo" else review_history.redo
+        action = step.action
+        put(gpkg, step.change, f"{op} {action.name}")
+        other.append(side.pop())
+        if action.layer == review.FLAGS_LAYER and action.fid is not None:
+            review.stay_on(
+                gpkg, action.layer, action.fid, queue_filter, chip_order=chip_order
+            )
+        elif action.layer == review.CHIPS_LAYER and action.fid is not None:
+            review.go_to_chip(gpkg, action.fid, chip_order=chip_order)
+
+    def _state(self, gpkg, *, queue_filter, chip_order, active_fid=None) -> dict:
+        return _state(gpkg, queue_filter, chip_order, active_fid) | {
+            "undo": self.undo[-1].action.name if self.undo else None,
+            "redo": self.redo[-1].action.name if self.redo else None,
+        }
+
+
+class NothingToStep(Exception):
+    def __init__(self, op):
+        super().__init__(f"Nothing to {op}.")
+
+
+def _dispatch(
+    request: dict, record: review_history.Recording, *, queue_filter, chip_order
+) -> tuple[dict, Action | None]:
+    """Run one request. Each write also describes its undo step."""
     gpkg = request["gpkg"]
-    queue_filter = review.QueueFilter(**(request.get("filter") or {}))
+    listed = {"queue_filter": queue_filter, "chip_order": chip_order}
     answer: dict = {"ok": True}
+    action = None
     match request["op"]:
         case "state":
             pass
-        case "decide":
-            deleted = review.decide_flag(
-                gpkg,
-                request["fid"],
-                request["decision"],
-                annotator=request["annotator"],
+        case "apply_fix":
+            fid = request["fid"]
+            deleted = review.apply_fix(
+                gpkg, fid, annotator=request["annotator"], record=record
             )
             answer["deleted"] = list(deleted)
-            # Walk on to the next item in order, done or not.
-            review.go_past(gpkg, review.FLAGS_LAYER, request["fid"], queue_filter)
-        case "review_tile":
-            review.review_tile(
+            action = Action(f"apply fix on #{fid}", review.FLAGS_LAYER, fid)
+        case "reject":
+            fid = request["fid"]
+            review.reject(gpkg, fid, annotator=request["annotator"], record=record)
+            action = Action(f"reject #{fid}", review.FLAGS_LAYER, fid)
+        case "mark_reviewed":
+            fid = request["fid"]
+            review.set_reviewed(
+                gpkg,
+                fid,
+                request["reviewed"],
+                annotator=request["annotator"],
+                record=record,
+            )
+            done = "reviewed" if request["reviewed"] else "not reviewed"
+            action = Action(f"#{fid} {done}", review.FLAGS_LAYER, fid)
+        case "undo_fix":
+            fid = request["fid"]
+            review.undo_fix(gpkg, fid, annotator=request["annotator"], record=record)
+            action = Action(f"undo fix on #{fid}", review.FLAGS_LAYER, fid)
+        case "copy_reference":
+            copied = review.copy_reference(
+                gpkg,
+                request["reference_fids"],
+                annotator=request["annotator"],
+                record=record,
+            )
+            answer["copied"] = list(copied)
+            roads = (
+                "reference road"
+                if len(copied) == 1
+                else f"{len(copied)} reference roads"
+            )
+            action = Action(f"copy {roads}")
+        case "previous_flag":
+            answer["moved"] = review.go_previous_flag(gpkg, **listed) is not None
+        case "next_flag":
+            answer["moved"] = review.go_next_flag(gpkg, **listed) is not None
+        case "select_flag" | "select_found_flag" as op:
+            review.select_flag(
                 gpkg,
                 request["fid"],
-                annotator=request["annotator"],
-                note=request.get("note"),
+                include_filtered=op == "select_found_flag",
+                **listed,
             )
-            review.go_past(gpkg, review.TILES_LAYER, request["fid"], queue_filter)
-        case "previous":
-            answer["moved"] = review.go_back(gpkg, queue_filter) is not None
-        case "next":
-            answer["moved"] = review.go_forward(gpkg, queue_filter) is not None
-        case "back":
-            moved = review.go_back_to_undone(gpkg, queue_filter)
-            answer["moved"] = moved is not None
-        case "forward":
-            moved = review.go_forward_to_undone(gpkg, queue_filter)
-            answer["moved"] = moved is not None
-        case "go_to":
-            review.go_to(gpkg, request["kind"], request["fid"], queue_filter)
+        case "previous_chip":
+            answer["moved"] = (
+                review.go_previous_chip(gpkg, chip_order=chip_order) is not None
+            )
+        case "next_chip":
+            answer["moved"] = (
+                review.go_next_chip(gpkg, chip_order=chip_order) is not None
+            )
+        case "go_to_chip":
+            review.go_to_chip(gpkg, request["fid"], chip_order=chip_order)
+        case "set_chip_reviewed":
+            fid = request["fid"]
+            review_result = review.set_chip_reviewed(
+                gpkg,
+                fid,
+                request["reviewed"],
+                annotator=request["annotator"],
+                record=record,
+            )
+            answer["chip_review"] = dataclasses.asdict(review_result)
+            done = "reviewed" if review_result.reviewed else "not reviewed"
+            action = Action(
+                f"chip {review_result.chip} {done}", review.CHIPS_LAYER, fid
+            )
         case op:
             raise ValueError(f"unknown op {op!r}")
-    return answer | {"state": _state(gpkg, queue_filter)}
+    return answer, action
 
 
-def _state(gpkg, queue_filter) -> dict:
-    snap = review.snapshot(gpkg)  # the one read of the zone for this answer
+def _listed(request: dict) -> dict:
+    """The request's flag list settings: its ``QueueFilter`` and its chip
+    order, checked once."""
+    queue_filter = review.QueueFilter(**(request.get("filter") or {}))
+    # The annotator's own setting, sent with each request, never stored.
+    chip_order = request.get("chip_order") or review.DEFAULT_CHIP_ORDER
+    if chip_order not in review.CHIP_ORDERS:
+        raise ValueError(
+            f"chip order must be one of {review.CHIP_ORDERS}, got {chip_order!r}"
+        )
+    return {"queue_filter": queue_filter, "chip_order": chip_order}
+
+
+def _state(gpkg, queue_filter, chip_order, active_fid: int | None) -> dict:
+    # The one read of the zone for this answer.
+    snap = review.snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
-    item = snap.current(queue_filter)
+    selected = None
+    if snap.position == (review.FLAGS_LAYER, active_fid):
+        selected = next((i for i in snap.items if i.fid == active_fid), None)
+    item = selected or snap.current(queue_filter)
+    chip = snap.current_chip()
+    chips = list(snap.chips)
     p = snap.progress()
     return {
         "item": None if item is None else _item(item),
+        "active_fid": None if selected is None else selected.fid,
         "fix": _fix(gpkg, item),
-        "index": len(queue) if item is None else queue.index(item),
+        "roads": list(review.flag_roads(gpkg, item.fid)) if item is not None else [],
+        "index": next(
+            (n for n, listed in enumerate(queue) if listed == item), len(queue)
+        ),
         "length": len(queue),
         "items": [_entry(i) for i in queue],
+        "proposal_fids": [i.fid for i in queue if i.is_proposal],
+        "chip": None if chip is None else dataclasses.asdict(chip),
+        "chip_index": None if chip is None else chips.index(chip),
         "progress": {
             "done": p.done,
             "total": p.total,
@@ -97,34 +268,35 @@ def _state(gpkg, queue_filter) -> dict:
             **dataclasses.asdict(p),
         },
         "hidden": sorted(snap.hidden),
-        "needs_qgis": len(snap.needs_qgis()),
-        "choices": FILTER_CHOICES,
+        "choices": CHOICES,
     }
 
 
-def _entry(item: review.QueueItem) -> list:
-    """One queue item for the plugin's jump list, kept short because the
-    whole queue goes with every answer: kind, fid, name and status."""
-    if isinstance(item, review.TileItem):
-        return [item.kind, item.fid, item.tile_id, "reviewed" if item.done else ""]
-    return [item.kind, item.fid, item.type, item.decision]
+def _entry(item: review.FlagItem) -> list:
+    """One flag of the plugin's flag list, kept short because the whole list
+    goes with every answer: ``[fid, name, type, reviewed, chip]``. The name is
+    what the list shows and what typing filters, "#12 stub" or "#3 gap
+    (proposal)". The chip is its number in its tile, or None."""
+    name = f"#{item.fid} {item.type}" + (" (proposal)" if item.is_proposal else "")
+    return [item.fid, name, item.type, item.reviewed, item.chip]
 
 
-def _fix(gpkg, item: review.QueueItem | None) -> dict | None:
-    """What ``real`` does, or did, to the labels for a flag item."""
-    if not isinstance(item, review.FlagItem):
+def _fix(gpkg, item: review.FlagItem | None) -> dict | None:
+    """What Apply fix does, or did, to the labels for a flag item."""
+    if item is None:
         return None
     return dataclasses.asdict(review.fix_preview(gpkg, item.fid))
 
 
-def _item(item: review.QueueItem) -> dict:
+def _item(item: review.FlagItem) -> dict:
     return {"kind": item.kind, "done": item.done, **dataclasses.asdict(item)}
 
 
 def serve(stdin=sys.stdin, stdout=sys.stdout):
+    service = Service()
     for line in stdin:
         if line.strip():
-            stdout.write(json.dumps(handle(json.loads(line))) + "\n")
+            stdout.write(json.dumps(service.handle(json.loads(line))) + "\n")
             stdout.flush()
 
 

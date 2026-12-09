@@ -140,7 +140,7 @@ def build_zones(
     ] = False,
 ):
     """Build fresh zone packages into one folder per annotator: per copy, a CDNGI and an Overture
-    version of the zone and one QGIS project. The basemap starts as Overture for _Urban zones and
+    version of the zone and one QGIS project. The road label base starts as Overture for _Urban zones and
     CDNGI otherwise."""
     from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, package_zone
 
@@ -164,7 +164,7 @@ def build_zones(
                 refused.append(label)
                 typer.echo(f"Refused {label}: {exc}", err=True)
                 continue
-            typer.echo(f"Built {label} -> {folder.root} (basemap {folder.read_basemap()})")
+            typer.echo(f"Built {label} -> {folder.root} (road label base {folder.read_label_base()})")
 
     if refused:
         typer.echo(f"{len(refused)} zone(s) not rebuilt (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
@@ -208,8 +208,8 @@ def migrate_zones(
 ):
     """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
 
-    A package from before the basemap choice has its work carried into the CDNGI version, with the
-    basemap left as CDNGI, and gets a fresh Overture version. Each zone is written to --out as soon as
+    A package from before the road label base choice has its work carried into the CDNGI version, with the
+    road label base left as CDNGI, and gets a fresh Overture version. Each zone is written to --out as soon as
     it passes. A zone with a problem is refused and not written, and the summary at the end lists what
     to fix. After fixing them in --old, rerun with --resume to migrate only the zones not yet in --out."""
     import shutil
@@ -340,7 +340,7 @@ ZONE_HELP = "Zone filename stem (every copy of it) or zone path under --zones-di
 def _packaged_zones(zones_dir, names) -> dict:
     """zone package key under ``zones_dir`` -> zone GeoPackage, for ``names``
     or every zone when none are given. Each version of a zone is a package,
-    keyed ``<zone path>/<basemap>``. A name matches a package key, a zone
+    keyed ``<zone path>/<label_base>``. A name matches a package key, a zone
     path, or a zone filename, so a zone filename picks both versions of
     every copy of a shared zone. A name that matches nothing stops the
     command."""
@@ -364,7 +364,7 @@ def _packaged_zones(zones_dir, names) -> dict:
 def _zone_folders(zones_dir, names) -> dict:
     """zone path under ``zones_dir`` -> ZoneFolder, for every zone with any
     package that ``_packaged_zones`` picks for ``names``. A package from
-    before the basemap choice is a zone folder too, with no versions."""
+    before the road label base choice is a zone folder too, with no versions."""
     from sentinel2data.cleaning.packager import zone_folder_of
 
     folders = {}
@@ -408,8 +408,8 @@ def detect(
 
     def ratio(run):
         if run.length_ratio is None:
-            return "no reference length ratio (no reference layer or no basemap roads)"
-        return f"{reference_of(run.basemap)}/{run.basemap} road length ratio {run.length_ratio:.2f}"
+            return "no reference length ratio (no reference layer or no road label base roads)"
+        return f"{reference_of(run.label_base)}/{run.label_base} road length ratio {run.length_ratio:.2f}"
 
     total, refused = Counter(), []
     for name, gpkg in zones.items():
@@ -441,7 +441,7 @@ def rewrite_qgis_project(
 ):
     """Write each zone's QGIS project again with the current styling. Close the zone in QGIS first."""
     from sentinel2data.cleaning.packager import (
-        BasemapUnset,
+        LabelBaseUnset,
         ZoneIsOpen,
         ZoneProjectIncomplete,
         ZoneVersionMismatch,
@@ -452,7 +452,7 @@ def rewrite_qgis_project(
     for name, folder in _zone_folders(zones_dir, zone).items():
         try:
             project = rewrite_zone_project(folder)
-        except (ZoneIsOpen, ZoneProjectIncomplete, ZoneVersionMismatch, BasemapUnset) as exc:
+        except (ZoneIsOpen, ZoneProjectIncomplete, ZoneVersionMismatch, LabelBaseUnset) as exc:
             refused.append(name)
             typer.echo(f"Refused {name}: {exc}", err=True)
             continue
@@ -461,7 +461,7 @@ def rewrite_qgis_project(
     if refused:
         typer.echo(
             f"{len(refused)} project(s) not rewritten (open elsewhere, another package version, "
-            "no basemap, or missing a file): "
+            "no road label base, or missing a file): "
             f"{', '.join(refused)}",
             err=True,
         )
@@ -486,30 +486,10 @@ def progress(
     for name, gpkg in zones.items():
         p = review.progress(gpkg)
         typer.echo(
-            f"{name}: {p.done}/{p.total} done, {p.remaining} remaining "
-            f"(flags {p.flags_decided}/{p.flags_total} decided, "
-            f"kept tiles {p.tiles_reviewed}/{p.tiles_kept} reviewed)"
+            f"{name}: {p.chips_reviewed}/{p.chips_total} chips reviewed, "
+            f"{p.remaining} remaining "
+            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed)"
         )
-
-
-@app.command("needs-qgis")
-def needs_qgis(
-    zones_dir: Annotated[
-        Path,
-        typer.Option(help=ZONES_DIR_HELP),
-    ],
-    zone: Annotated[
-        Optional[List[str]],
-        typer.Option(help=ZONE_HELP),
-    ] = None,
-):
-    """List every flag marked needs_qgis, with a point on it in the zone CRS, to fix in QGIS."""
-    from sentinel2data.cleaning import review
-
-    for name, gpkg in _packaged_zones(zones_dir, zone).items():
-        for item in review.needs_qgis_items(gpkg):
-            x, y = item.location
-            typer.echo(f"{name}: flag {item.fid} {item.type} at {x:.1f}, {y:.1f}")
 
 
 @app.command("check-zones")
@@ -523,7 +503,7 @@ def check_zones(
         typer.Option(help=ZONE_HELP),
     ] = None,
 ):
-    """Check zones before hand-back: a basemap chosen, and in both versions closed in QGIS, current
+    """Check zones before hand-back: a road label base chosen, and in both versions closed in QGIS, current
     package version, and every reason allowed for its row's status. Hand back the whole zone folder."""
     from sentinel2data.cleaning.zone_check import check_zone_folder
 
@@ -534,74 +514,10 @@ def check_zones(
         for problem in problems:
             typer.echo(f"Not ready {name}: {problem}", err=True)
         if not problems:
-            typer.echo(f"{name}: ready to hand back (basemap {folder.read_basemap()})")
+            typer.echo(f"{name}: ready to hand back (road label base {folder.read_label_base()})")
     if refused:
         typer.echo(f"{refused} zone(s) not ready to hand back", err=True)
         raise typer.Exit(1)
-
-
-@app.command()
-def precision(
-    zones_dir: Annotated[
-        Path,
-        typer.Option(help=ZONES_DIR_HELP),
-    ],
-    zone: Annotated[
-        Optional[List[str]],
-        typer.Option(help=ZONE_HELP),
-    ] = None,
-    by_annotator: Annotated[
-        bool,
-        typer.Option(help="Also pool the flags of each annotator's zones, the annotator read from "
-                          "the zone path <code>/<Shared|Train|Val|Test>/<zone>"),
-    ] = False,
-):
-    """Print detector precision, the share of decided flags marked real, by basemap, per zone version
-    and over all of them."""
-    from sentinel2data.cleaning import precision as prec
-    from sentinel2data.cleaning.allocation import annotator_of
-    from sentinel2data.cleaning.packager import zone_folder_of
-
-    def line(label, group, c):
-        basemap, detector, flag_type = group
-        share = (
-            f"{c.precision:.1%} ({c.real} real / {c.judged} judged)"
-            if c.precision is not None
-            else "no decisions"
-        )
-        return (
-            f"{label}: basemap {basemap} {detector}:{flag_type} {share}, "
-            f"needs_qgis {c.needs_qgis}, pending {c.pending}"
-        )
-
-    def report(label, groups):
-        if not groups:
-            typer.echo(f"{label}: no flags")
-        for group, c in groups.items():
-            typer.echo(line(label, group, c))
-
-    zones = _packaged_zones(zones_dir, zone)
-    try:
-        per_zone = {name: prec.zone_counts(gpkg) for name, gpkg in zones.items()}
-    except ValueError as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(1)
-    overall = "All zones" if not zone else f"{len(per_zone)} selected zone(s)"
-    typer.echo(
-        "Precision = real / (real + not_defect). needs_qgis and pending flags are left out "
-        f"of it and counted apart. {overall} pools every zone's flags; it does not average "
-        "the zone shares."
-    )
-    for name, groups in per_zone.items():
-        report(name, groups)
-    if by_annotator:
-        owners = {name: annotator_of(zone_folder_of(gpkg).root) for name, gpkg in zones.items()}
-        # Annotators by code, then the zones outside the layout.
-        for code in sorted(set(owners.values()), key=lambda c: (c is None, c or "")):
-            label = f"Annotator {code}" if code else "No annotator"
-            report(label, prec.pooled(per_zone[n] for n in per_zone if owners[n] == code))
-    for group, c in prec.pooled(per_zone.values()).items():
-        typer.echo(line(overall, group, c))
 
 
 @app.command("install-qgis-plugin")

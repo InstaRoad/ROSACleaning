@@ -2,14 +2,14 @@
 
 Every file the guides use: what it is for, which steps need it, where it goes and where to get it.
 
-Terms such as zone package, baseline, basemap and reference source are defined in the [glossary](../glossary.md). On this page, `<repo>` is your clone of the repo, `<zones-dir>` is a folder for zone packages, and `<data-dir>` is a folder for the full data. You choose where each folder goes.
+Terms such as zone package, baseline, road label base and reference source are defined in the [glossary](../glossary.md). On this page, `<repo>` is your clone of the repo, `<zones-dir>` is a folder for zone packages, and `<data-dir>` is a folder for the full data. You choose where each folder goes.
 
 ## Cleaning labels
 
 You need these things:
 
 - The repo, set up as in [Setup](setup.md).
-- The zone package of each zone you claim. That is the `<zone>/` folder and everything in it, the first seven rows of the table below.
+- The zone package of each zone you claim. That is the `<zone>/` folder and everything in it, the first six rows of the table below.
 - An internet connection. QGIS loads the NGI aerial imagery from the web each time you open a zone.
 
 ## Regenerating package zones or changing a detector
@@ -22,13 +22,13 @@ Use the same frozen baseline, roads parquets and zone imagery. Each road's `raw_
 
 | File | Purpose | Steps that need it | Where it goes | Where to get it |
 | --- | --- | --- | --- | --- |
-| `<zone>/` | The zone package, the folder that holds the next six rows. Keep it together, because the QGIS project finds the other files by relative path. You hand back this whole folder. | All cleaning steps | `<zones-dir>/<zone>/` | The shared Drive. Ask kelviy for the link. See [File Downloads](claim-and-download.md). |
-| `<zone>.qgs` | The QGIS project. Open this file to work on the zone. Its layers read the version the `basemap` file names. | Review, clean by hand | `<zones-dir>/<zone>/` | In the zone package |
-| `basemap` | One word, `cdngi` or `overture`: the basemap you clean on, and the version that is published. The review queue panel's **Basemap** list rewrites it. Don't edit it by hand. | Review, hand back | `<zones-dir>/<zone>/` | In the zone package |
+| `<zone>/` | The zone package, the folder that holds the next five rows. Keep it together, because the QGIS project finds the other files by relative path. You hand back this whole folder. | All cleaning steps | `<zones-dir>/<zone>/` | The shared Drive. Ask kelviy for the link. See [File Downloads](claim-and-download.md). |
+| `<zone>.qgs` | The QGIS project. Open this file to work on the zone. Its layers read the version the `label_base` file names. | Review, clean by hand | `<zones-dir>/<zone>/` | In the zone package |
+| `label_base` | One word, `cdngi` or `overture`: the road label base you clean on, and the version that is published. The review queue panel's **Road label base** list rewrites it. Don't edit it by hand. | Review, hand back | `<zones-dir>/<zone>/` | In the zone package |
 | `<zone>_s2_rgbnir.tif` | The zone's 2020 Sentinel-2 red, green, blue and near-infrared bands. QGIS shows the file as the Sentinel-2 RGB and Sentinel-2 false colour layers. | Checking a road against the 2020 imagery | `<zones-dir>/<zone>/` | In the zone package |
-| `cdngi/`, `overture/` | The two versions of the zone, one per basemap. Each holds the next two rows. Your work in each stays where you made it. | All cleaning steps | `<zones-dir>/<zone>/` | In the zone package |
-| `<basemap>/<zone>.gpkg` | The version's zone GeoPackage. It holds the raw labels from the basemap, the labels you edit, the tiles, the flags and your decisions. | Review, clean by hand, hand back | `<zones-dir>/<zone>/<basemap>/` | In the zone package |
-| `<basemap>/<zone>_reference.gpkg` | The reference source's roads, clipped to the zone: Overture in the CDNGI version, CDNGI in the Overture one. Use them to find where to look. Never copy them by hand. Accept an `additional_reference_road` proposal instead, which records the source as `data_source`. | Checking `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road` flags | `<zones-dir>/<zone>/<basemap>/` | In the zone package |
+| `cdngi/`, `overture/` | The two versions of the zone, one per road label base. Each holds the next two rows. Your work in each stays where you made it. | All cleaning steps | `<zones-dir>/<zone>/` | In the zone package |
+| `<label_base>/<zone>.gpkg` | The version's zone GeoPackage. It holds the raw labels from the road label base, the labels you edit, the tiles, the chips and the flags with what you reviewed. | Review, clean by hand, hand back | `<zones-dir>/<zone>/<label_base>/` | In the zone package |
+| `<label_base>/<zone>_reference.gpkg` | The reference source's roads, clipped to the zone: Overture in the CDNGI version, CDNGI in the Overture one. Use them to find where to look. Never copy them by hand. Accept an `additional_reference_road` proposal instead, which records the source as `data_source`. | Checking `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road` flags | `<zones-dir>/<zone>/<label_base>/` | In the zone package |
 | `cdngi_dense.parquet` | The baseline roads parquet. The `roads` command made it from CDNGI, and `generate` built the baseline from it. The raw labels of each zone's CDNGI version, and the reference roads of its Overture version. | `generate`, `build-zones --roads`, `migrate-zones --roads` | `<data-dir>/cdngi_dense.parquet` | Ask kelviy for the files. |
 | `cdngi_full.parquet` | The CDNGI roads in the same columns, for every road class, with Footpath, Track and Slipway kept as `ignored`. Build it from the raw provincial GeoPackages, never from the old cleaned CDNGI shapefile, which has no Footpath and the old, wider buffers. The reference that the flags of each Overture version are measured against. | `detect` through `reference.cdngi.path` | `<data-dir>/cdngi_full.parquet` | Ask kelviy for the files, or build it with `roads --cdngi <cdngi> --all-classes`. |
 | `overture_full.parquet` | The Overture roads in the same columns, plus Overture's `class` and `subclass`, for every road class. The reference that the flags of each CDNGI version are measured against. | `detect` through `reference.overture.path` | `<data-dir>/overture_full.parquet` | Ask kelviy for the files, or build it with `roads --overture <raw> --all-classes`. |

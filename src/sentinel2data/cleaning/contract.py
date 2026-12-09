@@ -11,6 +11,7 @@ from sentinel2data.generator.config import (
 RAW_LABELS_LAYER = "raw_labels"
 LABELS_LAYER = "labels"
 TILES_LAYER = "tiles"
+CHIPS_LAYER = "chips"
 FLAGS_LAYER = "flags"
 DETECTOR_RUNS_LAYER = "detector_runs"
 # Tables the review core creates on its first write (see ``review``).
@@ -18,6 +19,7 @@ FLAG_DELETIONS_LAYER = "flag_deletions"
 PROPOSAL_ROWS_LAYER = "proposal_rows"
 CONNECTOR_VERTICES_LAYER = "connector_vertices"
 REVIEW_POSITION_LAYER = "review_position"
+REFERENCE_COPIES_LAYER = "reference_copies"
 # The package's own tables, with no geometry.
 LABEL_REASONS_LAYER = "label_reasons"
 ADDED_ROAD_CLASSES_LAYER = "added_road_classes"
@@ -25,19 +27,30 @@ PACKAGE_METADATA_LAYER = "package_metadata"
 # The one layer of <zone>_reference.gpkg, a separate file from the zone GeoPackage.
 REFERENCE_LAYER = "reference_roads"
 
+# Each kept tile is split into CHIP_ROWS x CHIP_COLUMNS chips, numbered from 1
+# at the north-west corner, row by row.
+CHIP_COLUMNS = 4
+CHIP_ROWS = 4
+CHIP_FIELDS = {
+    "tile_fid": "int64",
+    "chip": "int64",
+    "reviewed": "boolean",
+    "annotator": "string",
+}
+
 # The road sources a zone's raw labels can come from. Each zone package holds
-# one version of the zone per basemap; the other source is its reference.
-BASEMAPS = ("cdngi", "overture")
+# one version of the zone per road label base; the other source is its reference.
+LABEL_BASES = ("cdngi", "overture")
 
 
-def reference_of(basemap: str) -> str:
-    """The reference source of a version whose basemap is ``basemap``."""
-    (other,) = (b for b in BASEMAPS if b != basemap)
+def reference_of(label_base: str) -> str:
+    """The reference source of a version whose road label base is ``label_base``."""
+    (other,) = (b for b in LABEL_BASES if b != label_base)
     return other
 
 
-def default_basemap(zone_filename: str) -> str:
-    """The basemap a fresh zone starts on: Overture for ``_Urban`` zones, where
+def default_label_base(zone_filename: str) -> str:
+    """The road label base a fresh zone starts on: Overture for ``_Urban`` zones, where
     it maps the roads better, CDNGI otherwise."""
     return "overture" if zone_filename.endswith("_Urban") else "cdngi"
 
@@ -71,8 +84,9 @@ LABEL_REASONS = {
 }
 
 # The package format the code writes. A package with no package_metadata
-# table is version 1, which had ``defect`` where v2 has ``reason``.
-PACKAGE_VERSION = 3
+# table is version 1, which had ``defect`` where v2 has ``reason``. Version 4
+# names the road label base ``label_base`` where v3 named it ``basemap``.
+PACKAGE_VERSION = 4
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
 # rows; write single-part geometries).
@@ -87,15 +101,18 @@ FLAG_TYPES = (
 )
 # Where a flag's evidence comes from: the labels alone, or the reference source.
 FLAG_SOURCES = ("labels", "reference")
-PENDING = "pending"
-FLAG_DECISIONS = (PENDING, "real", "not_defect", "needs_qgis")
 
+
+def is_reviewed(rows):
+    """Per row, whether it is ``reviewed``, an empty value read as not."""
+    return rows["reviewed"].astype("boolean").fillna(False).astype(bool)
 
 
 def is_pending_detector_output(flags):
-    """Per flag row, whether it is pending detector output: ``pending`` and not
-    saved by anyone. QGIS stamps ``annotator`` whenever someone saves a row."""
-    return flags["decision"].eq(PENDING).fillna(False).astype(bool) & flags["annotator"].isna()
+    """Per flag row, whether it is untouched detector output: not reviewed and
+    not saved by anyone. Every review action, and QGIS whenever someone saves
+    a row, stamps ``annotator``."""
+    return ~is_reviewed(flags) & flags["annotator"].isna()
 
 
 # Field -> pandas dtype, in layer order.
@@ -108,7 +125,7 @@ FLAG_FIELDS = {
     "source": "string",
     "raw_ids": "string",  # comma-separated raw_id values involved
     "proposal_fid": "Int64",  # fid of the flag's ``proposed`` row in labels, if it is a proposal
-    "decision": "string",
+    "reviewed": "boolean",  # the annotator has seen the flag and acted on it
     "annotator": "string",
 }
 
@@ -126,7 +143,7 @@ DETECTOR_RUN_FIELDS = {
     "config": "string",  # the run's full detector config, as JSON
 }
 
-# Per basemap, the classes an annotator may give an added road; the first is
+# Per road label base, the classes an annotator may give an added road; the first is
 # the default. One medium, one large and one small class of the source.
 ADDED_ROAD_CLASSES = {
     "cdngi": ("Other Road", "Main Road", "Street"),
@@ -134,9 +151,52 @@ ADDED_ROAD_CLASSES = {
 }
 _CLASSIFICATIONS = {"cdngi": CDNGI_ROAD_CLASSIFICATION, "overture": OVERTURE_ROAD_CLASSIFICATION}
 
+# Overture road_class -> the added-road class a copy of that Overture road
+# takes in a CDNGI version's labels. Any other class is
+# OVERTURE_TO_LABEL_DEFAULT.
+OVERTURE_TO_LABEL_CLASS = {
+    "motorway": "Main Road",
+    "motorway_link": "Main Road",
+    "trunk": "Main Road",
+    "trunk_link": "Main Road",
+    "primary": "Main Road",
+    "primary_link": "Main Road",
+    "secondary": "Main Road",
+    "residential": "Street",
+    "living_street": "Street",
+}
+OVERTURE_TO_LABEL_DEFAULT = "Other Road"
 
-def added_road_classes(basemap: str) -> list[tuple[str, str, float]]:
+# CDNGI road_class -> the added-road class a copy of that CDNGI road takes in
+# an Overture version's labels. Any other class is CDNGI_TO_LABEL_DEFAULT.
+CDNGI_TO_LABEL_CLASS = {
+    "National Freeway": "primary",
+    "National Road": "primary",
+    "Arterial Road": "primary",
+    "Main Road": "primary",
+    "Street": "residential",
+}
+CDNGI_TO_LABEL_DEFAULT = "unclassified"
+
+_REFERENCE_CLASS_MAPS = {
+    "cdngi": (OVERTURE_TO_LABEL_CLASS, OVERTURE_TO_LABEL_DEFAULT),
+    "overture": (CDNGI_TO_LABEL_CLASS, CDNGI_TO_LABEL_DEFAULT),
+}
+
+
+def added_road_classes(label_base: str) -> list[tuple[str, str, float]]:
     """``(road_class, scale_class, buffer)`` of each class an added road of a
-    ``basemap`` version may take, the default first."""
-    scale, buffer, _ = flatten_classification(_CLASSIFICATIONS[basemap])
-    return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[basemap]]
+    ``label_base`` version may take, the default first."""
+    scale, buffer, _ = flatten_classification(_CLASSIFICATIONS[label_base])
+    return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[label_base]]
+
+
+def reference_label_class(
+    label_base: str, reference_class: str | None
+) -> tuple[str, str, float]:
+    """``(road_class, scale_class, buffer)`` for a reference road of class
+    ``reference_class`` copied into a ``label_base`` version's labels."""
+    mapping, default = _REFERENCE_CLASS_MAPS[label_base]
+    road_class = mapping.get(reference_class, default) if isinstance(reference_class, str) else default
+    by_class = {c: (c, scale, buf) for c, scale, buf in added_road_classes(label_base)}
+    return by_class[road_class]

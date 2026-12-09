@@ -1,49 +1,96 @@
-"""The docked review queue panel: one key per decision, over the review
+"""The docked review queue panel: one key per action, over the review
 service. It holds no review logic: every key sends one request and the panel
 shows the state that comes back. Its road tools edit the labels layer in
 QGIS's edit buffer (see ``roads``)."""
 
-from qgis.core import QgsApplication, QgsTolerance
-from qgis.PyQt.QtCore import QEvent, Qt, QTimer
+from collections import Counter
+from contextlib import contextmanager
+
+from qgis.core import (
+    Qgis,
+    QgsApplication,
+    QgsFeatureRequest,
+    QgsSettings,
+    QgsTolerance,
+)
+from qgis.PyQt.QtCore import QEvent, QPoint, Qt, QTimer
+from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
+    QAbstractSpinBox,
+    QAction,
+    QApplication,
+    QBoxLayout,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QCompleter,
     QDockWidget,
     QFormLayout,
+    QFrame,
     QGridLayout,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMainWindow,
+    QMenu,
+    QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTextEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from . import roads
+from . import docks, hints, roads
 from .client import ReviewClient, ServiceError
-from .zone import BASEMAPS, LABELS, HandEditsNotSaved, Zone
+from .graph import GRAPH_PREVIEW, ROAD_WRITES, GraphPreview
+from .search import parse as parse_fids
+from .status import (
+    FOCUS_IN,
+    FOCUS_OUT,
+    FOCUS_TYPING,
+    ReviewStatusBar,
+)
+from .zone import (
+    FLAG_LAYERS,
+    LABEL_BASES,
+    LABELS,
+    MAP_THEMES,
+    REFERENCE,
+    HandEditsNotSaved,
+    Zone,
+)
 
 # Button key -> (label, the item kinds it acts on, what it does).
-# What it does is a decision for a flag, "tile", or one of MOVES.
+# What it does is one of FLAG_OPS or one of MOVES.
 ACTIONS = {
-    "A": ("Accept", ("proposal",), "real"),
-    "X": ("Reject", ("proposal",), "not_defect"),
-    "R": ("Real", ("flag",), "real"),
-    "N": ("Not a defect", ("flag",), "not_defect"),
-    "Q": ("Needs QGIS", ("proposal", "flag"), "needs_qgis"),
-    "T": ("Reviewed", ("tile",), "tile"),
-    ",": ("Previous item", ("proposal", "flag", "tile", None), "previous"),
-    ".": ("Next item", ("proposal", "flag", "tile"), "next"),
-    "B": ("Back to undone", ("proposal", "flag", "tile"), "back"),
-    "F": ("Forward to undone", ("proposal", "flag", "tile"), "forward"),
+    "A": ("Apply fix", ("proposal", "flag"), "apply_fix"),
+    "X": ("Reject", ("proposal",), "reject"),
+    "V": ("Mark reviewed", ("proposal", "flag"), "mark_reviewed"),
+    ",": ("Previous flag", ("proposal", "flag", None), "previous_flag"),
+    ".": ("Next flag", ("proposal", "flag"), "next_flag"),
 }
 
-# Moves write nothing: previous and next step one item, back and forward
-# step to the nearest item not done.
-MOVES = ("previous", "next", "back", "forward")
+# Moves write nothing: they step one flag back or on in the flag list.
+MOVES = ("previous_flag", "next_flag")
 
-# Turns the Sentinel-2 RGB on or off.
-S2_KEY = "S"
+# The review service's actions on a flag. Undo fix has a button but no key.
+FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
+
+# History key -> the review service op it sends. Ctrl+Z is left to QGIS.
+HISTORY_KEYS = {"Z": "undo", "Shift+Z": "redo"}
+
+# View key -> the review view or preview it opens.
+VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate((*MAP_THEMES, GRAPH_PREVIEW))}
+
+# Chip key -> button label.
+CHIP_KEYS = {
+    "[": "Previous chip",
+    "H": "Mark chip reviewed",
+    "]": "Next chip",
+}
 
 # Road tool key -> button label. Cut and pick are map tools; keep and delete
 # act on the picked labels rows.
@@ -53,6 +100,7 @@ ROAD_KEYS = {
     "K": "Keep piece",
     "D": "Delete piece",
     "L": "Draw road",
+    "O": "Copy to labels",
 }
 MAP_TOOL_KEYS = ("C", "P", "L")
 # Road tool key -> (row, column, columns spanned) in the panel's grid.
@@ -62,15 +110,105 @@ ROAD_GRID = {
     "K": (1, 0, 1),
     "D": (1, 1, 1),
     "L": (2, 0, 2),
+    "O": (3, 0, 2),
 }
 
 
-BASEMAP_NAMES = {"cdngi": "CDNGI", "overture": "Overture"}
+# The annotator's own QGIS setting for the panel's layout, Tabs or Split.
+LAYOUT_SETTING = "rosa_review_queue/layout"
 
+LABEL_BASE_NAMES = {"cdngi": "CDNGI", "overture": "Overture"}
+
+# The flag list's scope and type filters: the field, its label, and the
+# entry that keeps every flag.
 FILTER_LABELS = {
-    "kind": "Any kind",
-    "flag_type": "Any flag type",
-    "source": "Any source",
+    "scope": ("Scope", "Zone"),
+    "flag_type": ("Type", "Any flag type"),
+}
+SCOPE_NAMES = {"chip": "Current chip"}
+
+# The chip orders the review service takes, as the chip row lists them, and
+# the annotator's own QGIS setting that remembers the one chosen. It is sent
+# with each request and never stored in the zone.
+CHIP_ORDER_NAMES = {
+    "rows": "Rows",
+    "snake_rows": "Snake rows",
+    "columns": "Columns",
+    "snake_columns": "Snake columns",
+}
+DEFAULT_CHIP_ORDER = "snake_rows"
+CHIP_ORDER_SETTING = "rosa_review_queue/chip_order"
+
+# How the flag list marks a reviewed flag: a tick and greyed text.
+REVIEWED_MARK = "\u2713"
+REVIEWED_COLOUR = QColor("#9e9e9e")
+
+
+# Clickable help text shown in each section's popover.
+SECTION_HELP = {
+    "Zone": (
+        "Shows the open zone, your annotator name, and the active road label "
+        "base (CDNGI or Overture). Switching the road label base saves open "
+        "edits in the current version and switches every zone layer to the "
+        "other version without losing work in either."
+    ),
+    "Chips": (
+        "Steps through each kept tile's 16 chips with [ and ] in the chosen "
+        "chip order. Marking a chip reviewed (H) marks every unreviewed flag "
+        "in that chip reviewed and rejects every pending proposal in that "
+        "chip. Pressing H again unmarks only the chip; press Z straight after "
+        "to undo the whole chip review."
+    ),
+    "Flags": (
+        "Filters the flag list by scope (whole zone or current chip), flag "
+        "type, and reviewed state. Step through listed flags with , and ., or "
+        "pick or type a #number or flag type in the list to jump directly. "
+        "Reload queue refreshes the list after external changes to the zone."
+    ),
+    "Selected flag": (
+        "Shows the current flag's details and what Apply fix (A) changes on "
+        "the map, highlighted in cyan. Apply fix (A) accepts a proposal or "
+        "deletes the flag's named roads, Reject (X) removes a proposal, Mark "
+        "reviewed (V) toggles reviewed without changing roads, and Undo fix "
+        "puts back a flag's earlier fix or rejection."
+    ),
+    "Selected roads": (
+        "Shows details for the roads currently selected on Labels and edits "
+        "them in QGIS's edit buffer (saved before your next panel action; "
+        "Ctrl+Z undoes hand edits). Cut (C) splits a road, Pick (P) selects a "
+        "piece, Delete (D) and Keep (K) set its status with the chosen "
+        "reason, Draw (L) starts Add Line Feature, and Copy (O) copies "
+        "selected Reference roads into Labels."
+    ),
+    "Search": (
+        "Jump to a feature by typing label 123, raw 55, or flag 12 (a bare "
+        "number searches Labels) and pressing Enter. Paste lines from a "
+        "migrate-zones or check-zones report to step through every named "
+        "feature with Previous and Next."
+    ),
+    "View": (
+        "Keys 1 to 3 switch imagery. Roads and Flags control the review "
+        "overlays, and Show selection highlight controls how selected "
+        "features are drawn. Final preview (4) draws saved roads at training "
+        "mask width. Graph preview (5) shows the training road graph for the "
+        "current chip's parent tile. Your review overlays return when you "
+        "leave either preview."
+    ),
+    "Snapping": (
+        "Toggles QGIS's project snapping on or off while keeping the "
+        "project's per-layer snapping settings. Follows changes made with "
+        "QGIS's own snapping toolbar or the S key."
+    ),
+    "Undo": (
+        "Undo (Z) and Redo (Shift+Z) take back or replay the panel's writes "
+        "through the review service during this session. Hand edits in QGIS's "
+        "edit buffer still use Ctrl+Z."
+    ),
+    "Layout": (
+        "Tabs places this panel as a full-height tab in the right dock area. "
+        "Split docks the Labels attribute table below the panel, filtered to "
+        "the currently selected roads. Your choice is saved in QGIS settings."
+    ),
 }
 
 
@@ -87,84 +225,151 @@ class ReviewPanel(QDockWidget):
         self._labels = None
         self._drawing = False
         self._draw_tool = None
+        self._flag_watchers: list = []
+        self._syncing_selection = 0
+        self._layer_tree_root = None
+        self._syncing_overlays = 0
+        self._saving_hand_edits = 0
         self.zone: Zone | None = None
         self.state: dict | None = None
+        self._graph = GraphPreview(canvas, client, self._say)
 
+        # The panel's sections, top to bottom.
         body = QWidget()
         body.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         layout = QVBoxLayout(body)
-        self.zone_label = QLabel()
-        self.annotator_label = QLabel()
-        self.item_label = QLabel()
-        self.item_label.setWordWrap(True)
-        self.item_label.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-        self.position_label = QLabel()
-        # What real on the current flag does to the labels, so the annotator
-        # checks the fix, highlighted on the map, before pressing R.
-        self.fix_label = QLabel()
-        self.fix_label.setWordWrap(True)
-        self.progress_label = QLabel()
-        self.progress_label.setWordWrap(True)
-        self.message = QLabel()
-        self.message.setWordWrap(True)
-        layout.addWidget(self.zone_label)
-        # The source the zone's raw labels come from. Switching it moves the
-        # project and the queue to the other version of the zone; the work in
-        # each version stays where it is.
-        self.basemap = QComboBox()
-        for basemap in BASEMAPS:
-            self.basemap.addItem(BASEMAP_NAMES[basemap], basemap)
-        self.basemap.activated.connect(self._switch_basemap)
-        basemap_row = QFormLayout()
-        basemap_row.addRow("Basemap", self.basemap)
-        layout.addLayout(basemap_row)
-        for label in (
-            self.annotator_label,
-            self.item_label,
-            self.fix_label,
-            self.position_label,
-        ):
-            layout.addWidget(label)
+        self.body = body
+        self.sections: dict[str, QFrame] = {}
+        self.help_buttons: dict[str, QToolButton] = {}
+        self.help_popover = HelpPopover(self)
 
-        # Jump to any item of the queue: pick it from the list, or type part
-        # of its name ("#12", "stub") and pick a match.
-        self.jump = QComboBox()
+        # Zone header: the zone, the annotator, and the source the zone's raw
+        # labels come from. Switching it moves the project and the queue to
+        # the other version of the zone; the work in each version stays where
+        # it is.
+        zone_box = self._section(layout, "Zone")
+        zone_form, self.zone_details = _detail_rows(
+            zone_box,
+            (("zone", "Zone"), ("annotator", "Annotator")),
+            identifiers=("zone",),
+        )
+        self.zone_label = self.zone_details["zone"]
+        self.annotator_label = self.zone_details["annotator"]
+        self.label_base = SafeComboBox()
+        for label_base in LABEL_BASES:
+            self.label_base.addItem(LABEL_BASE_NAMES[label_base], label_base)
+        self.label_base.activated.connect(self._switch_label_base)
+        zone_form.addRow("Road label base", self.label_base)
+
+        # Chips: step through every kept tile's 16 chips and mark them reviewed.
+        chip_box = self._section(layout, "Chips")
+        _, self.chip_details = _detail_rows(
+            chip_box,
+            (("tile", "Tile"), ("chip", "Chip"), ("status", "Status")),
+            identifiers=("tile",),
+        )
+        self.progress_label = _callout(chip_box, "Progress")
+        chip_buttons = QGridLayout()
+        self.chip_buttons = {}
+        chip_grid = {"[": (0, 0, 1), "]": (0, 1, 1), "H": (1, 0, 2)}
+        for key, text in CHIP_KEYS.items():
+            button = QPushButton(f"{text} ({key})")
+            button.clicked.connect(lambda _=False, k=key: self.chip_key(k))
+            row, column, span = chip_grid[key]
+            chip_buttons.addWidget(button, row, column, 1, span)
+            self.chip_buttons[key] = button
+        chip_box.addLayout(chip_buttons)
+        # The order [ and ] follow across the zone's chips.
+        self.chip_order = SafeComboBox()
+        for order, name in CHIP_ORDER_NAMES.items():
+            self.chip_order.addItem(name, order)
+        saved_order = QgsSettings().value(CHIP_ORDER_SETTING)
+        self.chip_order.setCurrentIndex(
+            self.chip_order.findData(
+                saved_order if saved_order in CHIP_ORDER_NAMES else DEFAULT_CHIP_ORDER
+            )
+        )
+        self.chip_order.activated.connect(self._chip_order_picked)
+        order_row = QFormLayout()
+        order_row.addRow("Chip order", self.chip_order)
+        chip_box.addLayout(order_row)
+
+        # Flag list: the filters, the list to jump in, and the moves through it.
+        list_box = self._section(layout, "Flags")
+        filters = QFormLayout()
+        self.filters = {}
+        for field, (label, every) in FILTER_LABELS.items():
+            box = SafeComboBox()
+            box.addItem(every, None)
+            box.currentIndexChanged.connect(lambda _: self.refresh())
+            filters.addRow(label, box)
+            self.filters[field] = box
+        self.filters["scope"].addItem(SCOPE_NAMES["chip"], "chip")
+        self.hide_reviewed = QCheckBox("Hide reviewed")
+        self.hide_reviewed.toggled.connect(lambda _: self.refresh())
+        filters.addRow("", self.hide_reviewed)
+        list_box.addLayout(filters)
+        self.hidden_label = QLabel()
+        self.hidden_label.setWordWrap(True)
+        list_box.addWidget(self.hidden_label)
+        # Jump to any flag of the list: pick it, or type part of its name
+        # ("#12", "stub") and pick a match.
+        self.jump = SafeComboBox()
         self.jump.setEditable(True)
         self.jump.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.jump.setMaxVisibleItems(20)
-        self.jump.lineEdit().setPlaceholderText("Jump to item: #flag number or type")
+        self.jump.lineEdit().setPlaceholderText("Jump to flag: #number or type")
         completer = self.jump.completer()
         completer.setFilterMode(Qt.MatchFlag.MatchContains)
         completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self.jump.activated.connect(self._jump)
+        # In the jump list's text, a click selects the whole entry, so typing
+        # replaces it.
+        self.jump.lineEdit().installEventFilter(self)
         self._entries: list = []
-        layout.addWidget(self.jump)
-        layout.addWidget(self.progress_label)
-
-        buttons = QGridLayout()
+        list_box.addWidget(self.jump)
+        _, flag_list_rows = _detail_rows(list_box, (("position", "Position"),))
+        self.position_label = flag_list_rows["position"]
         self.buttons = {}
-        for n, (key, (text, _, _)) in enumerate(ACTIONS.items()):
-            button = QPushButton(f"{text} ({key})")
-            button.clicked.connect(lambda _=False, k=key: self.act(k))
-            buttons.addWidget(button, n // 2, n % 2)
-            self.buttons[key] = button
-        layout.addLayout(buttons)
+        list_box.addLayout(self._action_buttons(MOVES))
+        self.reload_button = QPushButton("Reload queue")
+        self.reload_button.clicked.connect(lambda: self.refresh(announce=True))
+        list_box.addWidget(self.reload_button)
 
-        self.note = QLineEdit()
-        self.note.setPlaceholderText(
-            "Tile note (optional). Enter marks the tile reviewed"
+        # Selected flag: the current item, its fix, and its actions.
+        flag_box = self._section(layout, "Selected flag")
+        _, self.flag_details = _detail_rows(
+            flag_box,
+            (
+                ("flag", "Flag"),
+                ("type", "Type"),
+                ("status", "Status"),
+                ("detector", "Detector"),
+                ("chip", "Chip"),
+            ),
         )
-        self.note.returnPressed.connect(lambda: self.act("T"))
-        layout.addWidget(self.note)
+        # What Apply fix on the current flag does to the labels, so the
+        # annotator checks the fix, highlighted on the map, before pressing A.
+        self.fix_label = _callout(flag_box, "Proposed fix")
+        flag_actions = self._action_buttons(
+            tuple(what for _, _, what in ACTIONS.values() if what not in MOVES)
+        )
+        self.undo_fix_button = QPushButton("Undo fix")
+        self.undo_fix_button.clicked.connect(lambda _=False: self.undo_fix())
+        flag_actions.addWidget(self.undo_fix_button, 1, 1)
+        flag_box.addLayout(flag_actions)
 
-        self.show_s2 = QCheckBox(f"Sentinel-2 RGB over the aerial ({S2_KEY})")
-        self.show_s2.toggled.connect(lambda _: self._show())
-        layout.addWidget(self.show_s2)
-
-        # Road tools: cut a road with one click, pick a piece, keep or delete it.
-        layout.addWidget(QLabel("<b>Edit roads</b>"))
+        # Selected roads: details of selected Labels rows, plus road tools.
+        road_box = self._section(layout, "Selected roads")
+        _, self.road_details = _detail_rows(
+            road_box,
+            (
+                ("selected", "Selected"),
+                ("status", "Status"),
+                ("reason", "Reason"),
+                ("road_class", "Class"),
+            ),
+        )
         road_buttons = QGridLayout()
         self.road_buttons = {}
         for key, text in ROAD_KEYS.items():
@@ -174,18 +379,18 @@ class ReviewPanel(QDockWidget):
             row, column, span = ROAD_GRID[key]
             road_buttons.addWidget(button, row, column, 1, span)
             self.road_buttons[key] = button
-        layout.addLayout(road_buttons)
+        road_box.addLayout(road_buttons)
         # Delete piece takes a deleted reason, and Keep piece on a road with no
         # raw road and Draw road take an added one. Both lists come from the
         # zone's label_reasons table. On a flag whose type is one of the
         # reasons, that reason is chosen first.
-        self.delete_reason = QComboBox()
-        self.add_reason = QComboBox()
+        self.delete_reason = SafeComboBox()
+        self.add_reason = SafeComboBox()
         self.add_reason.currentIndexChanged.connect(lambda _: self._draw_default())
         reason_rows = QFormLayout()
         reason_rows.addRow("Delete reason", self.delete_reason)
         reason_rows.addRow("Add reason", self.add_reason)
-        layout.addLayout(reason_rows)
+        road_box.addLayout(reason_rows)
         self.tools = {}
         if canvas is not None:
             self.tools = {
@@ -193,36 +398,255 @@ class ReviewPanel(QDockWidget):
                 "P": roads.ClickTool(canvas, self._pick_at),
             }
             canvas.mapToolSet.connect(self._tool_changed)
+            canvas.contextMenuAboutToShow.connect(self._populate_context_menu)
 
-        filters = QFormLayout()
-        self.filters = {}
-        for field, label in FILTER_LABELS.items():
-            box = QComboBox()
-            box.addItem(label, None)
-            box.currentIndexChanged.connect(lambda _: self.refresh())
-            filters.addRow(field.replace("_", " ").capitalize(), box)
-            self.filters[field] = box
-        layout.addLayout(filters)
-        self.hidden_label = QLabel()
-        self.hidden_label.setWordWrap(True)
-        layout.addWidget(self.hidden_label)
+        # Search: go to one label, raw label or flag by its number, or step
+        # through a pasted list of them, such as a report's (see ``search``).
+        search_box = self._section(layout, "Search")
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("label 123, raw 55 or flag 12, then Enter")
+        self.search.returnPressed.connect(self.find_typed)
+        search_box.addWidget(self.search)
+        self.paste = QPlainTextEdit()
+        self.paste.setPlaceholderText(
+            "Paste fids, or the lines of a migrate-zones or check-zones report"
+        )
+        self.paste.setMaximumHeight(72)
+        search_box.addWidget(self.paste)
+        self.load_list = QPushButton("Step through the list")
+        self.load_list.clicked.connect(lambda _=False: self.load_fid_list())
+        search_box.addWidget(self.load_list)
+        list_row = QHBoxLayout()
+        self.list_buttons = {}
+        for name, text, step in (("previous", "Previous", -1), ("next", "Next", 1)):
+            button = QPushButton(text)
+            button.clicked.connect(
+                lambda _=False, s=step: self._go_fid(self.fid_at + s)
+            )
+            self.list_buttons[name] = button
+        self.fid_place = QLabel()
+        self.clear_list = QPushButton("Clear")
+        self.clear_list.clicked.connect(lambda _=False: self.clear_fid_list())
+        list_row.addWidget(self.list_buttons["previous"])
+        list_row.addWidget(self.fid_place, 1)
+        list_row.addWidget(self.list_buttons["next"])
+        list_row.addWidget(self.clear_list)
+        search_box.addLayout(list_row)
+        # The pasted list as (kind, fid) pairs, and the place in it.
+        self.fid_list: list[tuple[str, int]] = []
+        self.fid_at = 0
 
-        reload_button = QPushButton("Reload queue")
-        reload_button.clicked.connect(self.refresh)
-        layout.addWidget(reload_button)
-        layout.addWidget(self.message)
+        # View modes: the zone project's map themes. The view stays as the
+        # annotator leaves it; moving between flags never changes it.
+        view_box = self._section(layout, "View")
+        views = QGridLayout()
+        self.view_buttons = {}
+        for n, (key, theme) in enumerate(VIEW_KEYS.items()):
+            button = QPushButton(f"{theme} ({key})")
+            button.clicked.connect(lambda _=False, t=theme: self.view(t))
+            views.addWidget(button, n // 2, n % 2)
+            self.view_buttons[theme] = button
+        view_box.addLayout(views)
+        overlays = QHBoxLayout()
+        self.roads_toggle = QCheckBox("Roads")
+        self.roads_toggle.toggled.connect(self._toggle_roads)
+        self.flags_toggle = QCheckBox("Flags")
+        self.flags_toggle.toggled.connect(self._toggle_flags)
+        overlays.addWidget(self.roads_toggle)
+        overlays.addWidget(self.flags_toggle)
+        overlays.addStretch()
+        view_box.addLayout(overlays)
+        self.show_selection_highlight = QCheckBox("Show selection highlight")
+        self.show_selection_highlight.setChecked(True)
+        self.show_selection_highlight.toggled.connect(self._set_selection_highlight)
+        view_box.addWidget(self.show_selection_highlight)
+        self._prior_draw_selection: bool | None = None
+
+        # Snapping: the project's own snapping switch, which QGIS's Snapping
+        # toolbar also turns on and off.
+        snapping_box = self._section(layout, "Snapping")
+        self.snapping = QPushButton("Snapping")
+        self.snapping.setCheckable(True)
+        self.snapping.toggled.connect(self._set_snapping)
+        snapping_box.addWidget(self.snapping)
+        self._snapping_project = None
+
+        # Undo and redo: the review service's history of the panel's writes.
+        # Ctrl+Z stays QGIS's undo of hand edits.
+        undo_box = self._section(layout, "Undo", QHBoxLayout)
+        self.undo_button = QPushButton()
+        self.redo_button = QPushButton()
+        for button, op in ((self.undo_button, "undo"), (self.redo_button, "redo")):
+            button.clicked.connect(lambda _=False, o=op: self.history(o))
+            undo_box.addWidget(button)
+
+        # Layout: the panel as one tab of the right dock area, or above a
+        # docked Labels attribute table.
+        layout_box = self._section(layout, "Layout", QHBoxLayout)
+        self.layout_buttons = {}
+        group = QButtonGroup(self)
+        for mode in docks.LAYOUTS:
+            button = QPushButton(mode.capitalize())
+            button.setCheckable(True)
+            button.clicked.connect(lambda _=False, m=mode: self.set_layout(m))
+            group.addButton(button)
+            layout_box.addWidget(button)
+            self.layout_buttons[mode] = button
+        saved = QgsSettings().value(LAYOUT_SETTING)
+        self.layout_mode = saved if saved in docks.LAYOUTS else docks.TABS
+        self.layout_buttons[self.layout_mode].setChecked(True)
+        self.table_dock: QDockWidget | None = None
         layout.addStretch()
-        self.body = body
-        self.setWidget(body)
-        # The keys work while the panel has focus, except in the note field
-        # and the jump list, where they are typed.
-        for widget in (body, *body.findChildren(QWidget)):
-            if widget is not self.note and not (
-                widget is self.jump or self.jump.isAncestorOf(widget)
-            ):
-                widget.installEventFilter(self)
-        self.jump.lineEdit().installEventFilter(self)
+
+        # Status bar: focus badge at the far right and styled action feedback.
+        self.status = ReviewStatusBar(on_focus_click=self.focus_panel)
+        self.status.attach(_status_bar_of(parent, iface))
+
+        scroll = QScrollArea()
+        self.scroll_area = scroll
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(body)
+        # Scroll up and down only: the dock is never narrower than the sections.
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(
+            body.minimumSizeHint().width()
+            + scroll.verticalScrollBar().sizeHint().width()
+        )
+        self.setWidget(scroll)
+        self._explain_buttons()
+        QApplication.instance().focusChanged.connect(self._focus_changed)
+        self._focus_changed(None, QApplication.focusWidget())
         self.bind(None)
+
+    @property
+    def focus_badge(self):
+        return self.status.focus_badge
+
+    @property
+    def status_message(self):
+        return self.status.message_label
+
+    def focus_panel(self):
+        """Show and focus the review panel so review shortcuts take over."""
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.body.setFocus()
+
+    def show_success(self, text: str):
+        """Report a completed change in the status bar with green styling."""
+        self.status.show_success(text)
+
+    def show_error(self, text: str):
+        """Report a failure in the status bar with red styling until the next action."""
+        self.status.show_error(text)
+
+    def show_info(self, text: str):
+        """Report navigation, tool activation, or status info in neutral styling."""
+        self.status.show_info(text)
+
+    def register_hover(self, widget: QWidget, hint):
+        """Show ``hint`` in the status bar while hovering ``widget``."""
+        self.status.register_hover(widget, hint)
+
+    def _explain_buttons(self):
+        """Give each button its tooltip and show it in the status bar while
+        the pointer is over the button."""
+        explained = [
+            *((self.buttons[k], hint) for k, hint in hints.ACTIONS.items()),
+            *((self.chip_buttons[k], hint) for k, hint in hints.CHIPS.items()),
+            *((self.road_buttons[k], hint) for k, hint in hints.ROADS.items()),
+            *((self.layout_buttons[m], hint) for m, hint in hints.LAYOUTS.items()),
+            *((self.list_buttons[n], hint) for n, hint in hints.LIST_STEPS.items()),
+            *(
+                (self.view_buttons[theme], hints.view(theme, key))
+                for key, theme in VIEW_KEYS.items()
+                if theme != GRAPH_PREVIEW
+            ),
+            (self.view_buttons[GRAPH_PREVIEW], hints.GRAPH_PREVIEW),
+            (self.reload_button, hints.RELOAD),
+            (self.undo_fix_button, hints.UNDO_FIX),
+            (self.snapping, hints.SNAPPING),
+            (self.load_list, hints.LOAD_LIST),
+            (self.clear_list, hints.CLEAR_LIST),
+            (self.roads_toggle, hints.ROADS_OVERLAY),
+            (self.flags_toggle, hints.FLAGS_OVERLAY),
+            (self.show_selection_highlight, hints.SELECTION_HIGHLIGHT),
+            *(
+                (button, f"Open help for {section}.")
+                for section, button in self.help_buttons.items()
+            ),
+        ]
+        for button, hint in explained:
+            button.setToolTip(hint)
+        # Undo and redo name the write they undo in their tooltip as it changes.
+        for button in (*(b for b, _ in explained), self.undo_button, self.redo_button):
+            self.register_hover(button, button.toolTip)
+
+    def _section(
+        self,
+        layout: QVBoxLayout,
+        title: str,
+        kind: type[QVBoxLayout | QHBoxLayout] = QVBoxLayout,
+    ) -> QBoxLayout:
+        """Add a titled section with a ? help button to ``layout`` and return
+        the section's own layout."""
+        frame = QFrame()
+        frame.setFrameShape(QFrame.Shape.StyledPanel)
+        outer = QVBoxLayout(frame)
+        header = QHBoxLayout()
+        heading = QLabel(title)
+        font = heading.font()
+        font.setBold(True)
+        heading.setFont(font)
+        header.addWidget(heading, 1)
+        help_button = QToolButton()
+        help_button.setText("?")
+        help_button.setAutoRaise(True)
+        help_button.setToolTip(f"What {title} does")
+        help_button.clicked.connect(
+            lambda _=False, b=help_button: self._toggle_help(title, b)
+        )
+        header.addWidget(help_button)
+        outer.addLayout(header)
+        content = kind()
+        outer.addLayout(content)
+        layout.addWidget(frame)
+        self.sections[title] = frame
+        self.help_buttons[title] = help_button
+        return content
+
+    def _toggle_help(self, title: str, anchor: QWidget):
+        """Show the help popover for ``title``, or hide it when toggled again."""
+        if self.help_popover.isVisible() and self.help_popover.section == title:
+            self.help_popover.hide()
+        else:
+            self.help_popover.show_for(title, anchor)
+
+    def _action_buttons(self, whats) -> QGridLayout:
+        """A grid of the ACTIONS buttons that do one of ``whats``."""
+        grid = QGridLayout()
+        keys = [key for key, (_, _, what) in ACTIONS.items() if what in whats]
+        for n, key in enumerate(keys):
+            button = QPushButton(f"{ACTIONS[key][0]} ({key})")
+            button.clicked.connect(lambda _=False, k=key: self.act(k))
+            grid.addWidget(button, n // 2, n % 2)
+            self.buttons[key] = button
+        return grid
+
+    def _focus_changed(self, _old, new):
+        """Show in the status bar whether review shortcuts own keys, a text
+        field owns keystrokes, or focus is outside the panel, and arm the
+        focused non-text widget inside the panel for shortcuts."""
+        inside = new is not None and (new is self or self.isAncestorOf(new))
+        if not inside:
+            self.status.set_focus_state(FOCUS_OUT)
+        elif _takes_text(new):
+            self.status.set_focus_state(FOCUS_TYPING)
+        else:
+            self.status.set_focus_state(FOCUS_IN)
+            new.installEventFilter(self)
 
     def eventFilter(self, watched, event):  # QObject calls it by this name
         """Take the panel's keys before QGIS's own shortcuts see them. QGIS
@@ -230,28 +654,251 @@ class ReviewPanel(QDockWidget):
         that match one key, so the panel claims the key instead: accepting the
         ShortcutOverride makes Qt deliver it as a key press.
 
-        In the jump list's text, a click selects the whole entry, so typing
-        replaces it, and every key is typed."""
+        Only a widget that took focus inside the panel is watched, so the keys
+        work only while the panel has focus. Text fields are never watched,
+        so typed letters stay letters there."""
         if watched is self.jump.lineEdit():
             if event.type() == QEvent.Type.FocusIn:
                 QTimer.singleShot(0, watched.selectAll)
             return super().eventFilter(watched, event)
         if event.type() not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             return super().eventFilter(watched, event)
-        key = event.text().upper()
-        if event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier or (
-            key not in ACTIONS and key not in ROAD_KEYS and key != S2_KEY
-        ):
+        run = self._key_action(_key_name(event))
+        if run is None or _takes_text(watched) or not self.isAncestorOf(watched):
             return super().eventFilter(watched, event)
         event.accept()
         if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
-            if key == S2_KEY:
-                self.show_s2.toggle()
-            elif key in ROAD_KEYS:
-                self.road(key)
-            else:
-                self.act(key)
+            run()
         return True
+
+    def _key_action(self, key: str):
+        """What the panel's key ``key`` does, or None if it is not one."""
+        if key in VIEW_KEYS:
+            return lambda: self.view(VIEW_KEYS[key])
+        if key in CHIP_KEYS:
+            return lambda: self.chip_key(key)
+        if key in ROAD_KEYS:
+            return lambda: self.road(key)
+        if key in ACTIONS:
+            return lambda: self.act(key)
+        if key in HISTORY_KEYS:
+            return lambda: self.history(HISTORY_KEYS[key])
+        return None
+
+    def set_layout(self, mode: str):
+        """Arrange the panel in its main window: one tab of the right dock
+        area, or above a docked Labels attribute table that shows the
+        selected roads. The choice is the annotator's own QGIS setting, so
+        the panel opens in it next time."""
+        self.layout_mode = mode
+        self.layout_buttons[mode].setChecked(True)
+        QgsSettings().setValue(LAYOUT_SETTING, mode)
+        self.apply_layout()
+        self.show_info(f"Using the {self.layout_buttons[mode].text()} layout.")
+
+    def apply_layout(self):
+        """Arrange the panel in the layout chosen last, once it is docked."""
+        window = self.parentWidget()
+        if not isinstance(window, QMainWindow):
+            return
+        if self.layout_mode == docks.TABS:
+            docks.tabs(window, self)
+            return
+        # Split waits for a zone project, whose Labels the table shows.
+        labels = self.zone.project.mapLayer(LABELS) if self.zone else None
+        if labels is None:
+            return
+        if not docks.is_open(self.table_dock, window):
+            self.table_dock = docks.labels_table(
+                window, labels, self.canvas, self.iface
+            )
+        docks.split(window, self, self.table_dock)
+
+    @contextmanager
+    def _ignoring_overlay_sync(self):
+        """Suppress layer-tree sync while the plugin updates overlay visibility."""
+        self._syncing_overlays += 1
+        try:
+            yield
+        finally:
+            self._syncing_overlays -= 1
+
+    def _watch_layer_tree(self, zone: Zone | None):
+        """Keep the Roads and Flags toggles and cyan fix highlight in sync with
+        manual visibility changes in QGIS's Layers panel."""
+        root = zone.project.layerTreeRoot() if zone else None
+        if self._layer_tree_root is not None and self._layer_tree_root is not root:
+            try:
+                self._layer_tree_root.visibilityChanged.disconnect(
+                    self._layer_visibility_changed
+                )
+            except (TypeError, RuntimeError):
+                pass
+            self._layer_tree_root = None
+        if root is not None and self._layer_tree_root is None:
+            root.visibilityChanged.connect(self._layer_visibility_changed)
+            self._layer_tree_root = root
+
+    def _layer_visibility_changed(self, *_):
+        if self._syncing_overlays or self.zone is None:
+            return
+        self.zone.sync_review_overlays_from_tree()
+        self._render_overlays()
+
+    def _render_overlays(self):
+        in_review = self.zone is not None and self.zone.active_preview is None
+        roads_on = self.zone.review_roads_on() if self.zone else False
+        flags_on = self.zone.review_flags_on() if self.zone else False
+        for toggle, checked in (
+            (self.roads_toggle, roads_on),
+            (self.flags_toggle, flags_on),
+        ):
+            toggle.blockSignals(True)
+            toggle.setChecked(checked)
+            toggle.setEnabled(in_review)
+            toggle.blockSignals(False)
+
+    def _toggle_roads(self, checked: bool):
+        if self.zone is None:
+            return
+        with self._ignoring_overlay_sync():
+            self.zone.set_roads_visible(checked)
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
+        self.show_info(f"Roads are {'visible' if checked else 'hidden'}.")
+
+    def _toggle_flags(self, checked: bool):
+        if self.zone is None:
+            return
+        with self._ignoring_overlay_sync():
+            self.zone.set_flags_visible(checked)
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
+        self.show_info(f"Flags are {'visible' if checked else 'hidden'}.")
+
+    def enter_preview(self, name: str, activate, cleanup=None) -> bool:
+        """Activate preview ``name`` using ``activate()``, preserving review
+        overlay settings until a review view is chosen again."""
+        if self.zone is None:
+            return False
+        with self._ignoring_overlay_sync():
+            entered = self.zone.enter_preview(name, activate, cleanup=cleanup)
+        if not entered:
+            return False
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
+        return True
+
+    def view(self, theme: str):
+        """Show a review map theme or a preview."""
+        if theme == GRAPH_PREVIEW:
+            chip = self.state.get("chip") if self.state else None
+            self._graph.activate(self.zone, chip, self.enter_preview)
+            return
+        if self.zone is None:
+            return
+        with self._ignoring_overlay_sync():
+            applied = self.zone.apply_theme(theme, self.canvas)
+        if not applied:
+            self._say(
+                f"This project has no {theme} map theme. Migrate the zone, "
+                "or rewrite its project with rewrite-qgis-project.",
+                error=True,
+            )
+            return
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
+        self.show_info(f"Showing {theme}.")
+
+    def _set_selection_highlight(self, show: bool):
+        """Show or hide selection styling on the canvas while keeping QGIS
+        selections, attribute tables and editing tools intact."""
+        if self.zone is None:
+            return
+        self._apply_draw_selection(show)
+        self.show_info(f"Selection highlights are {'visible' if show else 'hidden'}.")
+
+    def _reset_selection_highlight(self, zone: Zone | None):
+        """Start each newly opened zone with selection highlights on,
+        remembering the canvas's prior setting once and restoring it when
+        leaving ROSA review. A road label base switch keeps the setting."""
+        if zone is None:
+            self._restore_selection_highlight()
+            self.show_selection_highlight.blockSignals(True)
+            self.show_selection_highlight.setChecked(True)
+            self.show_selection_highlight.setEnabled(False)
+            self.show_selection_highlight.blockSignals(False)
+            return
+        if self._prior_draw_selection is None and self.canvas is not None:
+            self._prior_draw_selection = self.canvas.mapSettings().testFlag(
+                Qgis.MapSettingsFlag.DrawSelection
+            )
+        self.show_selection_highlight.blockSignals(True)
+        self.show_selection_highlight.setChecked(True)
+        self.show_selection_highlight.setEnabled(self.canvas is not None)
+        self.show_selection_highlight.blockSignals(False)
+        self._apply_draw_selection(True)
+
+    def _restore_selection_highlight(self):
+        """Put back the canvas's DrawSelection flag from before ROSA review."""
+        if self._prior_draw_selection is None:
+            return
+        prior = self._prior_draw_selection
+        self._prior_draw_selection = None
+        self._apply_draw_selection(prior)
+
+    def _apply_draw_selection(self, show: bool):
+        """Set QGIS's DrawSelection flag on the canvas and redraw cached layers."""
+        if self.canvas is None:
+            return
+        try:
+            flag = Qgis.MapSettingsFlag.DrawSelection
+            if self.canvas.mapSettings().testFlag(flag) == show:
+                return
+            flags = self.canvas.mapSettings().flags()
+            updated = (flags | flag) if show else (flags & ~flag)
+            self.canvas.setMapSettingsFlags(updated)
+            self.canvas.clearCache()
+            self.canvas.refresh()
+        except RuntimeError:  # canvas deleted during shutdown
+            pass
+
+    def _follow_snapping(self, zone: Zone | None):
+        """Show the snapping switch of ``zone``'s project, and keep showing
+        it as QGIS changes it."""
+        project = zone.project if zone else None
+        if self._snapping_project is not None and self._snapping_project is not project:
+            self._snapping_project.snappingConfigChanged.disconnect(self._show_snapping)
+            self._snapping_project = None
+        if project is not None and self._snapping_project is None:
+            project.snappingConfigChanged.connect(self._show_snapping)
+            self._snapping_project = project
+        self.snapping.setEnabled(project is not None)
+        self._show_snapping()
+
+    def _show_snapping(self, *_):
+        on = (
+            self._snapping_project is not None
+            and self._snapping_project.snappingConfig().enabled()
+        )
+        self.snapping.blockSignals(True)
+        self.snapping.setChecked(on)
+        self.snapping.blockSignals(False)
+        self.snapping.setText(f"Snapping {'on' if on else 'off'}")
+
+    def _set_snapping(self, on: bool):
+        """Turn the project's snapping on or off, keeping its layer settings."""
+        if self._snapping_project is None:
+            return
+        config = self._snapping_project.snappingConfig()
+        config.setEnabled(on)
+        self._snapping_project.setSnappingConfig(config)
+        self._show_snapping()
+        self.show_success(f"Snapping is {'on' if on else 'off'}.")
 
     @property
     def annotator(self) -> str:
@@ -259,21 +906,38 @@ class ReviewPanel(QDockWidget):
 
     def bind(self, zone: Zone | None):
         """Work on ``zone``, or show that no zone project is open."""
+        same_zone = (
+            self.zone is not None and zone is not None and zone.root == self.zone.root
+        )
         if self.zone is not None:
             self.zone.clear_highlights()
+            if not same_zone:
+                self.zone.leave_preview()
         self.zone = zone
+        self._shown_flag: int | None = None
         self._watch_labels(zone)
-        # A package from before the basemap choice has one version.
-        self.basemap.setEnabled(zone is not None and zone.basemap is not None)
-        if zone is not None and zone.basemap is not None:
-            self.basemap.setCurrentIndex(self.basemap.findData(zone.basemap))
-        for box, status in ((self.delete_reason, "deleted"), (self.add_reason, "added")):
+        self._watch_flags(zone)
+        self._watch_layer_tree(zone)
+        self._follow_snapping(zone)
+        self._render_overlays()
+        if not same_zone:
+            self._reset_selection_highlight(zone)
+        # A package from before the road label base choice has one version.
+        self.label_base.setEnabled(zone is not None and zone.label_base is not None)
+        if zone is not None and zone.label_base is not None:
+            self.label_base.setCurrentIndex(self.label_base.findData(zone.label_base))
+        for box, status in (
+            (self.delete_reason, "deleted"),
+            (self.add_reason, "added"),
+        ):
             box.blockSignals(True)
             box.clear()
             for reason in zone.reasons(status) if zone else []:
                 box.addItem(reason, reason)
             box.blockSignals(False)
         self.state = None
+        # A pasted list names fids of the zone it was pasted for.
+        self.clear_fid_list()
         self.zone_label.setText(
             f"<b>{zone.name}</b>" if zone else "Open a zone project (<zone>.qgs)."
         )
@@ -283,26 +947,228 @@ class ReviewPanel(QDockWidget):
             self.refresh()
         else:
             self._render()
+        # Split's table opens with the first zone project, and again after
+        # the annotator closes it and opens another zone.
+        if (
+            zone is not None
+            and self.layout_mode == docks.SPLIT
+            and not docks.is_open(self.table_dock, self.parentWidget())
+        ):
+            self.apply_layout()
 
-    def refresh(self):
-        self._send("state")
+    def refresh(self, *, announce: bool = False):
+        if self._send("state") and announce:
+            self.show_info("Reloaded the flag list.")
 
-    def _switch_basemap(self, index: int):
-        """Move the zone to the basemap picked in the list: the zone points
+    def _switch_label_base(self, index: int):
+        """Move the zone to the road label base picked in the list: the zone points
         its layers at that version, the review service restarts on its
         GeoPackage, and the queue is rebuilt from it."""
-        basemap = self.basemap.itemData(index)
-        if self.zone is None or self.zone.basemap is None or basemap == self.zone.basemap:
+        label_base = self.label_base.itemData(index)
+        if (
+            self.zone is None
+            or self.zone.label_base is None
+            or label_base == self.zone.label_base
+        ):
             return
         try:
-            zone = self.zone.switch_basemap(basemap)
+            with self._ignoring_flag_selection(), self._ignoring_labels_commit():
+                zone = self.zone.switch_label_base(label_base)
         except HandEditsNotSaved as exc:
-            self.basemap.setCurrentIndex(self.basemap.findData(self.zone.basemap))
+            self.label_base.setCurrentIndex(
+                self.label_base.findData(self.zone.label_base)
+            )
             self._say(str(exc), error=True)
+            self._refresh_graph()
             return
         self.client.close()
         self.bind(zone)
-        self._say(f"Basemap is now {BASEMAP_NAMES[basemap]}.")
+        if not self._graph.unavailable:
+            self._say(
+                f"Road label base is now {LABEL_BASE_NAMES[label_base]}.", done=True
+            )
+
+    def _populate_context_menu(self, menu: QMenu, event):
+        """List every visible flag and the nearest reference road within QGIS's
+        Identify radius in the map canvas's right-click menu, whatever layer is
+        active."""
+        if (
+            self.zone is None
+            or self.state is None
+            or self.zone.active_preview == GRAPH_PREVIEW
+        ):
+            return
+        point, tolerance = self.zone.identify_radius(self.canvas, event.mapPoint())
+        hits = self.zone.flags_at(self.canvas, point, tolerance)
+        if len(hits) == 1:
+            hit = hits[0]
+            kind = "proposal" if hit.is_proposal else "flag"
+            if menu.actions():
+                menu.addSeparator()
+            select_action = menu.addAction(f"Select flag #{hit.fid}")
+            select_action.setProperty(hints.MENU_HINT, hints.SELECT_FLAG)
+            select_action.triggered.connect(
+                lambda _=False, f=hit.fid: self._send(
+                    "select_found_flag", zoom=False, fid=f
+                )
+            )
+            for key, (label, kinds, op) in ACTIONS.items():
+                if op in MOVES or kind not in kinds:
+                    continue
+                args = {}
+                if op == "mark_reviewed":
+                    if hit.reviewed:
+                        label = "Unmark reviewed"
+                    args = {"reviewed": not hit.reviewed}
+                action = menu.addAction(f"{label} ({key})")
+                action.setProperty(hints.MENU_HINT, hints.ACTIONS[key])
+                action.triggered.connect(
+                    lambda _=False, f=hit.fid, operation=op, fields=args: (
+                        self._context_act(operation, f, **fields)
+                    )
+                )
+        elif len(hits) > 1:
+            if menu.actions():
+                menu.addSeparator()
+            for hit in hits:
+                action = menu.addAction(_context_choice_label(hit))
+                action.setProperty(hints.MENU_HINT, hints.SELECT_FLAG)
+                action.triggered.connect(
+                    lambda _=False, f=hit.fid: self._send(
+                        "select_found_flag", zoom=False, fid=f
+                    )
+                )
+        ref_fid = self.zone.reference_at(point, tolerance)
+        if ref_fid is not None:
+            if menu.actions():
+                menu.addSeparator()
+            copy_action = menu.addAction("Copy this road")
+            copy_action.setProperty(hints.MENU_HINT, hints.COPY_ROAD)
+            copy_action.triggered.connect(
+                lambda _=False, f=ref_fid: self._copy_reference([f])
+            )
+        if hits or ref_fid is not None:
+            self.status.register_menu(menu)
+
+    def _context_act(self, op: str, fid: int, **args):
+        """Run a right-click action on flag ``fid`` with ``stay`` so the panel
+        stays on it and the map does not move."""
+        self._send(op, writes=True, zoom=False, fid=fid, stay=True, **args)
+
+    def _copy_reference(self, fids: list[int]):
+        """Copy reference roads ``fids`` into labels through the review service,
+        without moving the map or changing the current flag."""
+        if not fids:
+            self._say(
+                "Select one or more roads on Reference roads first, then press O.",
+                error=True,
+            )
+            return
+        self._send(
+            "copy_reference",
+            writes=True,
+            zoom=False,
+            reference_fids=sorted(fids),
+        )
+
+    def _chip_order_picked(self, _index: int):
+        """Remember the chip order picked as the annotator's own setting, and
+        rebuild the flag list in it."""
+        QgsSettings().setValue(CHIP_ORDER_SETTING, self.chip_order.currentData())
+        self.refresh()
+
+    def chip_key(self, key: str):
+        """Run chip key ``key``: ``[`` / ``]`` step between chips in order,
+        ``H`` marks the current chip reviewed (or unmarks it)."""
+        if self.zone is None or self.state is None:
+            return
+        if key == "[":
+            self._send_chip("previous_chip", zoom=True)
+        elif key == "]":
+            self._send_chip("next_chip", zoom=True)
+        elif key == "H":
+            chip = self.state.get("chip")
+            if chip is None:
+                return
+            self._send_chip(
+                "set_chip_reviewed",
+                writes=True,
+                zoom=False,
+                fid=chip["fid"],
+                reviewed=not chip["reviewed"],
+            )
+
+    def _send_chip(
+        self, op: str, writes: bool = False, zoom: bool = True, **args
+    ) -> bool:
+        """Send one chip request, update the state, and show the current chip."""
+        answer = self._request(op, writes=writes, **args)
+        if answer is None:
+            self._refresh_graph()
+            return False
+        self.state = answer["state"]
+        if answer.get("moved") is False:
+            self._say(
+                "That is the zone's first chip."
+                if op == "previous_chip"
+                else "That is the zone's last chip."
+            )
+        elif review := answer.get("chip_review"):
+            if review["reviewed"]:
+                flags = review["flags_reviewed"]
+                proposals = review["proposals_rejected"]
+                self._say(
+                    f"Chip {review['chip']} reviewed: "
+                    f"{flags} flag{'s' if flags != 1 else ''}, "
+                    f"{proposals} proposal{'s' if proposals != 1 else ''} rejected",
+                    done=True,
+                )
+            else:
+                self._say(f"Chip {review['chip']} unmarked.", done=True)
+        elif (chip := answer["state"].get("chip")) is not None:
+            self._say(f"Chip {chip['chip']} of tile {chip['tile_id']}.")
+        else:
+            self._say("")
+        self._render()
+        self._show_chip(zoom=zoom)
+        self._refresh_graph()
+        return True
+
+    def _show_chip(self, zoom: bool = True):
+        if not self.isVisible():
+            return
+        if self.zone is not None and self.state is not None:
+            self._show_flag(self.zone, self.state, zoom=False)
+            self.zone.show_chip(self.canvas, self.state.get("chip"), zoom=zoom)
+        self.body.setFocus()
+
+    def _render_chip(self):
+        chip = self.state.get("chip") if self.state else None
+        for button in self.chip_buttons.values():
+            button.setEnabled(chip is not None)
+        self.chip_buttons["H"].setText(
+            "Unmark chip (H)" if chip and chip["reviewed"] else "Mark chip reviewed (H)"
+        )
+        if self.zone is None or self.state is None:
+            for label in (*self.chip_details.values(), self.progress_label):
+                label.setText("")
+            return
+        p = self.state["progress"]
+        self.progress_label.setText(
+            f"{p['chips_reviewed']}/{p['chips_total']} chips reviewed, "
+            f"{p['remaining']} remaining\n"
+            f"{p['flags_reviewed']}/{p['flags_total']} flags reviewed"
+        )
+        if chip is None:
+            self.chip_details["tile"].setText("This zone has no kept tiles.")
+            self.chip_details["chip"].setText("")
+            self.chip_details["status"].setText("")
+            return
+        self.chip_details["tile"].setText(str(chip["tile_id"]))
+        self.chip_details["chip"].setText(f"{chip['chip']} of 16")
+        self.chip_details["status"].setText(
+            "Reviewed" if chip["reviewed"] else "Not reviewed"
+        )
 
     def road(self, key: str):
         """Run road tool ``key``: switch to the cut or pick map tool, or keep
@@ -312,14 +1178,25 @@ class ReviewPanel(QDockWidget):
         if key == "L":
             self._draw()
             return
+        if key == "O":
+            reference = self.zone.project.mapLayer(REFERENCE)
+            if reference is None:
+                self._say("This project has no Reference roads layer.", error=True)
+                return
+            self._copy_reference(reference.selectedFeatureIds())
+            return
         if key in MAP_TOOL_KEYS:
-            if key in self.tools:
-                self.canvas.setMapTool(self.tools[key])
+            tool = self.tools.get(key)
+            if tool is None:
+                return
+            if self._roads_shown():
+                self.canvas.setMapTool(tool)
                 self._say(
                     "Click a road to cut it there."
                     if key == "C"
                     else "Click a road piece to pick it."
                 )
+            self.road_buttons[key].setChecked(self.canvas.mapTool() is tool)
             return
         labels = self.zone.project.mapLayer(LABELS)
         picked = labels.selectedFeatureIds()
@@ -328,6 +1205,7 @@ class ReviewPanel(QDockWidget):
                 reason = self.delete_reason.currentData()
                 roads.mark_deleted(labels, picked, reason, self.annotator)
                 text = f"Deleted road row(s) {_ids(picked)} as {reason}."
+                done = True
             else:
                 changed = roads.mark_kept(
                     labels, picked, self.add_reason.currentData(), self.annotator
@@ -339,15 +1217,37 @@ class ReviewPanel(QDockWidget):
                     if changed
                     else f"Road row(s) {_ids(picked)} are already roads."
                 )
+                done = bool(changed)
         except roads.RoadEditError as exc:
             self._say(str(exc), error=True)
             return
         labels.triggerRepaint()
-        self._say(f"{text} Saved with your next decision; Ctrl+Z undoes it.")
+        self._say(f"{text} Saved with your next action; Ctrl+Z undoes it.", done=done)
 
     def release_tools(self):
-        """Stop using the road map tools, before the plugin unloads."""
+        """Stop using the road map tools, canvas hooks, and status bar, before unloading."""
+        if self.zone is not None and self.zone.active_preview == GRAPH_PREVIEW:
+            self.zone.leave_preview()
+        self._graph.dispose()
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            try:
+                app.focusChanged.disconnect(self._focus_changed)
+            except (TypeError, RuntimeError):
+                pass
+        self.status.detach()
+        self._restore_selection_highlight()
+        self.help_popover.hide()
         self._watch_labels(None)
+        self._watch_flags(None)
+        self._watch_layer_tree(None)
+        if self.canvas is not None:
+            try:
+                self.canvas.contextMenuAboutToShow.disconnect(
+                    self._populate_context_menu
+                )
+            except (TypeError, RuntimeError):
+                pass
         if not self.tools:
             return
         self.canvas.mapToolSet.disconnect(self._tool_changed)
@@ -389,21 +1289,117 @@ class ReviewPanel(QDockWidget):
         self._say(
             "Draw the road from the aerial imagery: click each vertex, right-click "
             f"to finish, then OK. It is saved as added, {self.add_reason.currentData()}. "
-            "Never trace Overture."
+            "Never trace the reference roads; copy them with O instead."
         )
 
+    @contextmanager
+    def _ignoring_flag_selection(self):
+        """Suppress selection-following while the plugin itself updates
+        layer selections or reloads layers."""
+        self._syncing_selection += 1
+        try:
+            yield
+        finally:
+            self._syncing_selection -= 1
+
+    def _watch_flags(self, zone: Zone | None):
+        """Follow single-flag selections on the Flags layers."""
+        for layer, slot in self._flag_watchers:
+            try:
+                layer.selectionChanged.disconnect(slot)
+            except (TypeError, RuntimeError):  # gone with the old project
+                pass
+        self._flag_watchers = []
+        if zone is None:
+            return
+        for layer_id in FLAG_LAYERS:
+            layer = zone.project.mapLayer(layer_id)
+            if layer is None:
+                continue
+
+            def on_change(*_, lyr=layer):
+                self._flag_selection_changed(lyr)
+
+            layer.selectionChanged.connect(on_change)
+            self._flag_watchers.append((layer, on_change))
+
+    def _flag_selection_changed(self, changed_layer):
+        """Make a single flag selected on the Flags layers the panel's
+        selected flag, without moving the map. Selecting several flags or
+        none leaves the selected flag as it was."""
+        if (
+            self._syncing_selection
+            or self.zone is None
+            or self.state is None
+            or not self.isVisible()
+        ):
+            return
+        item = self.state["item"]
+        current_fid = item["fid"] if item is not None else None
+        ids = changed_layer.selectedFeatureIds()
+        other_ids = [
+            fid
+            for layer, _ in self._flag_watchers
+            if layer is not changed_layer
+            for fid in layer.selectedFeatureIds()
+        ]
+        if len(ids) == 1 and (not other_ids or other_ids == [current_fid]):
+            target = ids[0]
+        elif not ids and len(other_ids) == 1:
+            target = other_ids[0]
+        else:
+            return
+        if target == current_fid:
+            return
+        self._send("select_flag", zoom=False, focus=False, fid=target)
+
+    @contextmanager
+    def _ignoring_labels_commit(self):
+        """Suppress the Final preview commit hook while the plugin saves
+        hand edits right before a review-service write, which reloads all
+        layers afterwards."""
+        self._saving_hand_edits += 1
+        try:
+            yield
+        finally:
+            self._saving_hand_edits -= 1
+
     def _watch_labels(self, zone):
-        """Watch the zone's labels layer for roads added while drawing."""
+        """Follow edits and selection on the current Labels layer."""
         if self._labels is not None:
             try:
-                self._labels.featureAdded.disconnect(self._feature_added)
+                for signal, slot in self._label_hooks(self._labels):
+                    signal.disconnect(slot)
                 roads.set_default_reason(self._labels, None)
             except (TypeError, RuntimeError):  # gone with the old project
                 pass
         self._labels = zone.project.mapLayer(LABELS) if zone else None
         if self._labels is not None:
-            self._labels.featureAdded.connect(self._feature_added)
+            for signal, slot in self._label_hooks(self._labels):
+                signal.connect(slot)
         self._drawing = False
+
+    def _label_hooks(self, labels):
+        return (
+            (labels.featureAdded, self._feature_added),
+            (labels.selectionChanged, self._render_selected_roads),
+            (labels.attributeValueChanged, self._render_selected_roads),
+            (labels.afterRollBack, self._render_selected_roads),
+            (labels.afterCommitChanges, self._labels_committed),
+        )
+
+    def _labels_committed(self):
+        """Refresh saved previews and the selected road details after a QGIS save."""
+        self._graph.invalidate()
+        if self._saving_hand_edits or self.zone is None:
+            return
+        self._render_selected_roads()
+        self.zone.refresh_final_preview(self.canvas)
+        self._refresh_graph()
+
+    def _refresh_graph(self):
+        chip = self.state.get("chip") if self.state else None
+        self._graph.refresh(self.zone, chip)
 
     def _feature_added(self, fid):
         if self._drawing:
@@ -418,20 +1414,36 @@ class ReviewPanel(QDockWidget):
         if roads.fill_drawn(labels, fid, reason, self.annotator):
             labels.triggerRepaint()
             self._say(
-                f"Drew road row {fid} as added, {reason}. Press R to close the "
-                "flag, or draw another road."
+                f"Drew road row {fid} as added, {reason}. Press A to close the "
+                "flag, or draw another road.",
+                done=True,
             )
 
     def _click_road(self, key, map_point, statuses):
         """The labels layer, the click in its coordinates, the search
         tolerance there, and the road row nearest the click, if any."""
         labels = self.zone.project.mapLayer(LABELS) if self.zone else None
-        if labels is None:
+        if labels is None or not self._roads_shown():
             return None
         point = self.tools[key].toLayerCoordinates(labels, map_point)
         tolerance = QgsTolerance.vertexSearchRadius(labels, self.canvas.mapSettings())
         road = roads.road_at(labels, point, tolerance, statuses)
         return labels, point, tolerance, road
+
+    def _roads_shown(self) -> bool:
+        """Whether Labels is on the map, so Pick and Cut act on roads the
+        annotator can see. If not, say how to show them."""
+        assert self.zone is not None
+        if self.zone.active_preview != GRAPH_PREVIEW and self.zone.layer_visible(
+            LABELS
+        ):
+            return True
+        self._say(
+            "Roads are hidden. Pick a review view and turn on Roads in View "
+            "to pick or cut a road.",
+            error=True,
+        )
+        return False
 
     def _cut_at(self, map_point):
         clicked = self._click_road("C", map_point, roads.ROAD_STATUSES)
@@ -451,7 +1463,8 @@ class ReviewPanel(QDockWidget):
         self.canvas.setMapTool(self.tools["P"])
         self._say(
             f"Cut road row {road.id()} into rows {_ids(pieces)}. Click the piece "
-            "to keep or delete."
+            "to keep or delete.",
+            done=True,
         )
 
     def _pick_at(self, map_point):
@@ -489,25 +1502,49 @@ class ReviewPanel(QDockWidget):
             self._send(what)
             return
         assert item is not None  # only previous acts with no item
-        if what == "tile":
-            note = self.note.text().strip() or None
-            if self._send("review_tile", writes=True, fid=item["fid"], note=note):
-                self.note.clear()
-        else:
-            self._send("decide", writes=True, fid=item["fid"], decision=what)
+        self._act_on_flag(what, item)
+
+    def undo_fix(self):
+        """Put back what Apply fix or Reject did on the current flag."""
+        if self.zone is None or self.state is None:
+            return
+        item = self.state["item"]
+        if item is None:
+            self._say(
+                f"Undo fix does not apply to {_kind_name(None)}.",
+                error=True,
+            )
+            return
+        self._act_on_flag("undo_fix", item)
+
+    def history(self, op: str):
+        """Undo the panel's last write, or redo the last one undone."""
+        if self.zone is None or self.state is None:
+            return
+        name = self.state.get(op)
+        if name is None:
+            self._say(f"Nothing to {op}.")
+            return
+        if self._send(op, writes=True) and not self._graph.unavailable:
+            self._say(f"{'Undid' if op == 'undo' else 'Redid'} {name}.", done=True)
+
+    def _act_on_flag(self, op: str, item: dict) -> bool:
+        """Send flag action ``op`` on ``item``. Mark reviewed toggles it."""
+        args = {"reviewed": not item["reviewed"]} if op == "mark_reviewed" else {}
+        return self._send(op, writes=True, fid=item["fid"], **args)
 
     def _jump(self, index: int):
-        """Go to the item picked in the jump list."""
+        """Go to the flag picked in the flag list."""
         if self.zone is None or not 0 <= index < len(self._entries):
             return
-        kind, fid, _, _ = self._entries[index]
-        self._send("go_to", kind=kind, fid=fid)
+        self._send("select_flag", fid=self._entries[index][0])
 
-    def _send(self, op: str, writes: bool = False, **args) -> bool:
-        """Send one request and show the state it answers with. A write saves
-        the annotator's open edits first and reloads the layers after."""
+    def _request(self, op: str, writes: bool = False, **args) -> dict | None:
+        """Send one request to the review service; return the answer or None
+        when refused or failed. A write saves open edits first and reloads
+        the zone's layers after."""
         if self.zone is None:
-            return False
+            return None
         if writes:
             if not self.annotator:
                 self._say(
@@ -516,66 +1553,152 @@ class ReviewPanel(QDockWidget):
                     "operating system and restart QGIS.",
                     error=True,
                 )
-                return False
+                return None
             args["annotator"] = self.annotator
+        labels = self._labels if writes else None
+        selected_labels = labels.selectedFeatureIds() if labels is not None else []
         try:
             if writes:
-                self.zone.save_hand_edits()
-            answer = self.client.ask(op, self.zone.gpkg, filter=self._filter(), **args)
+                with self._ignoring_labels_commit():
+                    self.zone.save_hand_edits()
+            answer = self.client.ask(
+                op,
+                self.zone.gpkg,
+                filter=self._filter(),
+                chip_order=self.chip_order.currentData(),
+                active_fid=self.state.get("active_fid") if self.state else None,
+                **args,
+            )
         except (HandEditsNotSaved, ServiceError) as exc:
             self._say(str(exc), error=True)
-            return False
+            return None
         finally:
             if writes:
-                self.zone.reload()
+                with self._ignoring_flag_selection():
+                    self.zone.reload()
+                    if labels is not None and selected_labels:
+                        request = QgsFeatureRequest().setFilterFids(selected_labels)
+                        labels.selectByIds(
+                            [f.id() for f in labels.getFeatures(request)]
+                        )
         if not answer["ok"]:
             self._say(answer["error"], error=True)
+            return None
+        if writes and op in ROAD_WRITES:
+            self._graph.invalidate()
+        return answer
+
+    def _send(
+        self,
+        op: str,
+        writes: bool = False,
+        zoom: bool = True,
+        focus: bool = True,
+        **args,
+    ) -> bool:
+        """Send one queue request and show the state it answers with, zooming
+        to the current flag unless ``zoom`` is False."""
+        answer = self._request(op, writes=writes, **args)
+        if answer is None:
+            self._refresh_graph()
             return False
         self.state = answer["state"]
+        self._render()
+        deleted = answer.get("deleted")
+        deleted = (
+            f"Deleted label rows {', '.join(map(str, deleted))}." if deleted else ""
+        )
         if answer.get("moved") is False:
             self._say(
-                "No item left to do that way."
-                if op in ("back", "forward")
-                else "No item that way."
+                "That is the list's first flag."
+                if op == "previous_flag"
+                else "That is the list's last flag."
             )
-        elif answer.get("deleted"):
-            self._say(f"Deleted label rows {', '.join(map(str, answer['deleted']))}.")
+        elif op in DONE:
+            done = DONE[op] if args.get("reviewed", True) else "marked unreviewed"
+            self._say(f"#{args['fid']}: {done}. {deleted}".strip(), done=True)
+        elif deleted:
+            self._say(deleted, done=True)
+        elif answer.get("copied"):
+            copied = answer["copied"]
+            noun = "road" if len(copied) == 1 else "roads"
+            rows = "row" if len(copied) == 1 else "rows"
+            self._say(
+                f"Copied {len(copied)} reference {noun} into labels ({rows} {_ids(copied)}).",
+                done=True,
+            )
+        elif op in (*MOVES, "select_flag", "select_found_flag") and (
+            item := answer["state"]["item"]
+        ):
+            place = self.position_label.text().rstrip(".")
+            self._say(f"{place}: #{item['fid']} {item['type']}.")
         else:
             self._say("")
-        self._render()
-        self._show()
+        self._show(zoom, focus)
+        self._refresh_graph()
         return True
 
     def _filter(self) -> dict:
-        return {
+        chosen = {
             field: box.currentData()
             for field, box in self.filters.items()
             if box.currentData() is not None
         }
+        return chosen | (
+            {"hide_reviewed": True} if self.hide_reviewed.isChecked() else {}
+        )
 
-    def _show(self):
+    def _show(self, zoom: bool = True, focus: bool = True):
         if not self.isVisible():
             return
         if self.zone is not None and self.state is not None:
-            self.zone.show(self.canvas, self.state["item"], self.show_s2.isChecked())
-            fix = self.state.get("fix")
-            self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
-        self.body.setFocus()
+            self._show_flag(self.zone, self.state, zoom)
+            self.zone.show_chip(self.canvas, self.state.get("chip"), zoom=False)
+        if focus:
+            self.body.setFocus()
+
+    def _show_flag(self, zone: Zone, state: dict, zoom: bool):
+        item = state["item"]
+        fid = item["fid"] if item is not None else None
+        roads = state["roads"] if fid != self._shown_flag else None
+        with self._ignoring_flag_selection():
+            zone.show(self.canvas, item, zoom, roads=roads)
+        self._shown_flag = fid
+        fix = state.get("fix")
+        zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
 
     def _render(self):
         state = self.state
         item = state["item"] if state else None
-        self.annotator_label.setText(
-            f"Annotator: {self.annotator or '(no account full name)'}"
-        )
+        self.annotator_label.setText(self.annotator or "(no account full name)")
         kind = item["kind"] if item else None
         for key, (_, kinds, _) in ACTIONS.items():
             self.buttons[key].setEnabled(state is not None and kind in kinds)
-        self.note.setEnabled(kind == "tile")
+        self.buttons["V"].setText(
+            "Unmark reviewed (V)"
+            if item and item.get("reviewed")
+            else "Mark reviewed (V)"
+        )
+        self.undo_fix_button.setEnabled(
+            bool(item and (item.get("fix_applied") or item.get("rejected")))
+        )
+        for button, op, key in (
+            (self.undo_button, "undo", "Z"),
+            (self.redo_button, "redo", "Shift+Z"),
+        ):
+            name = state.get(op) if state else None
+            button.setText(
+                f"{op.capitalize()}: {name}" if name else f"{op.capitalize()} ({key})"
+            )
+            button.setToolTip(f"{op.capitalize()} the panel's last write ({key})")
+            button.setEnabled(name is not None)
+        self._render_chip()
         self._render_jump(state)
+        self._render_selected_roads()
         for key, button in self.road_buttons.items():
             button.setEnabled(
                 self.zone is not None
+                and (key != "O" or self.zone.project.mapLayer(REFERENCE) is not None)
                 and (
                     key not in MAP_TOOL_KEYS
                     or key in self.tools
@@ -587,85 +1710,373 @@ class ReviewPanel(QDockWidget):
                 if (index := box.findData(item.get("type"))) >= 0:
                     box.setCurrentIndex(index)
         fix = state.get("fix") if state else None
-        self.fix_label.setText(f"<i>Fix:</i> {fix['text']}" if fix else "")
+        self.fix_label.setText(fix["text"] if fix else "")
         if state is None:
-            for label in (self.item_label, self.position_label, self.progress_label):
+            for label in self.flag_details.values():
                 label.setText("")
+            self.position_label.setText("")
             self.hidden_label.setText("")
             return
-        self.item_label.setText(_describe(item))
-        self.position_label.setText(
-            f"Item {state['index'] + 1} of {state['length']}"
-            if item
-            else f"Every one of the {state['length']} items is done."
-        )
-        p = state["progress"]
-        self.progress_label.setText(
-            f"{p['done']}/{p['total']} done, {p['remaining']} remaining: "
-            f"flags {p['flags_decided']}/{p['flags_total']} decided, kept tiles "
-            f"{p['tiles_reviewed']}/{p['tiles_kept']} reviewed. "
-            f"{state['needs_qgis']} flag(s) marked needs_qgis."
-        )
+        self._render_flag_details(item)
+        if item is None:
+            position = f"Every one of the {state['length']} flags listed is reviewed."
+        elif state["index"] < state["length"]:
+            position = f"Flag {state['index'] + 1} of {state['length']}"
+        else:
+            position = "Outside the filtered list."
+        self.position_label.setText(position)
         hidden = ", ".join(state["hidden"])
         self.hidden_label.setText(f"Hidden detectors: {hidden}" if hidden else "")
-        for field, box in self.filters.items():
-            if box.count() == 1:
-                box.blockSignals(True)
-                for value in state["choices"][field]:
-                    box.addItem(value, value)
-                box.blockSignals(False)
+        types = self.filters["flag_type"]
+        if types.count() == 1:
+            types.blockSignals(True)
+            for value in state["choices"]["flag_type"]:
+                types.addItem(value, value)
+            types.blockSignals(False)
+
+    def _render_flag_details(self, item: dict | None):
+        if item is None:
+            self.flag_details["flag"].setText("Nothing left in this queue.")
+            for key in ("type", "status", "detector", "chip"):
+                self.flag_details[key].setText("—")
+            return
+        kind = "Proposal" if item["kind"] == "proposal" else "Flag"
+        status = "Reviewed" if item["reviewed"] else "Not reviewed"
+        if item["fix_applied"]:
+            status += ", fix applied"
+        elif item["rejected"]:
+            status += ", rejected"
+        self.flag_details["flag"].setText(f"#{item['fid']} ({kind})")
+        self.flag_details["type"].setText(str(item["type"]))
+        self.flag_details["status"].setText(status)
+        self.flag_details["detector"].setText(f"{item['detector']} ({item['source']})")
+        chip = item.get("chip")
+        self.flag_details["chip"].setText(str(chip) if chip is not None else "—")
+
+    def _render_selected_roads(self, *_):
+        """Show the roads selected on Labels: which ones, and their status,
+        reason and class, with a count for each value when they differ."""
+        if self._labels is None:
+            for label in self.road_details.values():
+                label.setText("")
+            return
+        request = QgsFeatureRequest().setFilterFids(self._labels.selectedFeatureIds())
+        features = sorted(self._labels.getFeatures(request), key=lambda f: f.id())
+        if len(features) == 1:
+            (road,) = features
+            raw = road["raw_id"]
+            source = "added road" if roads.is_null(raw) else f"raw_id {raw}"
+            selected = f"#{road.id()} ({source})"
+        else:
+            shown = ", ".join(f"#{f.id()}" for f in features[:4])
+            more = f", +{len(features) - 4} more" if len(features) > 4 else ""
+            selected = f"{len(features)} roads: {shown}{more}" if features else "None"
+        self.road_details["selected"].setText(selected)
+        for field in ("status", "reason", "road_class"):
+            self.road_details[field].setText(_tally(f[field] for f in features))
 
     def _render_jump(self, state: dict | None):
-        """List the queue in the jump list, on the current item. Rewrites
-        only the entries that changed, as most answers change one or none."""
+        """Show the flag list, on the current flag, with reviewed flags ticked
+        and greyed. Rewrites only the entries that changed, as most answers
+        change one or none."""
         entries = state["items"] if state else []
         self.jump.blockSignals(True)
-        if [e[:2] for e in entries] != [e[:2] for e in self._entries]:
+        if [e[0] for e in entries] != [e[0] for e in self._entries]:
             self.jump.clear()
             self.jump.addItems([_entry_text(n, e) for n, e in enumerate(entries)])
+            changed = range(len(entries))
         else:
-            for n, (new, old) in enumerate(zip(entries, self._entries)):
-                if new != old:
-                    self.jump.setItemText(n, _entry_text(n, new))
+            changed = [
+                n
+                for n, (new, old) in enumerate(zip(entries, self._entries))
+                if new != old
+            ]
+        for n in changed:
+            self.jump.setItemText(n, _entry_text(n, entries[n]))
+            self.jump.setItemData(
+                n,
+                REVIEWED_COLOUR if entries[n][3] else None,
+                Qt.ItemDataRole.ForegroundRole,
+            )
         self._entries = entries
         self.jump.setEnabled(bool(entries))
-        self.jump.setCurrentIndex(state["index"] if state and state["item"] else -1)
+        index = state["index"] if state else len(entries)
+        self.jump.setCurrentIndex(index if index < len(entries) else -1)
         self.jump.blockSignals(False)
 
-    def _say(self, text: str, error: bool = False):
-        self.message.setStyleSheet("color: #c0392b;" if error else "")
-        self.message.setText(text)
+    def _say(self, text: str, error: bool = False, done: bool = False):
+        """Show ``text`` in the status bar: red for a failure, green for a
+        completed change, neutral otherwise."""
+        if error:
+            self.show_error(text)
+        elif done:
+            self.show_success(text)
+        elif text:
+            self.show_info(text)
+        else:
+            self.status.clear()
+
+    def find_typed(self):
+        """Go to the label, raw label or flag typed in the search box."""
+        pairs = parse_fids(self.search.text())
+        if not pairs:
+            self._say("Type label 123, raw 55 or flag 12.", error=True)
+            return
+        self.find(*pairs[0])
+
+    def load_fid_list(self):
+        """Read the pasted fids into a list and go to the first."""
+        self.fid_list, self.fid_at = parse_fids(self.paste.toPlainText()), 0
+        self._render_fid_list()
+        if not self.fid_list:
+            self._say("The pasted text names no label, raw label or flag.", error=True)
+            return
+        self._go_fid(0)
+
+    def clear_fid_list(self):
+        self.paste.clear()
+        self.fid_list, self.fid_at = [], 0
+        self._render_fid_list()
+
+    def _go_fid(self, at: int):
+        """Go to the pasted list's entry ``at``."""
+        if not 0 <= at < len(self.fid_list):
+            return
+        self.fid_at = at
+        self._render_fid_list()
+        self.find(*self.fid_list[at])
+
+    def _render_fid_list(self):
+        n = len(self.fid_list)
+        kind, fid = self.fid_list[self.fid_at] if n else (None, None)
+        self.fid_place.setText(f"{self.fid_at + 1} of {n}: {kind} {fid}" if n else "")
+        self.list_buttons["previous"].setEnabled(self.fid_at > 0)
+        self.list_buttons["next"].setEnabled(self.fid_at < n - 1)
+        self.clear_list.setEnabled(n > 0)
+
+    def find(self, kind: str, fid: int) -> bool:
+        """Zoom to and select the ``kind`` (label, raw or flag) numbered
+        ``fid``, or say it is not in the zone and leave the map. A flag
+        found also becomes the selected flag."""
+        if self.zone is None:
+            return False
+        if kind == "flag":
+            return self._send("select_found_flag", fid=fid)
+        try:
+            answer = self.client.ask("find", self.zone.gpkg, kind=kind, fid=fid)
+        except ServiceError as exc:
+            self._say(str(exc), error=True)
+            return False
+        if not answer["ok"]:
+            self._say(answer["error"], error=True)
+            return False
+        found = answer["found"]
+        with self._ignoring_flag_selection():
+            self.zone.show_found(self.canvas, kind, found["feature"], found["extent"])
+        feature = "raw label" if kind == "raw" else kind
+        self.show_info(f"Selected {feature} {fid}.")
+        return True
+
+
+def _status_bar_of(parent, iface):
+    """The QGIS status bar when running inside QGIS, or the main window's
+    status bar in headless tests, or None."""
+    if iface is not None and hasattr(iface, "statusBarIface"):
+        bar = iface.statusBarIface()
+        if bar is not None:
+            return bar
+    if isinstance(parent, QMainWindow):
+        return parent.statusBar()
+    return None
+
+
+class SafeComboBox(QComboBox):
+    """A dropdown the mouse wheel never changes while it is closed, even with
+    focus: the wheel scrolls the panel instead. An open list is its own
+    window, so it still scrolls, and keys still move the choice."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # Long reasons and flag names must not widen the narrow dock.
+        self.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.setMinimumContentsLength(10)
+
+    def wheelEvent(self, e):
+        area = self.parentWidget()
+        while area is not None and not isinstance(area, QScrollArea):
+            area = area.parentWidget()
+        if area is not None:
+            QApplication.sendEvent(area.viewport(), e)
+
+
+class HelpPopover(QFrame):
+    """A section's help text in a popup under its ? button. A click anywhere
+    else, or Escape, closes it."""
+
+    def __init__(self, parent):
+        super().__init__(parent, Qt.WindowType.Popup)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        # The click that closes the popup must not reach the ? button under
+        # it, or that button would open the popup again at once.
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+        self.section: str | None = None
+        layout = QVBoxLayout(self)
+        self.title_label = QLabel()
+        font = self.title_label.font()
+        font.setBold(True)
+        self.title_label.setFont(font)
+        self.body_label = QLabel()
+        self.body_label.setWordWrap(True)
+        self.body_label.setFixedWidth(280)
+        layout.addWidget(self.title_label)
+        layout.addWidget(self.body_label)
+
+    def show_for(self, title: str, anchor: QWidget):
+        self.section = title
+        self.title_label.setText(title)
+        self.body_label.setText(SECTION_HELP[title])
+        self.adjustSize()
+        corner = anchor.mapToGlobal(QPoint(anchor.width(), anchor.height()))
+        self.move(corner.x() - self.width(), corner.y())
+        self.show()
+
+
+def _takes_text(widget) -> bool:
+    """Whether ``widget`` is a text field, where keys are typed, not run."""
+    return isinstance(
+        widget, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
+    ) or (isinstance(widget, QComboBox) and widget.isEditable())
+
+
+def _key_name(event) -> str:
+    """The key pressed as the panel names it: "Z", "Shift+Z", ",", "[". Ctrl,
+    Alt or Meta makes it a name no panel key has, so QGIS keeps those."""
+    modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+    if modifiers & ~Qt.KeyboardModifier.ShiftModifier:
+        return ""
+    text = event.text().upper()
+    if not text.strip():
+        return ""
+    shifted = bool(modifiers & Qt.KeyboardModifier.ShiftModifier) and text.isalpha()
+    return f"Shift+{text}" if shifted else text
+
+
+# Completed flag actions shown in the status bar.
+DONE = {
+    "apply_fix": "fix applied, marked reviewed",
+    "reject": "rejected, marked reviewed",
+    "mark_reviewed": "marked reviewed",
+    "undo_fix": "fix undone",
+}
 
 
 def _kind_name(kind: str | None) -> str:
-    return {"proposal": "a proposal", "flag": "a flag", "tile": "a tile"}.get(
+    return {"proposal": "a proposal", "flag": "a flag"}.get(
         kind or "", "an empty queue"
     )
 
 
-def _describe(item: dict | None) -> str:
-    if item is None:
-        return "Nothing left in this queue."
-    if item["kind"] == "tile":
-        reviewed = "reviewed" if item["reviewed"] else "not reviewed"
-        return f"<b>Kept tile {item['tile_id']}</b> ({reviewed})"
-    what = "Proposal" if item["kind"] == "proposal" else "Flag"
-    return (
-        f"<b>{what}: {item['type']}</b> from {item['detector']} ({item['source']}), "
-        f"flag {item['fid']}, {item['decision']}"
-    )
+class IdentifierLabel(QLabel):
+    """Keep an identifier's suffix readable and offer the full text to copy."""
+
+    def __init__(self):
+        super().__init__()
+        self._identifier = ""
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._copy = QAction("Copy full identifier", self)
+        self._copy.triggered.connect(self._copy_identifier)
+        self.addAction(self._copy)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.ActionsContextMenu)
+
+    def setText(self, text):
+        self._identifier = text
+        self.setAccessibleName(text)
+        self._copy.setEnabled(bool(text))
+        self._render()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._render()
+
+    def _render(self):
+        shown = self.fontMetrics().elidedText(
+            self._identifier, Qt.TextElideMode.ElideMiddle, self.contentsRect().width()
+        )
+        super().setText(shown)
+        self.setToolTip(self._identifier if shown != self._identifier else "")
+
+    def _copy_identifier(self):
+        QApplication.clipboard().setText(self._identifier)
+
+
+def _value_label() -> QLabel:
+    """A wrapped, selectable value. Its text never widens the dock: a long
+    value wraps instead of pushing the map aside."""
+    label = QLabel()
+    label.setWordWrap(True)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    return label
+
+
+def _detail_rows(
+    layout: QBoxLayout,
+    fields: tuple[tuple[str, str], ...],
+    *,
+    identifiers: tuple[str, ...] = (),
+) -> tuple[QFormLayout, dict[str, QLabel]]:
+    """Add one label-value row per (key, caption) of ``fields`` to ``layout``.
+    Returns the form and each row's value label by key."""
+    form = QFormLayout()
+    labels = {}
+    for key, caption in fields:
+        labels[key] = IdentifierLabel() if key in identifiers else _value_label()
+        form.addRow(caption, labels[key])
+    layout.addLayout(form)
+    return form, labels
+
+
+def _callout(layout: QBoxLayout, title: str) -> QLabel:
+    """Add a framed, titled box to ``layout`` and return its value label."""
+    frame = QFrame()
+    frame.setFrameShape(QFrame.Shape.StyledPanel)
+    frame.setFrameShadow(QFrame.Shadow.Sunken)
+    box = QVBoxLayout(frame)
+    heading = QLabel(f"<b>{title}</b>")
+    value = _value_label()
+    box.addWidget(heading)
+    box.addWidget(value)
+    layout.addWidget(frame)
+    return value
+
+
+def _tally(values) -> str:
+    """One field's values over the selected roads: the value when they all
+    agree, else each value with its count. NULLs are left out."""
+    counts = Counter(str(v) for v in values if not roads.is_null(v) and str(v))
+    if len(counts) <= 1:
+        return next(iter(counts), "\u2014")
+    return ", ".join(f"{value} ({n})" for value, n in counts.items())
 
 
 def _entry_text(n: int, entry: list) -> str:
-    """A jump list entry, numbered as the panel counts items and named as the
-    map labels flags: "3. #12 not_a_road? · real"."""
-    kind, fid, name, status = entry
-    if kind == "tile":
-        text = f"{n + 1}. Tile {name}"
-    else:
-        text = f"{n + 1}. #{fid} {name}" + (" (proposal)" if kind == "proposal" else "")
-    return text + (f" · {status}" if status and status != "pending" else "")
+    """A flag list entry, numbered as the panel counts flags, with its chip
+    and a tick once reviewed: "3. #12 stub, chip 7 ✓"."""
+    _, name, _, reviewed, chip = entry
+    text = f"{n + 1}. {name}" + (f", chip {chip}" if chip is not None else "")
+    return text + (f" {REVIEWED_MARK}" if reviewed else "")
 
 
 def _ids(fids) -> str:
     return ", ".join(map(str, fids))
+
+
+def _context_choice_label(hit) -> str:
+    """Selection-only right-click entry for one overlapping flag."""
+    flag_type = hit.type or "flag"
+    suffix = " (Reviewed)" if hit.reviewed else ""
+    return f"Select {flag_type} #{hit.fid}{suffix}"

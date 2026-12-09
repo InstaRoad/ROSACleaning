@@ -23,19 +23,13 @@ from tests.sentinel2data.test_detect_reference import (
 )
 from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
 from tests.sentinel2data.test_review import assert_same_rows, read
+from tests.sentinel2data.test_review_service import ask
 
 
 @pytest.fixture
 def zone(zones):
     run_detect(zones)
     return gpkg(zones)
-
-
-def test_the_queue_lists_proposals_then_flags_then_tiles(zone):
-    kinds = [item.kind for item in review.build_queue(zone)]
-    assert kinds[0] == "proposal"
-    assert "flag" in kinds and "tile" in kinds
-    assert kinds == sorted(kinds, key=["proposal", "flag", "tile"].index)
 
 
 def gap_proposal(zone, shared_synthetic_zone):
@@ -56,7 +50,7 @@ def test_accepting_a_proposal_adds_its_connector_and_joins_the_two_roads(
     item, row = gap_proposal(zone, shared_synthetic_zone)
     before = read(zone, "labels")
 
-    review.decide_flag(zone, item.fid, "real", annotator="Thandi")
+    ask(zone, "apply_fix", fid=item.fid, annotator="Thandi")
 
     labels = read(zone, "labels")
     added = labels.loc[row]
@@ -67,7 +61,7 @@ def test_accepting_a_proposal_adds_its_connector_and_joins_the_two_roads(
     )
     assert added.geometry.equals_exact(before.geometry.loc[row], 0)
     flag = read(zone, "flags").loc[item.fid]
-    assert (flag["decision"], flag["annotator"]) == ("real", "Thandi")
+    assert (bool(flag["reviewed"]), flag["annotator"]) == (True, "Thandi")
     a, b = stored_roads(zones, shared_synthetic_zone.cases["gap"].geometries)
     assert in_one_road_graph_component([a, b, added.geometry])
     assert_same_rows(labels.drop(index=row), before.drop(index=row))
@@ -97,7 +91,7 @@ def test_accepting_a_connector_that_ends_mid_road_adds_a_vertex_to_that_road(zon
     zone = gpkg(zones)
     before = read(zone, "labels").loc[through]
 
-    review.decide_flag(zone, item.fid, "real", annotator="Thandi")
+    ask(zone, "apply_fix", fid=item.fid, annotator="Thandi")
 
     labels = read(zone, "labels")
     road = labels.loc[through]
@@ -119,45 +113,57 @@ def test_rejecting_a_proposal_removes_its_row_and_nothing_else(
     item, row = gap_proposal(zone, shared_synthetic_zone)
     before = read(zone, "labels")
 
-    review.decide_flag(zone, item.fid, "not_defect", annotator="Thandi")
+    ask(zone, "reject", fid=item.fid, annotator="Thandi")
 
     labels = read(zone, "labels")
     assert row not in labels.index
     assert_same_rows(labels, before.drop(index=row))
     flag = read(zone, "flags").loc[item.fid]
-    assert (flag["decision"], flag["annotator"]) == ("not_defect", "Thandi")
+    assert (bool(flag["reviewed"]), flag["annotator"]) == (True, "Thandi")
 
 
 @pytest.mark.parametrize(
-    "first, then",
-    [
-        ("real", "not_defect"),
-        ("not_defect", "real"),
-        ("real", "needs_qgis"),
-        ("not_defect", "needs_qgis"),
-    ],
+    "first, then", [("apply_fix", "reject"), ("reject", "apply_fix")]
 )
-def test_changing_a_proposal_decision_undoes_the_first_one(
+def test_rejecting_an_accepted_proposal_or_accepting_a_rejected_one_undoes_the_first(
     zones, tmp_path, first, then
 ):
     _, item = t_junction_with_a_gap(zones)
     zone, direct = gpkg(zones), tmp_path / "direct.gpkg"
     shutil.copy(zone, direct)
-    review.decide_flag(direct, item.fid, then, annotator="Thandi")
+    ask(direct, then, fid=item.fid, annotator="Thandi")
 
-    review.decide_flag(zone, item.fid, first, annotator="Sipho")
-    review.decide_flag(zone, item.fid, then, annotator="Thandi")
+    ask(zone, first, fid=item.fid, annotator="Sipho")
+    ask(zone, then, fid=item.fid, annotator="Thandi")
 
     assert_same_rows(read(zone, "labels"), read(direct, "labels"))
     assert_same_rows(read(zone, "flags"), read(direct, "flags"))
 
 
-@pytest.mark.parametrize("decision", ["real", "not_defect"])
-def test_detect_again_leaves_a_decided_proposal_alone(
-    zone, zones, shared_synthetic_zone, decision
+@pytest.mark.parametrize("first", ["apply_fix", "reject"])
+def test_undo_fix_on_a_proposal_puts_its_proposed_row_back(zones, first):
+    _, item = t_junction_with_a_gap(zones)
+    zone = gpkg(zones)
+    before = read(zone, "labels")
+    ask(zone, first, fid=item.fid, annotator="Sipho")
+
+    answer = ask(zone, "undo_fix", fid=item.fid, annotator="Thandi", stay=True)
+
+    assert_same_rows(read(zone, "labels"), before)
+    flag = answer["state"]["item"]
+    assert (flag["reviewed"], flag["fix_applied"], flag["rejected"]) == (
+        True,
+        False,
+        False,
+    )
+
+
+@pytest.mark.parametrize("action", ["apply_fix", "reject"])
+def test_detect_again_leaves_an_accepted_or_rejected_proposal_alone(
+    zone, zones, shared_synthetic_zone, action
 ):
     item, _ = gap_proposal(zone, shared_synthetic_zone)
-    review.decide_flag(zone, item.fid, decision, annotator="Thandi")
+    ask(zone, action, fid=item.fid, annotator="Thandi")
     labels, flags = read(zone, "labels"), read(zone, "flags")
 
     run_detect(zones)
@@ -170,7 +176,7 @@ def test_a_zone_with_an_accepted_proposal_is_not_repackaged_without_overwrite(
     zone, zones, shared_synthetic_zone, baseline
 ):
     item, row = gap_proposal(zone, shared_synthetic_zone)
-    review.decide_flag(zone, item.fid, "real", annotator="Thandi")
+    ask(zone, "apply_fix", fid=item.fid, annotator="Thandi")
 
     result = run_build(
         shared_synthetic_zone, baseline, zones, "--zone", TRAIN_ZONE, expect_ok=False
@@ -183,8 +189,8 @@ def test_a_zone_with_an_accepted_proposal_is_not_repackaged_without_overwrite(
 def test_a_restored_proposal_is_found_by_its_area(zone, shared_synthetic_zone):
     item, row = gap_proposal(zone, shared_synthetic_zone)
     connector = read(zone, "labels").geometry.loc[row]
-    review.decide_flag(zone, item.fid, "not_defect", annotator="Thandi")
-    review.decide_flag(zone, item.fid, "real", annotator="Thandi")
+    ask(zone, "reject", fid=item.fid, annotator="Thandi")
+    ask(zone, "apply_fix", fid=item.fid, annotator="Thandi")
 
     found = pyogrio.read_dataframe(
         zone, layer="labels", bbox=connector.bounds, fid_as_index=True
@@ -200,10 +206,10 @@ def test_accepting_a_proposal_edited_in_qgis_keeps_the_edit(
     update_in_place(zones, "labels", "status", "deleted", [row])
     before = read(zone, "labels")
 
-    review.decide_flag(zone, item.fid, "real", annotator="Thandi")
+    ask(zone, "apply_fix", fid=item.fid, annotator="Thandi")
 
     assert_same_rows(read(zone, "labels"), before)
-    assert read(zone, "flags").loc[item.fid, "decision"] == "real"
+    assert bool(read(zone, "flags").loc[item.fid, "reviewed"])
 
 
 def test_a_road_two_connectors_end_on_keeps_each_vertex_until_its_own_undo(zones):
@@ -226,15 +232,15 @@ def test_a_road_two_connectors_end_on_keeps_each_vertex_until_its_own_undo(zones
         if i.kind == "proposal"
         and flags.geometry.loc[i.fid].distance(before.geometry) < 20
     ]
-    review.decide_flag(zone, first.fid, "real", annotator="Thandi")
-    review.decide_flag(zone, second.fid, "real", annotator="Sipho")
+    ask(zone, "apply_fix", fid=first.fid, annotator="Thandi")
+    ask(zone, "apply_fix", fid=second.fid, annotator="Sipho")
 
-    review.decide_flag(zone, first.fid, "not_defect", annotator="Thandi")
+    ask(zone, "reject", fid=first.fid, annotator="Thandi")
     road = read(zone, "labels").loc[through]
     assert road["status"] == "kept" and pd.isna(road["reason"])
     assert len(road.geometry.coords) == len(before.geometry.coords) + 1
 
-    review.decide_flag(zone, second.fid, "not_defect", annotator="Sipho")
+    ask(zone, "reject", fid=second.fid, annotator="Sipho")
     road = read(zone, "labels").loc[through]
     assert road["status"] == "kept" and pd.isna(road["annotator"])
     assert road.geometry.equals_exact(before.geometry, 0)
@@ -253,7 +259,7 @@ def overture_proposal(zones, tmp_path, shared_synthetic_zone):
     north = Point(CROSSING_ROAD.coords[0])
     fid = int(flags.index[flags.geometry.covers(north)][0])
     (item,) = [
-        i for i in review.build_queue(gpkg(zones)) if i.kind != "tile" and i.fid == fid
+        i for i in review.build_queue(gpkg(zones)) if i.fid == fid
     ]
     return item, int(flags.loc[fid, "proposal_fid"]), read(gpkg(zones), "labels")
 
@@ -264,7 +270,7 @@ def test_accepting_an_overture_proposal_adds_it_with_overture_as_data_source(
     item, row, _ = overture_proposal(zones, tmp_path, shared_synthetic_zone)
     assert item.kind == "proposal"
 
-    review.decide_flag(gpkg(zones), item.fid, "real", annotator="Thandi")
+    ask(gpkg(zones), "apply_fix", fid=item.fid, annotator="Thandi")
 
     labels = read(gpkg(zones), "labels")
     added = labels.loc[row]
@@ -281,28 +287,46 @@ def test_accepting_an_overture_proposal_adds_it_with_overture_as_data_source(
     assert joined and in_one_road_graph_component([joined[0], added.geometry])
 
 
-def test_changing_an_accepted_overture_proposal_to_not_defect_removes_it(
+def test_rejecting_an_accepted_overture_proposal_removes_it(
     zones, tmp_path, shared_synthetic_zone
 ):
     item, row, before = overture_proposal(zones, tmp_path, shared_synthetic_zone)
-    review.decide_flag(gpkg(zones), item.fid, "real", annotator="Thandi")
+    ask(gpkg(zones), "apply_fix", fid=item.fid, annotator="Thandi")
 
-    review.decide_flag(gpkg(zones), item.fid, "not_defect", annotator="Thandi")
+    ask(gpkg(zones), "reject", fid=item.fid, annotator="Thandi")
 
     labels = read(gpkg(zones), "labels")
     assert row not in labels.index
     assert_same_rows(labels, before.drop(index=row))
 
 
-def test_the_fix_preview_of_an_overture_proposal_names_its_row_and_source(
+def test_the_fix_of_an_overture_proposal_names_its_row_and_source(
     zones, tmp_path, shared_synthetic_zone
 ):
     item, row, _ = overture_proposal(zones, tmp_path, shared_synthetic_zone)
 
-    preview = review.fix_preview(gpkg(zones), item.fid)
+    fix = ask(gpkg(zones), "select_flag", fid=item.fid)["state"]["fix"]
 
-    assert preview == review.FixPreview(
-        "real adds the proposed road as additional_reference_road, "
-        "data source overture. not_defect removes it.",
-        (row,),
-    )
+    assert fix == {
+        "text": "Apply fix adds the proposed road as additional_reference_road, "
+        "data source overture. Reject removes it.",
+        "labels": [row],
+    }
+
+
+def test_the_fix_of_a_proposal_says_what_apply_fix_or_reject_did(
+    zone, shared_synthetic_zone
+):
+    item, row = gap_proposal(zone, shared_synthetic_zone)
+
+    accepted = ask(zone, "apply_fix", fid=item.fid, annotator="Thandi", stay=True)
+    assert accepted["state"]["fix"] == {
+        "text": "The fix added the proposed road as gap. "
+        "Undo fix makes it a proposal again.",
+        "labels": [row],
+    }
+    rejected = ask(zone, "reject", fid=item.fid, annotator="Thandi", stay=True)
+    assert rejected["state"]["fix"] == {
+        "text": "Reject removed the proposed road. Undo fix puts it back.",
+        "labels": [],
+    }

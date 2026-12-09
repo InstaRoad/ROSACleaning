@@ -34,7 +34,7 @@ Every zone gets one owner, whose cleaned label is the one published. Within each
 - **Shared zones come from the test split only.** That is one reading of "three shared test zones" in story 57, and it is why the Urban pick is far from the median. Allowing any split would give zones nearer the median.
 - **The owner's copy is both published and an agreement input.** An edit to it after the three copies are finished changes the agreement input. Agreement should be computed from a snapshot taken when all three are done.
 - **Agreement is not built.** Story 58 needs the assembler first.
-- **The PeriUrban pick may lack reference imagery.** Aerial tiles over AlexanderBay are partly zero-padded near the border, so some roads there cannot be judged. This was measured on the high-res product on 2026-09-21, not on the QGIS basemap. The command does not check imagery coverage.
+- **The PeriUrban pick may lack reference imagery.** Aerial tiles over AlexanderBay are partly zero-padded near the border, so some roads there cannot be judged. This was measured on the high-res product on 2026-09-21, not on the QGIS road label base. The command does not check imagery coverage.
 - **Greedy, not optimal.** Longest first with a fewest-then-lightest rule is a heuristic. The spread on baseline v2 is 83 km, but nothing bounds it on other data.
 - **Copies are not created here.** The command only lists who cleans what, with names. The committed allocation file, `src/sentinel2data/configs/allocation.csv`, holds the agreed result with codes, and `build-zones` makes each annotator's copy from it. See [zone cleaning](zone-cleaning.md). Nothing checks that a new `assign-zones` run still agrees with the file.
 

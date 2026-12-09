@@ -1,12 +1,13 @@
 """Accepting and rejecting proposals, and undoing either, inside the review
-core's write transaction (see ``review.decide_flag``).
+core's write transaction (see ``review.apply_fix`` and ``review.reject``).
 
 Accepting a proposal turns its ``proposed`` label row into an ``added`` road
 whose reason is the flag type, ``gap`` or ``additional_reference_road``, and
 gives each road it ends on mid-segment a vertex there, so the road graph,
-which joins lines only at shared vertices, joins them. The vertex lies on the road's line, so the road keeps its status,
-reason and annotator. Rejecting removes the row. Both are logged, so changing
-the decision puts the labels back.
+which joins lines only at shared vertices, joins them. The vertex lies on the
+road's line, so the road keeps its status, reason and annotator. Rejecting
+removes the row. Both are logged, so Undo fix puts the labels back, and the
+logs are how the review core tells an accepted or rejected proposal.
 """
 
 import json
@@ -17,7 +18,6 @@ import shapely
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.contract import (
     CONNECTOR_VERTICES_LAYER,
-    FLAGS_LAYER,
     LABELS_LAYER,
     PROPOSAL_ROWS_LAYER,
     ROAD_STATUSES,
@@ -28,8 +28,8 @@ ON_ROAD_M = 1e-6
 
 # The review core's log tables for proposals: table -> column definitions.
 TABLES = {
-    # One row per proposed label row a decision accepted or removed, with the
-    # whole row as it was, as JSON.
+    # One row per proposed label row an Apply fix accepted or a Reject
+    # removed, with the whole row as it was, as JSON.
     PROPOSAL_ROWS_LAYER: "flag_fid INTEGER NOT NULL, label_fid INTEGER NOT NULL, "
     "removed INTEGER NOT NULL, before TEXT NOT NULL",
     # One row per vertex an accept added to a road row.
@@ -68,21 +68,24 @@ def accept(con, flag_fid, row, annotator, reason):
             _write_label(con, fid, road)
 
 
-def reject(con, flag_fid, row):
-    """Remove proposed label ``row``, so labels holds only decided roads."""
+def reject(con, flag_fid, row) -> bool:
+    """Remove proposed label ``row``, so labels holds only decided roads.
+    Returns whether a proposed row was removed."""
     proposal = _label_row(con, row)
     if proposal is not None and proposal["status"] == "proposed":
         _log_row(con, flag_fid, row, proposal, removed=True)
         con.execute(f'DELETE FROM "{LABELS_LAYER}" WHERE fid = ?', (row,))
+        return True
+    return False
 
 
-def undo(con, flag_fid, decided_by, reason):
-    """Undo what flag ``flag_fid``'s decision, made by ``decided_by``, did to
-    labels, leaving whatever changed since as it is.
+def undo(con, flag_fid, reason):
+    """Undo what flag ``flag_fid``'s Apply fix or Reject did to labels,
+    leaving whatever changed since as it is.
 
     * A removed row comes back, fid and all, unless a row with its fid exists.
     * An accepted row goes back to ``proposed`` while it is still ``added``
-      for ``reason`` by ``decided_by``. Its geometry stays, with any vertex another accept
+      for ``reason``. Its geometry stays, with any vertex another accept
       added to it.
     * Each added vertex goes, unless another accepted connector ends on it:
       then the vertex moves to that connector's flag.
@@ -93,7 +96,7 @@ def undo(con, flag_fid, decided_by, reason):
         (flag_fid,),
     ).fetchall()
     for row, removed, before in logged:
-        _restore_row(con, row, bool(removed), _loads(before), decided_by, reason)
+        _restore_row(con, row, bool(removed), _loads(before), reason)
     con.execute(f'DELETE FROM "{PROPOSAL_ROWS_LAYER}" WHERE flag_fid = ?', (flag_fid,))
 
     vertices = con.execute(
@@ -105,20 +108,15 @@ def undo(con, flag_fid, decided_by, reason):
         _undo_vertex(con, entry, row, (x, y))
 
 
-def _restore_row(con, row, removed, before, decided_by, reason):
+def _restore_row(con, row, removed, before, reason):
     current = _label_row(con, row)
     if removed:
         if current is None:
             _write_label(con, row, before)
         return
-    if current is not None and (
-        current["status"],
-        current["reason"],
-        current["annotator"],
-    ) == (
+    if current is not None and (current["status"], current["reason"]) == (
         "added",
         reason,
-        decided_by,
     ):
         con.execute(
             f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ? '
@@ -146,7 +144,8 @@ def _undo_vertex(con, entry, row, point):
 
 
 def _accepted_connector_ending_at(con, point) -> int | None:
-    """The fid of a flag whose accepted connector ends exactly at ``point``."""
+    """The fid of a flag whose accepted connector ends exactly at ``point``:
+    one whose ``proposal_rows`` log holds the connector as accepted."""
     geom = gpkg_geometry.column(con, LABELS_LAYER)
     for fid, road in _roads_at(con, point, geom, exclude=None):
         if road["status"] != "added":
@@ -155,7 +154,8 @@ def _accepted_connector_ending_at(con, point) -> int | None:
         if not (ends == np.asarray(point)).all(axis=1).any():
             continue
         flag = con.execute(
-            f"SELECT fid FROM \"{FLAGS_LAYER}\" WHERE proposal_fid = ? AND decision = 'real'",
+            f'SELECT flag_fid FROM "{PROPOSAL_ROWS_LAYER}" '
+            "WHERE label_fid = ? AND removed = 0",
             (fid,),
         ).fetchone()
         if flag is not None:

@@ -4,10 +4,13 @@ Rebuild one annotator's zones with the current code and carry their cleaning wor
 
 Follow this page when a detector, the packager or the package format has changed and an annotator's zones already hold cleaning work. `build-zones` refuses such zones. `migrate-zones` rebuilds them and keeps the work. Terms such as zone package, cleaning work and package version are defined in the [glossary](../glossary.md).
 
+!!! note "Version-3 zones need migrating"
+    The code on `main` writes package version 4. A version-3 zone can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code, so migrate it first.
+
 ## What you need
 
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
-- The annotator's old zones, for example the folder they handed back. A zone can be a package from before the basemap choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `basemap` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
+- The annotator's old zones, for example the folder they handed back. A zone can be a package from before the road label base choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `label_base` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
 - A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file.
 - A folder for the result that does not hold any of the annotator's zones yet, unless you [resume a run](#fix-and-resume). If it holds any and you did not pass `--resume`, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
 
@@ -30,12 +33,12 @@ Run `migrate-zones` from `<repo>`:
   --detector-config <data-dir>/detectors.yaml
 ```
 
-The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. It never asks a question, so it can run unattended. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default basemap.
+The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. It never asks a question, so it can run unattended. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default road label base.
 
 The old copy's work goes into the new zone version by version:
 
-- **A flat package** holds CDNGI raw labels. Its work goes into the new `cdngi/` version, and `overture/` is built fresh. The `basemap` file says `cdngi`, even for an `_Urban` zone, so the annotator's work stays in front of them. They can switch to Overture in the review panel.
-- **A zone folder** carries each version into the new version of the same basemap, and keeps its `basemap` file. A zone folder with no `basemap` file is refused.
+- **A flat package** holds CDNGI raw labels. Its work goes into the new `cdngi/` version, and `overture/` is built fresh. The `label_base` file says `cdngi`, even for an `_Urban` zone, so the annotator's work stays in front of them. They can switch to Overture in the review panel.
+- **A zone folder** carries each version into the new version of the same road label base, and keeps its road label base. A version-3 folder names it in a file called `basemap`, and the new folder has a `label_base` file in its place. A zone folder with neither file is refused.
 
 For each version with old work, the command:
 
@@ -43,16 +46,17 @@ For each version with old work, the command:
 2. Brings the old package up to the current package version, one version at a time:
     - From version 1 to 2, it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
     - From version 2 to 3, it renames `temporally_added` to `identified_satellite_road`, `temporally_removed` to `identified_satellite_no_road`, and each `*_overture_road` reason and flag type to its `*_reference_road` form. It rewrites the flag keys and the review logs to match.
+    - From version 3 to 4, it replaces flag decisions with a reviewed checkbox. `real` and `not_defect` become reviewed. `pending` and `needs_qgis` become unreviewed. Each reviewed kept tile marks all 16 of its chips reviewed with the tile's annotator. Tile notes are dropped.
     - From a flat package of any version, it renames the `overture` detector and flag source to `reference`, and rewrites the flag keys to match.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
-4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no decided flag names.
-5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
+4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no reviewed flag names.
+5. Copies the label rows and reviewed flags with their fids. It also copies chip review by tile ID and chip number.
 6. Runs `detect` on both versions, so new proposals get new fids.
-7. Keeps each decided flag that `detect` found again, with its decision, annotator and the log that lets the review panel undo it. It drops the other decided flags and lists them in the summary.
+7. Keeps each reviewed flag that `detect` found again, with its annotator and the log that lets the review panel undo its fix. It drops the other reviewed flags and lists them in the summary.
 
-It never changes `--old`. Pending flags are not carried over, because `detect` writes them again.
+It never changes `--old`. Flags that are not reviewed are not carried over, because `detect` writes them again.
 
-A decided flag is dropped when its detector is off in `--detector-config`, or when the new code no longer places it. The labels it changed stay as they are, but the review panel can no longer undo that decision. If the new code gives the flag another key, for example at another point, `detect` adds a pending flag in its place. A gap the annotator already fixed then comes back with a new `proposed` road next to their connector. Tell the annotator to reject it with `X` in the review panel. The [zone migration explainer](../explainers/zone-migration.md) explains why.
+A reviewed flag is dropped when its detector is off in `--detector-config`, or when the new code no longer places it. The labels it changed stay as they are, but the review panel can no longer undo that fix. If the new code gives the flag another key, for example at another point, `detect` adds an unreviewed flag in its place. A gap the annotator already fixed then comes back with a new `proposed` road next to their connector. Tell the annotator to reject it with `X` in the review panel. The [zone migration explainer](../explainers/zone-migration.md) explains why.
 
 ## Read the summary
 
@@ -60,7 +64,7 @@ The command prints a summary for each zone, for example:
 
 ```text
 B/Train/<zone>:
-  basemap cdngi
+  label_base cdngi
   cdngi: migrated from package version 1
   cdngi: unchanged 11, deleted 1, modified 1, added 1, split 1
   cdngi: split raw_id 3: deleted, kept
@@ -70,24 +74,24 @@ B/Train/<zone>:
   cdngi: translated flag type missing_overture_road -> missing_reference_road (2 flags, keys rewritten: fid 2, 5)
   cdngi: translated flag detector overture -> reference (2 flags, keys rewritten: fid 2, 5)
   cdngi: translated flag source overture -> reference (2 flags: fid 2, 5)
-  cdngi: carried over 1 decided flag(s)
-  cdngi: dropped 1 decided flag(s): fid 2 missing_reference_road real
+  cdngi: carried over 1 reviewed flag(s)
+  cdngi: dropped 1 reviewed flag(s): fid 2 missing_reference_road
   overture: fresh build (no old work)
 ```
 
-`basemap` is the basemap the zone opens on. Each other line names the version it is about.
+`label_base` is the road label base the zone opens on. Each other line names the version it is about.
 
 - `unchanged`, `deleted` and `modified` count the raw roads with one row, by that row's status. `unchanged` is a `kept` row.
 - `added` counts the rows with no `raw_id`.
 - `split` counts the raw roads with two or more rows. A line for each one lists its pieces' statuses in fid order.
 - `translated` lines list each change that the version steps made. The version 2 to 3 lines also list the fid of every row or flag they renamed.
 - `warning` lines list what the command fixed or noticed but did not refuse.
-- `carried over` counts the decided flags that `detect` found again and that kept their decision.
-- `dropped` lists the decided flags that `detect` did not find again, by fid, type and decision.
+- `carried over` counts the reviewed flags that `detect` found again.
+- `dropped` lists the reviewed flags that `detect` did not find again, by fid and type.
 
 ## Confirm or fix
 
-If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <basemap>: <problem>` for each one as soon as it finds it, and does not write that zone. The other zones are still migrated and written. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
+If a zone has a problem, the command prints `Refused <code>/<folder>/<zone>: <label_base>: <problem>` for each one as soon as it finds it, and does not write that zone. The other zones are still migrated and written. A problem about a label names its fid and the rule it breaks, for example `label fid 7: illegal status/reason pair: deleted with reason 'gap'`. Open the old zone in QGIS, fix that row, save, close QGIS and run again. The problems are:
 
 - **The raw labels differ.** The message names each `raw_id` whose geometry differs or that only one side has. The old zone was built from other roads or imagery. Run again with the inputs that built it.
 - **A value has no translation.** For example, `label fid 4: defect 'temporal' has no v2 reason`. Only `phantom`, `missing`, `stub` and `gap` have a v2 reason. Clear or fix the value on that fid.

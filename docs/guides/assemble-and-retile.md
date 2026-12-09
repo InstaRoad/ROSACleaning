@@ -7,7 +7,7 @@ How cleaned zones become ROSA tiles again. This step is not built yet.
 
 Terms are defined in the [glossary](../glossary.md).
 
-After the cleaning stage is done [hand back your zone](hand-back.md), we need to combine and retile everything. The plan has two steps. The assembler, which is pending, reads the labels layer of every zone and joins the roads into one cleaned road layer. Each zone folder holds a CDNGI and an Overture version, and the assembler reads only the one the zone's `basemap` file names, so each zone ships one set of labels. `ZoneFolder.active` in `cleaning/packager.py` reads that file, and `check-zones` already refuses a zone without one. Then the existing `generate` command cuts that layer into tiles again, on the same grid and splits as the baseline. The result is a cleaned ROSA dataset that the models train on as before.
+After the cleaning stage is done [hand back your zone](hand-back.md), we need to combine and retile everything. The plan has two steps. The assembler, which is pending, reads the labels layer of every zone and joins the roads into one cleaned road layer. Each zone folder holds a CDNGI and an Overture version, and the assembler reads only the one the zone's `label_base` file names, so each zone ships one set of labels. `ZoneFolder.active` in `cleaning/packager.py` reads that file, and `check-zones` already refuses a zone without one. Then the existing `generate` command cuts that layer into tiles again, on the same grid and splits as the baseline. The result is a cleaned ROSA dataset that the models train on as before.
 
 ```mermaid
 flowchart LR
@@ -39,11 +39,11 @@ Other parts of the zone are read like this:
 
 - **The `data_source` and `scale_class` fields.** Every row records its source, `cdngi` or `overture`, and its scale, large, medium or small. An accepted `additional_reference_road` proposal carries the reference source, so a zone can mix both. The published labels can count and separate the two, as ODbL attribution needs, and a consumer can treat both sources' classes alike by their scale.
 - **The `reason` field** does not reach the tiles. It feeds the raw versus cleaned statistics that KEL-5 plans: label revisions by status and reason, and km added, deleted and modified, per zone, split and urbanisation class.
-- **Flags** never become roads. A flag holds only a location. Its `decision` feeds the detector precision report, which the review core already computes.
-- **Proposals.** Accepting a proposal turns its row into `added`, and rejecting it removes the row. A proposal still `proposed` at assembly is a pending decision.
+- **Flags** never become roads. A flag holds only a location.
+- **Proposals.** Accepting a proposal turns its row into `added`, and rejecting it removes the row. A proposal still `proposed` at assembly has not been reviewed.
 - **Tiles.** The `reviewed` field shows that someone looked at every kept tile. The assembler uses it to check that the zone is finished. `generate` decides each tile's status again from the cleaned roads.
 
-The assembler should refuse a zone that has unreviewed kept tiles or pending proposals, unless it is forced. What counts as forced, and what a forced run does with those proposals, is not decided yet. Whether a pending flag that is not a proposal, or a `needs_qgis` flag, also refuses the zone is not decided yet.
+The assembler should refuse a zone that has unreviewed kept tiles or pending proposals, unless it is forced. What counts as forced, and what a forced run does with those proposals, is not decided yet. Whether a flag that is not reviewed and is not a proposal also refuses the zone is not decided yet.
 
 For a [shared zone](../explainers/zone-assignment.md), only one annotator's copy goes into the dataset. The other copies are kept for the agreement study.
 
@@ -81,5 +81,5 @@ Two other rules protect the link back to the raw labels:
 
 ## Weak spots
 
-- **Pasted roads look drawn.** A road copied from the Reference roads layer into Labels has no `raw_id`, the status `added` and the basemap's `data_source`. Nothing catches it yet. The [zone cleaning explainer](../explainers/zone-cleaning.md) suggests a check against reference geometry.
+- **Pasted roads look drawn.** A road copied from the Reference roads layer into Labels has no `raw_id`, the status `added` and the road label base's `data_source`. Nothing catches it yet. The [zone cleaning explainer](../explainers/zone-cleaning.md) suggests a check against reference geometry.
 - **Nothing ties the raw labels to the baseline.** The packager trusts that it was given the same roads parquet as `generate`. If it was not, the raw versus cleaned comparison is against the wrong rows.

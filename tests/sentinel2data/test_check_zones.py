@@ -30,8 +30,8 @@ def folders(packaged, tmp_path):
     return out
 
 
-def gpkg(zones, zone=TRAIN_ZONE, basemap="cdngi"):
-    return version_gpkg(zone_dir(zones, zone), basemap)
+def gpkg(zones, zone=TRAIN_ZONE, label_base="cdngi"):
+    return version_gpkg(zone_dir(zones, zone), label_base)
 
 
 def run_check(zones, *extra):
@@ -44,36 +44,36 @@ def update(path, sql, *params):
         con.execute(sql, params)
 
 
-def test_fresh_zones_are_ready_to_hand_back_and_name_the_basemap_that_is_published(folders):
+def test_fresh_zones_are_ready_to_hand_back_and_name_the_label_base_that_is_published(folders):
     result = run_check(folders)
 
     assert result.exit_code == 0, result.output
-    assert f"{TRAIN_KEY}: ready to hand back (basemap cdngi)" in result.output
-    assert f"{VAL_KEY}: ready to hand back (basemap overture)" in result.output
+    assert f"{TRAIN_KEY}: ready to hand back (road label base cdngi)" in result.output
+    assert f"{VAL_KEY}: ready to hand back (road label base overture)" in result.output
 
 
-@pytest.mark.parametrize("basemap", ["cdngi", "overture"])
+@pytest.mark.parametrize("label_base", ["cdngi", "overture"])
 def test_a_reason_its_status_does_not_allow_is_refused_in_either_version_with_the_row_and_where_it_is(
-    folders, basemap
+    folders, label_base
 ):
-    update(gpkg(folders, basemap=basemap), "UPDATE labels SET status = 'deleted', reason = 'gap' WHERE fid = 1")
+    update(gpkg(folders, label_base=label_base), "UPDATE labels SET status = 'deleted', reason = 'gap' WHERE fid = 1")
     update(
-        gpkg(folders, basemap=basemap),
+        gpkg(folders, label_base=label_base),
         "UPDATE labels SET status = 'modified', reason = 'temporally_added' WHERE fid = 2",
     )
-    labels = pyogrio.read_dataframe(gpkg(folders, basemap=basemap), layer="labels", fid_as_index=True)
+    labels = pyogrio.read_dataframe(gpkg(folders, label_base=label_base), layer="labels", fid_as_index=True)
     at = {fid: shapely.get_coordinates(labels.geometry[fid].representative_point())[0] for fid in (1, 2)}
 
     result = run_check(folders)
 
     assert result.exit_code == 1
     assert (
-        f"Not ready {TRAIN_KEY}: {basemap}: label fid 1: illegal status/reason pair: deleted with reason 'gap'; "
+        f"Not ready {TRAIN_KEY}: {label_base}: label fid 1: illegal status/reason pair: deleted with reason 'gap'; "
         "deleted allows stub, missing_reference_road, invalid_car_reference_road, identified_satellite_no_road, "
         f"duplicate (at {at[1][0]:.1f}, {at[1][1]:.1f})"
     ) in result.output
     assert (
-        f"Not ready {TRAIN_KEY}: {basemap}: label fid 2: illegal reason: 'temporally_added' is not in the label "
+        f"Not ready {TRAIN_KEY}: {label_base}: label fid 2: illegal reason: 'temporally_added' is not in the label "
         f"layer standard (at {at[2][0]:.1f}, {at[2][1]:.1f})"
     ) in result.output
     # The other zones are still checked.
@@ -82,18 +82,18 @@ def test_a_reason_its_status_does_not_allow_is_refused_in_either_version_with_th
 
 
 def test_a_package_of_an_older_version_is_refused(folders):
-    update(gpkg(folders), "UPDATE package_metadata SET package_version = 2")
+    update(gpkg(folders), "UPDATE package_metadata SET package_version = 3")
 
     result = run_check(folders, "--zone", TRAIN_ZONE)
 
     assert result.exit_code == 1
     assert (
-        f"Not ready {TRAIN_KEY}: cdngi: package version 2, but this code checks version 3; migrate the zone first"
+        f"Not ready {TRAIN_KEY}: cdngi: package version 3, but this code checks version 4; migrate the zone first"
     ) in result.output
 
 
 def test_a_zone_still_open_in_qgis_is_refused(folders):
-    gpkg(folders, basemap="overture").with_name(f"{TRAIN_ZONE}.gpkg-wal").touch()
+    gpkg(folders, label_base="overture").with_name(f"{TRAIN_ZONE}.gpkg-wal").touch()
 
     result = run_check(folders, "--zone", TRAIN_ZONE)
 
@@ -102,12 +102,12 @@ def test_a_zone_still_open_in_qgis_is_refused(folders):
 
 
 @pytest.mark.parametrize("content", [None, "osm\n"], ids=["missing", "unknown"])
-def test_a_zone_with_no_basemap_chosen_is_refused(folders, content):
-    basemap = zone_dir(folders) / "basemap"
+def test_a_zone_with_no_label_base_chosen_is_refused(folders, content):
+    label_base = zone_dir(folders) / "label_base"
     if content is None:
-        basemap.unlink()
+        label_base.unlink()
     else:
-        basemap.write_text(content)
+        label_base.write_text(content)
 
     result = run_check(folders)
 
@@ -116,7 +116,7 @@ def test_a_zone_with_no_basemap_chosen_is_refused(folders, content):
     assert f"{VAL_KEY}: ready to hand back" in result.output
 
 
-def test_a_package_from_before_the_basemap_choice_is_refused(folders, tmp_path):
+def test_a_package_from_before_the_label_base_choice_is_refused(folders, tmp_path):
     flat = tmp_path / "flat" / TRAIN_ZONE
     flat.mkdir(parents=True)
     shutil.copy(gpkg(folders), flat)
@@ -124,11 +124,11 @@ def test_a_package_from_before_the_basemap_choice_is_refused(folders, tmp_path):
     result = run_check(tmp_path / "flat")
 
     assert result.exit_code == 1
-    assert f"Not ready {TRAIN_ZONE}: {TRAIN_ZONE}.gpkg is a package from before the basemap choice" in result.output
+    assert f"Not ready {TRAIN_ZONE}: {TRAIN_ZONE}.gpkg is a package from before the road label base choice" in result.output
 
 
 def test_a_version_missing_its_reference_roads_is_refused(folders):
-    reference = gpkg(folders, basemap="overture").with_name(f"{TRAIN_ZONE}_reference.gpkg")
+    reference = gpkg(folders, label_base="overture").with_name(f"{TRAIN_ZONE}_reference.gpkg")
     reference.unlink()
 
     result = run_check(folders, "--zone", TRAIN_ZONE)
@@ -137,10 +137,10 @@ def test_a_version_missing_its_reference_roads_is_refused(folders):
     assert f"Not ready {TRAIN_KEY}: overture: no {TRAIN_ZONE}_reference.gpkg" in result.output
 
 
-def test_a_version_holding_the_other_basemaps_geopackage_is_refused(folders):
-    update(gpkg(folders, basemap="cdngi"), "UPDATE package_metadata SET basemap = 'overture'")
+def test_a_version_holding_the_other_label_bases_geopackage_is_refused(folders):
+    update(gpkg(folders, label_base="cdngi"), "UPDATE package_metadata SET label_base = 'overture'")
 
     result = run_check(folders, "--zone", TRAIN_ZONE)
 
     assert result.exit_code == 1
-    assert f"Not ready {TRAIN_KEY}: cdngi: its GeoPackage records basemap 'overture'" in result.output
+    assert f"Not ready {TRAIN_KEY}: cdngi: its GeoPackage records road label base 'overture'" in result.output

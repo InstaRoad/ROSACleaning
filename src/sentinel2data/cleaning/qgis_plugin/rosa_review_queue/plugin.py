@@ -32,6 +32,7 @@ class ReviewQueuePlugin:
             self.iface.mapCanvas(), self.client, self.iface.mainWindow(), self.iface
         )
         self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
+        self.panel.apply_layout()
         self.action = self.panel.toggleViewAction()
         self.action.setText("Review queue panel")
         self.iface.addPluginToMenu(MENU, self.action)
@@ -59,7 +60,7 @@ class ReviewQueuePlugin:
             return
         zone = Zone.of(QgsProject.instance())
         try:
-            zone = zone.follow_basemap_file() if zone is not None else None
+            zone = zone.follow_label_base_file() if zone is not None else None
         except HandEditsNotSaved as exc:  # a project just opened has no edits
             self.iface.messageBar().pushCritical("ROSA review queue", str(exc))
         self.panel.bind(zone)

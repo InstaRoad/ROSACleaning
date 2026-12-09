@@ -56,13 +56,13 @@ Each annotator gets the zones they own under their split, and their own copy of 
 - `--zone` takes a zone filename stem and builds every copy of that zone. Repeat it to build several zones. Leave it out to build every zone.
 - `--roads` and `--overture` are both required: every zone gets a CDNGI version and an Overture version, each with the other source's roads as its reference.
 
-The command prints `Built <code>/<folder>/<zone> -> <path> (basemap <basemap>)` for each copy. Each zone folder holds:
+The command prints `Built <code>/<folder>/<zone> -> <path> (road label base <label_base>)` for each copy. Each zone folder holds:
 
 ```text
 <zone>/
-  <zone>.qgs               opens the version the basemap file names
+  <zone>.qgs               opens the version the label_base file names
   <zone>_s2_rgbnir.tif
-  basemap                  cdngi or overture
+  label_base                  cdngi or overture
   cdngi/
     <zone>.gpkg            raw labels from CDNGI
     <zone>_reference.gpkg  Overture's dense roads, clipped to the zone
@@ -71,7 +71,7 @@ The command prints `Built <code>/<folder>/<zone> -> <path> (basemap <basemap>)` 
     <zone>_reference.gpkg  CDNGI's dense roads, clipped to the zone
 ```
 
-The `basemap` file starts as `overture` for a zone whose name ends in `_Urban`, and `cdngi` otherwise. Both versions take their tiles from the baseline. A `--zone` name with no zone COG stops the command before it builds anything. A flat `<zone>.gpkg` or `<zone>_overture.gpkg` left by a package from before the basemap choice is deleted, once the check below passes.
+The `label_base` file starts as `overture` for a zone whose name ends in `_Urban`, and `cdngi` otherwise. Both versions take their tiles from the baseline. A `--zone` name with no zone COG stops the command before it builds anything. A flat `<zone>.gpkg` or `<zone>_overture.gpkg` left by a package from before the road label base choice is deleted, once the check below passes.
 
 A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-a-detector) shows.
 
@@ -79,17 +79,17 @@ A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-
 
 `build-zones` refuses to replace a zone in two cases:
 
-- **The zone holds cleaning work.** Cleaning work is any human change in either version's GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag. The refusal names `migrate-zones`, which rebuilds a zone and carries its work over. See [Migrate an annotator's zones](migrate-zones.md).
+- **The zone holds cleaning work.** Cleaning work is any human change in either version's GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed chip, or a reviewed flag. The refusal names `migrate-zones`, which rebuilds a zone and carries its work over. See [Migrate an annotator's zones](migrate-zones.md).
 - **QGIS has the zone open.** A `<zone>.gpkg-wal` file next to the GeoPackage means some program has it open. `build-zones` refuses such a zone even with `--overwrite`. Close the zone in QGIS and run the command again.
 
-Pending detector output is not cleaning work. That is every `pending` flag, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Rebuilding drops it. Run `detect` again to bring it back.
+Pending detector output is not cleaning work. That is every flag that is not reviewed and has no `annotator`, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Rebuilding drops it. Run `detect` again to bring it back.
 
 For each refused copy the command prints `Refused <code>/<folder>/<zone>: <reason>`. It builds the other copies, then exits with code 1.
 
 !!! warning "`--overwrite` replaces the zone"
-    With `--overwrite`, `build-zones` rebuilds a zone that holds cleaning work. It also resets the `basemap` file to the default. It first renames each old file with work to `<zone>.gpkg.<timestamp>.bak` in its own folder, for example `<zone>.gpkg.20261123T153000.bak`. The new GeoPackage has none of the old cleaning work. No command copies work from a `.bak` file back into a zone. Do not use `--overwrite` on a zone that a teammate is cleaning or has handed back.
+    With `--overwrite`, `build-zones` rebuilds a zone that holds cleaning work. It also resets the `label_base` file to the default. It first renames each old file with work to `<zone>.gpkg.<timestamp>.bak` in its own folder, for example `<zone>.gpkg.20261123T153000.bak`. The new GeoPackage has none of the old cleaning work. No command copies work from a `.bak` file back into a zone. Do not use `--overwrite` on a zone that a teammate is cleaning or has handed back.
 
-The packager always rewrites `<zone>.qgs`, `basemap`, `<zone>_s2_rgbnir.tif` and both reference files. A layer or style that someone added to the project is lost.
+The packager always rewrites `<zone>.qgs`, `label_base`, `<zone>_s2_rgbnir.tif` and both reference files. A layer or style that someone added to the project is lost.
 
 `raw_id` depends only on each road's clipped geometry and its road class. Rebuilding from the same baseline gives the same `raw_id` values, and the three copies of a shared zone have the same `raw_id` values.
 
@@ -101,17 +101,17 @@ A zone's `<zone>.qgs` is written when the zone is built, so it holds the styling
 python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 ```
 
-`--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces only `<zone>.qgs`, pointed at the version the `basemap` file names, and reads the GeoPackages only for their field names and versions, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
+`--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces only `<zone>.qgs`, pointed at the version the `label_base` file names, and reads the GeoPackages only for their field names and versions, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
 
-Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone either of whose GeoPackages has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1. It also refuses a zone folder with no `basemap` file.
+Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone either of whose GeoPackages has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1. It also refuses a zone folder with no `label_base` file.
 
-It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`. A zone packaged before KEL-100 is version 2, with the old reason list. Neither project can be rewritten. [Migrate](migrate-zones.md) such zones to version 3 instead. The migration writes a new project.
+It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`. A zone packaged before KEL-100 is version 2, with the old reason list. A zone packaged before KEL-110 is version 3, with a `basemap` file where the current code reads `label_base`. None of these projects can be rewritten. [Migrate](migrate-zones.md) such zones to the current version. The migration writes a new project.
 
 ## Tune a detector
 
 Every detector threshold and toggle is in `src/sentinel2data/configs/detectors.yaml`. The file has one section per detector, `gap`, `stub`, `duplicate`, `crossing`, `reference` and `invalid_car_reference_road`, plus two shared tolerances. Each section has `enabled` and `hidden`. `enabled` runs the detector. `hidden` still writes its flags, but leaves them out of the review queue.
 
-The two reference-source detectors compare each version's labels with its reference: Overture for a CDNGI version, CDNGI for an Overture one. Their settings are per source. `reference.cdngi` and `reference.overture` each give the source's full layer, `path`, and its `missing_classes`, which apply when it is the reference. `invalid_car_reference_road.cdngi` and `.overture` each give the source's `label_classes`, checked when it is the basemap, and its `non_car_classes`, read when it is the reference. `invalid_car_reference_road` reads the full layers, tolerance and sample spacing from the `reference` section.
+The two reference-source detectors compare each version's labels with its reference: Overture for a CDNGI version, CDNGI for an Overture one. Their settings are per source. `reference.cdngi` and `reference.overture` each give the source's full layer, `path`, and its `missing_classes`, which apply when it is the reference. `invalid_car_reference_road.cdngi` and `.overture` each give the source's `label_classes`, checked when it is the road label base, and its `non_car_classes`, read when it is the reference. `invalid_car_reference_road` reads the full layers, tolerance and sample spacing from the `reference` section.
 
 1. Copy the default config, for example to `<data-dir>/detectors.yaml`.
 2. Set `reference.cdngi.path` and `reference.overture.path` to your copies of `cdngi_full.parquet` and `overture_full.parquet`. `~` is expanded.
@@ -126,22 +126,22 @@ The two reference-source detectors compare each version's labels with its refere
       --zone <zone filename stem>
     ```
 
-    Without `--detector-config`, `detect` reads the default file. Without `--zone`, it runs on both versions of every zone at any depth under `--zones-dir`, each copy of a shared zone included. `--zone` works as in [Refresh a zone's project](#refresh-a-zones-project), and `--zone <code>/<folder>/<zone>/<basemap>` picks one version.
+    Without `--detector-config`, `detect` reads the default file. Without `--zone`, it runs on both versions of every zone at any depth under `--zones-dir`, each copy of a shared zone included. `--zone` works as in [Refresh a zone's project](#refresh-a-zones-project), and `--zone <code>/<folder>/<zone>/<label_base>` picks one version.
 
-6. Read the counts. `detect` prints the flags found per type for each zone version, labelled by its path under `--zones-dir` and its basemap, and the version's reference-to-basemap road length ratio. Then it prints a line of totals. For example `B/Train/<zone>/cdngi: crossing 1, stub 1; overture/cdngi road length ratio 0.83` and `All zones: crossing 1, stub 1`. A ratio well below 1 means the reference maps much less road than the basemap there, so its flags are weak evidence.
+6. Read the counts. `detect` prints the flags found per type for each zone version, labelled by its path under `--zones-dir` and its road label base, and the version's ratio of reference road length to road label base road length. Then it prints a line of totals. For example `B/Train/<zone>/cdngi: crossing 1, stub 1; overture/cdngi road length ratio 0.83` and `All zones: crossing 1, stub 1`. A ratio well below 1 means the reference maps much less road than the road label base there, so its flags are weak evidence.
 
 The config must hold exactly the expected keys with the expected types. A missing, unknown or mistyped key stops `detect` before it runs on any zone. A missing full layer stops it too, unless `reference.enabled` and `invalid_car_reference_road.enabled` are both `false`.
 
-`detect` refuses a zone that QGIS has open, a zone packaged before the current flag contract, and a flat package from before the basemap choice. It runs the other zones and exits with code 1. Rebuild or migrate an outdated zone first.
+`detect` refuses a zone that QGIS has open, a zone packaged before the current flag contract, and a flat package from before the road label base choice. It runs the other zones and exits with code 1. Rebuild or migrate an outdated zone first.
 
 A re-run never loses review work. `detect` matches this run's flags against the stored flags by flag key:
 
-- A decided flag never changes and is never removed, even if the new config no longer finds it.
-- A pending flag found again stays as it is, with the same fid.
-- A pending flag not found again is deleted, with its `proposed` road.
-- A new flag is added as `pending`, unless a stored flag already has its key.
+- A flag someone worked on never changes and is never removed, even if the new config no longer finds it. That is a reviewed flag, or one with an `annotator`.
+- Any other flag found again stays as it is, with the same fid.
+- Any other flag not found again is deleted, with its `proposed` road.
+- A new flag is added with `reviewed` false, unless a stored flag already has its key.
 
-So a second run with the same config changes nothing. A tighter threshold removes only pending flags. A looser threshold only adds flags. A disabled detector keeps its pending flags. Each run appends one row to the zone's `detector_runs` layer with the time and the full config it used.
+So a second run with the same config changes nothing. A tighter threshold removes only flags no one worked on. A looser threshold only adds flags. A disabled detector keeps its flags. Each run appends one row to the zone's `detector_runs` layer with the time and the full config it used.
 
 The review queue reads `hidden` from the zone's latest run. After you change `hidden`, run `detect` again.
 
@@ -153,11 +153,11 @@ A detector is a function that reads one zone and the config and returns its flag
     - `roads`, the `raw_labels` rows, one 2D LineString each, indexed by raw_labels fid, with their `raw_id`. This is the snapshot from before any cleaning. Detectors never read the `labels` that annotators edit, so a correction never changes a flag.
     - `kept_area`, the union of the kept tiles. Use `zone.in_kept_tiles` to keep only flags that lie inside or touch a kept tile.
     - `boundary`, the zone outline. Use `zone.on_boundary` to skip ends that the zone edge cut.
-    - `basemap`, the source the raw labels come from, and `reference`, the other one.
+    - `label_base`, the source the raw labels come from, and `reference`, the other one.
 
-    Return one row per suspected defect, with the columns `flag_key`, `type`, `source`, `raw_ids` and a geometry. `source` is `labels` or `reference`. The geometry is a point, or a single-part polygon for an area. Add a `proposal` column with a connector line only if the detector proposes a fix, as `gap_flags` does. Build the rows with `_flag_rows`, or `_flags_from_labels` when the detector and the flag type share a name. The runner adds `detector`, `decision = pending` and the empty fields.
+    Return one row per suspected defect, with the columns `flag_key`, `type`, `source`, `raw_ids` and a geometry. `source` is `labels` or `reference`. The geometry is a point, or a single-part polygon for an area. Add a `proposal` column with a connector line only if the detector proposes a fix, as `gap_flags` does. Build the rows with `_flag_rows`, or `_flags_from_labels` when the detector and the flag type share a name. The runner adds `detector`, `reviewed = false` and the empty fields.
 
-2. **Make the flag key stable.** Build every key with `flag_key`. It gives `<detector>:<type>:<raw_ids>@<x>,<y>`, with the location rounded to the metre. The same roads must give the same key on every run, or a re-run treats a decided flag as gone and adds a pending twin next to it. Do not put a fid, a run time, a row order or a random value in the key or in the flag point. Take `raw_ids` from the roads the flag names.
+2. **Make the flag key stable.** Build every key with `flag_key`. It gives `<detector>:<type>:<raw_ids>@<x>,<y>`, with the location rounded to the metre. The same roads must give the same key on every run, or a re-run treats a reviewed flag as gone and adds an unreviewed twin next to it. Do not put a fid, a run time, a row order or a random value in the key or in the flag point. Take `raw_ids` from the roads the flag names.
 
 3. **Add its config.** Write a frozen dataclass with `enabled: bool`, `hidden: bool` and one field per threshold. Give no field a default, because every value must come from the YAML. Add it to `DetectorConfig` under the detector's name.
 
@@ -165,7 +165,7 @@ A detector is a function that reads one zone and the config and returns its flag
 
 5. **Register it** in `DETECTORS` at the end of `detectors.py`. The registry key must match the `DetectorConfig` field. The same name is the detector's config section and the `detector` field of its flags.
 
-6. **Add a new flag type, if it has one.** Add the type to `FLAG_TYPES` in `contract.py`. Add its style to `FLAG_TYPE_STYLES` in `qgis_project.py`, with `Point` or `Polygon` to pick the flag layer. The module fails to import if a type has no style. If `real` on the flag should delete roads, add the type to `DELETING_FLAG_TYPES` in `review.py`, and to `LABEL_REASONS["deleted"]` in `contract.py` if it is not there yet. If it is an area that should delete only the rows inside it, add it to `AREA_DELETING_FLAG_TYPES` too.
+6. **Add a new flag type, if it has one.** Add the type to `FLAG_TYPES` in `contract.py`. Add its style to `FLAG_TYPE_STYLES` in `qgis_project.py`, with `Point` or `Polygon` to pick the flag layer. The module fails to import if a type has no style. If **Apply fix** on the flag should delete roads, add the type to `DELETING_FLAG_TYPES` in `review.py`, and to `LABEL_REASONS["deleted"]` in `contract.py` if it is not there yet. If it is an area that should delete only the rows inside it, add it to `AREA_DELETING_FLAG_TYPES` too.
 
 7. **Write the tests.** Test the detector end to end on the built synthetic zone, as `tests/sentinel2data/test_geometry_detectors.py` does. Check that two runs with the same config leave the flags unchanged.
 
@@ -209,30 +209,3 @@ Run each check from `<repo>`:
     It fails on a broken link or anchor, a local path, a Google Drive or Docs link, or a credential.
 
 In the same change, update the explainer for the feature: [detectors](../explainers/detectors.md) for a detector, [zone cleaning](../explainers/zone-cleaning.md) for the packager. If you changed a command, a flag or a file that this page names, update this page too. After a change, migrate the zones that hold cleaning work, as [Migrate an annotator's zones](migrate-zones.md) describes.
-
-## Measure detector precision
-
-Detector precision is `real / (real + not_defect)` for one detector and flag type. Read it after annotators have reviewed some flags:
-
-```sh
-.venv/bin/python -m sentinel2data.cli precision \
-  --zones-dir <data-dir>/<zones folder> \
-  --zone <zone filename stem>
-```
-
-Without `--zone`, the report covers every zone under `--zones-dir`. It prints one line per zone, detector and flag type, labelled by the zone's path, for example:
-
-```text
-B/Train/Z: stub:stub 66.7% (2 real / 3 judged), needs_qgis 1, pending 4
-```
-
-With `--by-annotator`, it also prints the counts of each annotator's zones together, labelled `Annotator A`, `Annotator B` and `Annotator C`. The annotator comes from the zone path `<code>/<folder>/<zone>`. A zone outside that layout counts as `No annotator`. Each copy of a shared zone counts for the annotator who cleaned it. The `All zones` lines add up every copy, so a shared zone's flags count once per annotator.
-
-Then it prints the same lines for all the zones together, labelled `All zones`, or `N selected zone(s)` under `--zone`. The overall lines add up the counts over the zones before they divide, so a zone with many flags counts for more.
-
-- The share leaves out `needs_qgis` and `pending` flags. The report prints their counts, so you can recompute the share either way.
-- Hidden detectors are counted. The report reads every flag in the zone.
-- A flag does not record the config that placed it. If you tuned a detector between reviews, one share mixes flags from both configs.
-- A `decision` value outside `pending`, `real`, `not_defect` and `needs_qgis` stops the report with exit code 1.
-
-Use the shares to decide which detectors to tune, or to mark `hidden`.

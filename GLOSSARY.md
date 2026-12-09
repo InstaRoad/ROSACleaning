@@ -10,7 +10,7 @@ _Avoid_: Region, area, sample
 
 **Tile**:
 A 512×512 px (10 m) square cut from a zone, together with its labels. It is the unit the dataset ships in.
-_Avoid_: Image, patch, chip
+_Avoid_: Image, patch, chip (a chip is a 16th of a tile)
 
 **Split**:
 The train, val or test partition. Splits are assigned per zone, so all tiles of a zone share a split.
@@ -34,15 +34,15 @@ A path that a car can drive along, paved or unpaved. Hiking trails and footpaths
 _Avoid_: Track, trail, path
 
 **Raw label**:
-The road label as generated automatically from a zone version's basemap (with the excluded classes removed), before any human edit. It records its `data_source` and its `scale_class`, large, medium or small, next to the source's own road class. It is frozen as the snapshot for cleaning and is never modified.
+The road label as generated automatically from a zone version's road label base (with the excluded classes removed), before any human edit. It records its `data_source` and its `scale_class`, large, medium or small, next to the source's own road class. It is frozen as the snapshot for cleaning and is never modified.
 _Avoid_: Original label, ground truth
 
-**Basemap**:
-The road source a zone's raw labels come from: CDNGI or Overture. Each zone package holds one version of the zone per basemap, and its `basemap` file names the one that is active: the one the QGIS project opens, the annotator cleans and the assembler publishes. A zone starts on Overture if it is `_Urban` and on CDNGI otherwise. The annotator can switch it in the review queue panel, and work in either version is kept.
-_Avoid_: Label source, base layer, reference imagery (that is the aerial image)
+**Road label base**:
+The road source a zone's raw labels come from: CDNGI or Overture. Each zone package holds one version of the zone per road label base, and its `label_base` file names the one that is active: the one the QGIS project opens, the annotator cleans and the assembler publishes. A zone starts on Overture if it is `_Urban` and on CDNGI otherwise. The annotator can switch it in the review queue panel, and work in either version is kept. In code it is `label_base`.
+_Avoid_: Basemap (its old name; in GIS a basemap is background imagery), label source, base layer, reference imagery (that is the aerial image)
 
 **Reference source**:
-The road source that is not a zone version's basemap: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal, with its `data_source`.
+The road source that is not a zone version's road label base: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal or when copied through the review panel (`copy_reference`), always with its `data_source` (see ADR 0003 and ADR 0005).
 _Avoid_: Second source (its old name), alternative labels
 
 **Cleaned label**:
@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its basemap; one that doesn't is from before the basemap choice, when each zone held one flat GeoPackage of CDNGI raw labels.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -100,11 +100,19 @@ An automated, model-agnostic check that flags a suspected defect and proposes a 
 _Avoid_: Checker, rule, triage
 
 **Flag**:
-A marker a detector places at a suspected defect location, possibly involving several roads or none (a missing road). An annotator decides whether it is a real defect. A flag never changes a label by itself.
+A marker a detector places at a suspected defect location, possibly involving several roads or none (a missing road). An annotator looks at it, fixes the labels where needed, and marks it reviewed. A flag never changes a label by itself.
 _Avoid_: Issue, warning, annotation
 
+**Reviewed**:
+Whether an annotator has looked at a flag or chip and is done with it. On a flag it carries no verdict: Apply fix, Reject and marking the flag's chip reviewed set it, and Mark reviewed sets or clears it. Whether a flag's fix was applied is a separate fact, read from the review core's logs. On a chip it marks that 16th of a kept tile finished.
+_Avoid_: Decision, verdict, real, not a defect, needs QGIS
+
+**Apply fix**:
+The review action that makes the change a flag points to: it deletes the road rows a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag names, or accepts a proposal. It marks the flag reviewed. **Undo fix** puts the labels back as they were.
+_Avoid_: Accept (for a deletion), real
+
 **Duplicate**:
-A flag type: a road row that lies within a set distance of one other row over most of its length, provisionally 10 m over 80%. It carries no proposal, because parallel carriageways match it too. Deciding it real deletes the covered row.
+A flag type: a road row that lies within a set distance of one other row over most of its length, provisionally 10 m over 80%. It carries no proposal, because parallel carriageways match it too. Apply fix on it deletes the covered row.
 _Avoid_: Overlap, double
 
 **Unnoded crossing**:
@@ -140,7 +148,7 @@ One run of the detectors over a zone, recorded in the zone GeoPackage with its t
 _Avoid_: Job, pass
 
 **Proposal**:
-A flag that also carries a suggested label revision, which an annotator accepts or rejects: a connector line closing a gap, or the reference road an `additional_reference_road` flag finds missing.
+A flag that also carries a suggested label revision, which an annotator accepts with Apply fix or removes with Reject: a connector line closing a gap, or the reference road an `additional_reference_road` flag finds missing.
 _Avoid_: Suggestion, auto-fix
 
 **Connector**:
@@ -164,47 +172,59 @@ The letter, `A`, `B` or `C`, that stands for an annotator in the repo and in zon
 _Avoid_: Annotator name, initials
 
 **Review queue**:
-The ordered list of detector proposals, flags and kept tiles that an annotator works through one at a time, deciding on each. Anything that needs drawing is passed on to QGIS.
+The review of a zone as a whole: the chip sweep and the flag list an annotator works through, marking chips and flags reviewed. It names the plugin and its panel. A fix that needs drawing is drawn by hand in QGIS.
 _Avoid_: Triage, worklist
 
+**Flag list**:
+The zone's flags in chip order, then north to south, then west to east, that an annotator steps through with `,` and `.`. Its scope is the whole zone or the current chip, it can keep one flag type, and it can hide reviewed flags. Hidden detectors' flags are never in it. It replaced the queue of proposals first, then flags.
+_Avoid_: Queue, jump list
+
+**Chip order**:
+The order the chip sweep and the flag list follow across the zone's whole chip grid: Rows, Snake rows, Columns or Snake columns. Snake rows is the default. Chips of dropped tiles are skipped. It is the annotator's own QGIS setting, sent with each request, and never stored in the zone.
+_Avoid_: Sweep pattern, tile order
+
 **Review core**:
-The review queue's logic in plain Python, with no QGIS dependency. It builds the queue, records decisions and reports progress, and reads and writes only the zone GeoPackage. The QGIS plugin is a thin layer on top.
+The review queue's logic in plain Python, with no QGIS dependency. It builds the queue, writes the annotator's actions and reports progress, and reads and writes only the zone GeoPackage. The QGIS plugin is a thin layer on top.
 _Avoid_: Review backend, queue engine
 
 **Review service**:
 The review core run as a separate process that answers one JSON request per line. It runs in the repo's Python, because QGIS's Python lacks the core's libraries. The QGIS plugin starts it and sends it one request per key.
 _Avoid_: Review server, review API
 
+**Plugin undo**:
+Taking back the review panel's last write through the review service with `Z`, and putting it in again with `Shift+Z` (redo). The service keeps the history for one session on one zone GeoPackage, never in the zone. It is separate from QGIS's Ctrl+Z, which undoes hand edits, and from **Undo fix**, which puts back one flag's fix whenever it was applied.
+_Avoid_: Undo fix (for this), Ctrl+Z
+
 **Review position**:
-The queue item an annotator stepped to by going back or forward, stored in the zone GeoPackage so that reopening the zone resumes there. A decision clears it, and the queue then continues at the first item not done.
+The flag and the chip an annotator is on, stored in the zone GeoPackage so that reopening the zone resumes on both. The flag list and the chip sweep each keep their own row. After a flag action the position moves to the next unreviewed flag in the list.
 _Avoid_: Cursor, bookmark
 
+**Chip**:
+One of the 16 squares, 4 across and 4 down, cut from each kept tile and stored in the zone GeoPackage's `chips` layer (`tile_fid`, `chip`, `reviewed`, `annotator`). It is the unit an annotator marks reviewed. Marking a chip reviewed marks every unreviewed flag in it reviewed and rejects every pending proposal in it. Progress counts reviewed chips out of all chips in the zone.
+_Avoid_: Subtile, cell
+
 **Hidden detector**:
-A detector whose flags the review queue and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.
+A detector whose flags the flag list and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.
 _Avoid_: Muted detector, disabled detector (a disabled detector does not run)
 
-**Detector precision**:
-For one basemap, detector and flag type, the share of its judged flags, those marked `real` or `not_defect`, that are `real`. `needs_qgis` and pending flags are left out and counted apart. Over several zones it pools the flags; it does not average the zone shares.
-_Avoid_: Hit rate, accuracy
-
 **Cleaning spec**:
-The written rules annotators follow when deciding what counts as a defect and how to correct it. It is also the methodology reported in the paper.
+The written rules annotators follow to judge what counts as a defect and how to correct it. It is also the methodology reported in the paper.
 _Avoid_: Guidelines, rules, SOP
 
 **Zone package**:
-The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-2 RGB, its `basemap` file and one version per basemap, each a zone GeoPackage and its reference roads. Hand-back returns the whole folder.
+The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-2 RGB, its `label_base` file and one version per road label base, each a zone GeoPackage and its reference roads. Hand-back returns the whole folder.
 _Avoid_: Zone bundle, workspace
 
 **Cleaning work**:
-Any change an annotator has made to a zone package since it was packaged, including a decision on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
+Any change an annotator has made to a zone package since it was packaged, including a reviewed chip, a reviewed flag or any other action on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
 _Avoid_: Edits, progress
 
 **Migration**:
-Rebuilding a zone package with the current code and carrying the old package's cleaning work into it, after bringing the old package up to the current package version. `migrate-zones` does it for one annotator's zones. A package from before the basemap choice has its work carried into the CDNGI version, with the basemap left as CDNGI.
+Rebuilding a zone package with the current code and carrying the old package's cleaning work into it, after bringing the old package up to the current package version. `migrate-zones` does it for one annotator's zones. A package from before the road label base choice has its work carried into the CDNGI version, with the road label base left as CDNGI.
 _Avoid_: Upgrade
 
 **Pending detector output**:
-The flags and proposals a detector has written that no annotator has decided on or edited. A detector run regenerates them, so repackaging may drop them.
+The flags and proposals a detector has written that no annotator has reviewed, acted on or edited. A detector run regenerates them, so repackaging may drop them.
 _Avoid_: Draft flags, unreviewed work
 
 ## Imagery
