@@ -5,7 +5,12 @@ QGIS's edit buffer (see ``roads``)."""
 
 from contextlib import contextmanager
 
-from qgis.core import QgsApplication, QgsSettings, QgsTolerance
+from qgis.core import (
+    QgsApplication,
+    QgsFeatureRequest,
+    QgsSettings,
+    QgsTolerance,
+)
 from qgis.PyQt.QtCore import QEvent, Qt, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (
@@ -545,6 +550,7 @@ class ReviewPanel(QDockWidget):
         if self.zone is not None:
             self.zone.clear_highlights()
         self.zone = zone
+        self._shown_flag: int | None = None
         self._watch_labels(zone)
         self._watch_flags(zone)
         self._follow_snapping(zone)
@@ -615,48 +621,32 @@ class ReviewPanel(QDockWidget):
         menu, whatever layer is active."""
         if self.zone is None or self.state is None:
             return
-        labels = self.zone.project.mapLayer(LABELS)
-        if labels is not None:
-            point = self.canvas.mapSettings().mapToLayerCoordinates(
-                labels, event.mapPoint()
-            )
-            tolerance = QgsTolerance.vertexSearchRadius(
-                labels, self.canvas.mapSettings()
-            )
-        else:
-            point = event.mapPoint()
-            tolerance = QgsTolerance.vertexSearchRadius(self.canvas.mapSettings())
+        point, tolerance = self.zone.identify_radius(self.canvas, event.mapPoint())
         fid = self.zone.flag_at(point, tolerance)
-        entry = (
-            next((e for e in self._entries if e[0] == fid), None)
-            if fid is not None
-            else None
-        )
-        if entry is not None:
-            _, name, _, reviewed, _ = entry
+        entry = next((e for e in self._entries if e[0] == fid), None)
+        if fid is not None and entry is not None:
+            kind = "proposal" if fid in self.state["proposal_fids"] else "flag"
+            reviewed = entry[3]
             if menu.actions():
                 menu.addSeparator()
             select_action = menu.addAction(f"Select flag #{fid}")
             select_action.triggered.connect(
                 lambda _=False, f=fid: self._send("select_flag", zoom=False, fid=f)
             )
-            apply_action = menu.addAction("Apply fix")
-            apply_action.triggered.connect(
-                lambda _=False, f=fid: self._context_act("apply_fix", f)
-            )
-            if name.endswith(PROPOSAL_MARK):
-                reject_action = menu.addAction("Reject")
-                reject_action.triggered.connect(
-                    lambda _=False, f=fid: self._context_act("reject", f)
+            for key, (label, kinds, op) in ACTIONS.items():
+                if op in MOVES or kind not in kinds:
+                    continue
+                args = {}
+                if op == "mark_reviewed":
+                    if reviewed:
+                        label = "Unmark reviewed"
+                    args = {"reviewed": not reviewed}
+                action = menu.addAction(f"{label} ({key})")
+                action.triggered.connect(
+                    lambda _=False, f=fid, operation=op, fields=args: self._context_act(
+                        operation, f, **fields
+                    )
                 )
-            review_action = menu.addAction(
-                "Unmark reviewed" if reviewed else "Mark reviewed"
-            )
-            review_action.triggered.connect(
-                lambda _=False, f=fid, r=not reviewed: self._context_act(
-                    "mark_reviewed", f, reviewed=r
-                )
-            )
         ref_fid = self.zone.reference_at(point, tolerance)
         if ref_fid is not None:
             if menu.actions():
@@ -750,16 +740,8 @@ class ReviewPanel(QDockWidget):
         if not self.isVisible():
             return
         if self.zone is not None and self.state is not None:
-            with self._ignoring_flag_selection():
-                self.zone.show(
-                    self.canvas,
-                    self.state["item"],
-                    zoom=False,
-                    roads=self.state.get("roads", ()),
-                )
+            self._show_flag(self.zone, self.state, zoom=False)
             self.zone.show_chip(self.canvas, self.state.get("chip"), zoom=zoom)
-            fix = self.state.get("fix")
-            self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
         self.body.setFocus()
 
     def _render_chip(self):
@@ -1096,6 +1078,8 @@ class ReviewPanel(QDockWidget):
                 )
                 return None
             args["annotator"] = self.annotator
+        labels = self._labels if writes else None
+        selected_labels = labels.selectedFeatureIds() if labels is not None else []
         try:
             if writes:
                 self.zone.save_hand_edits()
@@ -1104,6 +1088,7 @@ class ReviewPanel(QDockWidget):
                 self.zone.gpkg,
                 filter=self._filter(),
                 chip_order=self.chip_order.currentData(),
+                active_fid=self.state.get("active_fid") if self.state else None,
                 **args,
             )
         except (HandEditsNotSaved, ServiceError) as exc:
@@ -1113,6 +1098,11 @@ class ReviewPanel(QDockWidget):
             if writes:
                 with self._ignoring_flag_selection():
                     self.zone.reload()
+                    if labels is not None and selected_labels:
+                        request = QgsFeatureRequest().setFilterFids(selected_labels)
+                        labels.selectByIds(
+                            [f.id() for f in labels.getFeatures(request)]
+                        )
         if not answer["ok"]:
             self._say(answer["error"], error=True)
             return None
@@ -1159,24 +1149,28 @@ class ReviewPanel(QDockWidget):
             for field, box in self.filters.items()
             if box.currentData() is not None
         }
-        return chosen | ({"hide_reviewed": True} if self.hide_reviewed.isChecked() else {})
+        return chosen | (
+            {"hide_reviewed": True} if self.hide_reviewed.isChecked() else {}
+        )
 
     def _show(self, zoom: bool = True, focus: bool = True):
         if not self.isVisible():
             return
         if self.zone is not None and self.state is not None:
-            with self._ignoring_flag_selection():
-                self.zone.show(
-                    self.canvas,
-                    self.state["item"],
-                    zoom,
-                    roads=self.state.get("roads", ()),
-                )
+            self._show_flag(self.zone, self.state, zoom)
             self.zone.show_chip(self.canvas, self.state.get("chip"), zoom=False)
-            fix = self.state.get("fix")
-            self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
         if focus:
             self.body.setFocus()
+
+    def _show_flag(self, zone: Zone, state: dict, zoom: bool):
+        item = state["item"]
+        fid = item["fid"] if item is not None else None
+        roads = state["roads"] if fid != self._shown_flag else None
+        with self._ignoring_flag_selection():
+            zone.show(self.canvas, item, zoom, roads=roads)
+        self._shown_flag = fid
+        fix = state.get("fix")
+        zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
 
     def _render(self):
         state = self.state
@@ -1274,7 +1268,8 @@ class ReviewPanel(QDockWidget):
             )
         self._entries = entries
         self.jump.setEnabled(bool(entries))
-        self.jump.setCurrentIndex(state["index"] if state and state["item"] else -1)
+        index = state["index"] if state else len(entries)
+        self.jump.setCurrentIndex(index if index < len(entries) else -1)
         self.jump.blockSignals(False)
 
     def _say(self, text: str, error: bool = False):
@@ -1322,9 +1317,11 @@ class ReviewPanel(QDockWidget):
     def find(self, kind: str, fid: int) -> bool:
         """Zoom to and select the ``kind`` (label, raw or flag) numbered
         ``fid``, or say it is not in the zone and leave the map. A flag
-        found also becomes the current item, when the queue shows it."""
+        found also becomes the selected flag."""
         if self.zone is None:
             return False
+        if kind == "flag":
+            return self._send("select_found_flag", fid=fid)
         try:
             answer = self.client.ask("find", self.zone.gpkg, kind=kind, fid=fid)
         except ServiceError as exc:
@@ -1334,15 +1331,9 @@ class ReviewPanel(QDockWidget):
             self._say(answer["error"], error=True)
             return False
         found = answer["found"]
-        entry = next((e for e in self._entries if e[0] == fid), None)
-        if kind == "flag" and entry is not None:
-            return self._send("select_flag", fid=fid)
         with self._ignoring_flag_selection():
             self.zone.show_found(self.canvas, kind, found["feature"], found["extent"])
-        if kind == "flag":
-            self._say(f"Flag {fid} is not in the flag list with these filters.")
-        else:
-            self._say("")
+        self._say("")
         return True
 
 
@@ -1418,10 +1409,6 @@ def _describe(item: dict | None) -> str:
         f"<b>{what}: {item['type']}</b> from {item['detector']} ({item['source']}), "
         f"flag {item['fid']}, {status}"
     )
-
-
-# The end of a proposal's name in the review service's flag list entries.
-PROPOSAL_MARK = " (proposal)"
 
 
 def _entry_text(n: int, entry: list) -> str:

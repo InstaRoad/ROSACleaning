@@ -108,8 +108,8 @@ When you open the zone again, the panel returns to the chip and the flag you wer
 
 `migrate-zones` and `check-zones` name the rows they refuse, for example `label fid 123: illegal reason: 'wrong' is not in the label layer standard (at 512.3, 880.1)` or `raw_id 55: removed raw road`. To go to one of them, use the **Search** section.
 
-- **One feature.** Type `label 123`, `raw 55` or `flag 12` in the search box and press Enter. A bare number, such as `123`, is a label. The map zooms to the feature, with a 50 m margin, and selects it on **Labels**, **Raw labels** or the flag layers. A flag found this way also becomes the panel's selected flag. If no feature has that number, the panel says so, for example "No label 123 in this zone", and the map stays where it is.
-- **A list.** Paste the report's lines into the field below the search box and click **Step through the list**. The panel reads one feature from each report line, the one before the first colon, and goes to the first. **Previous** and **Next** step through the list, and the panel shows your place, for example "3 of 12: label 123". You can also type a list, such as `label 12 14 raw 55` or `flag 3, 4`. A number belongs to the kind before it, and numbers before any kind are labels. Tile lines are skipped.
+- **One feature.** Type `label 123`, `raw 55` or `flag 12` in the search box and press Enter. A bare number, such as `123`, is a label. The map zooms to the feature, with a 50 m margin, and selects it on **Labels**, **Raw labels** or the flag layers. A flag found this way becomes the panel's selected flag even when a filter leaves it out of the list. If no feature has that number, the panel says so, for example "No label 123 in this zone", and the map stays where it is.
+- **A list.** Paste the report's lines into the field below the search box and click **Step through the list**. The panel goes to the first feature named. A split-overlap report adds both label fids as well as the raw label. **Previous** and **Next** step through the list, and the panel shows your place, for example "3 of 12: label 123". You can also type a list, such as `label 12 14 raw 55` or `flag 3, 4`. A number belongs to the kind before it, and numbers before any kind are labels. Tile lines are skipped.
 
 `raw 55` means the raw label with `raw_id` 55, the number the reports print. The panel keeps the list until you click **Clear**, open another zone or switch the road label base.
 
@@ -140,19 +140,19 @@ You can work with QGIS's own map tools and keep **Labels** as the active layer.
 
 When you select one flag on either Flags layer, with **Select Features by Area or Single Click**, the Flags attribute table or **Identify Features**, that flag becomes the panel's selected flag without moving the map. The panel also selects the flag's roads in **Labels**, so the **Labels** attribute table and the road tools point at them.
 
-Selecting several flags, or clearing the selection, leaves the panel's selected flag as it was.
+Selecting several flags or clearing the selection keeps the current flag. If its detector is hidden or a filter leaves it out, the panel explains why it cannot select the flag from the map.
 
 ### Right-click menu
 
-With **Labels** or any other layer active, right-click a flag or a reference road on the map. QGIS adds the flag and the reference road nearest the cursor within its vertex search radius to the canvas menu. For flags, a point flag wins over an area flag, and a smaller area flag wins over a larger one:
+With **Labels** or any other layer active, right-click a flag or a reference road on the map. The menu offers the flag and reference road closest to the cursor within QGIS's Identify search radius. A click inside an area flag has zero distance to it.
 
 - **Select flag #N.** Makes that flag the panel's selected flag and selects its roads in **Labels**, without moving the map.
-- **Apply fix.** Applies the flag's fix and marks it reviewed.
-- **Reject.** On a proposal, removes the proposed road and marks the flag reviewed.
-- **Mark reviewed** or **Unmark reviewed.** Toggles the flag's reviewed state without changing a road.
+- **Apply fix (A).** Applies the flag's fix and marks it reviewed.
+- **Reject (X).** On a proposal, removes the proposed road and marks the flag reviewed.
+- **Mark reviewed (V)** or **Unmark reviewed (V)** toggles the flag's reviewed state without changing a road.
 - **Copy this road.** Copies the reference road under the cursor whole into **Labels** as `added` (`additional_reference_road`), with its mapped class and `data_source`, without moving the map or changing the active layer.
 
-Every action from the right-click menu leaves the map where it is and keeps the panel on the current flag. A reviewed flag turns grey and faint, so the flags left around it keep their colour. A flag hidden by a filter or a hidden detector does not appear in the menu.
+Flag actions from the right-click menu leave the map in place and keep their target selected. A reviewed flag turns grey and faint, so the flags left around it keep their colour. A flag hidden by a filter or a hidden detector does not appear in the menu.
 
 QGIS shows this right-click menu with **Pan Map** and **Select Features by Area or Single Click**. It does not show it with **Identify Features** or **Select Features by Polygon**.
 
@@ -164,7 +164,7 @@ Every kept tile is cut into 16 chips, 4 across and 4 down, stored in the **Chips
 
 1. Press `]` or `[` to step through the chips in the chip order. The map zooms to the current chip and outlines it in yellow on the **Chips** layer.
 2. Check the chip against the imagery. Fix any roads that need it, and act on any flags or proposals you want to accept or delete (for example from the map's right-click menu).
-3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. Every unreviewed flag inside the chip is marked reviewed, and every pending proposal inside it is rejected. Flags you already reviewed stay as they were. The message line reports what closed, for example `Chip 7 reviewed: 9 flags, 2 proposals rejected`.
+3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. The panel marks every unreviewed flag assigned to the chip and rejects every pending proposal assigned to it, including one whose flag you already marked reviewed. A flag outside the kept tiles belongs to its nearest chip. Flags you already reviewed keep their original annotator. The message line reports what closed, for example `Chip 7 reviewed: 9 flags, 2 proposals rejected`.
 4. Press `]` to move to the next chip.
 
 The **Chip order** list sets the order `]` and `[` follow, across the zone's whole chip grid:

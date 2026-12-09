@@ -31,26 +31,19 @@ CHOICES = {
 }
 
 
-# The ops that write the zone, so undo and redo can take them back.
-WRITES = (
-    "apply_fix",
-    "reject",
-    "mark_reviewed",
-    "undo_fix",
-    "copy_reference",
-    "set_chip_reviewed",
-)
+@dataclasses.dataclass(frozen=True)
+class Action:
+    """The undo label and optional flag or chip to return to."""
+
+    name: str
+    layer: str | None = None
+    fid: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
 class Step:
-    """One write on the undo or redo side: its name for the panel's buttons,
-    what it changed, and the flag or chip to stay on after undoing it."""
-
-    name: str
+    action: Action
     change: review_history.Change
-    layer: str | None
-    fid: int | None
 
 
 class Service:
@@ -75,26 +68,37 @@ class Service:
             return {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
 
     def _answer(self, request: dict) -> dict:
-        gpkg = request["gpkg"]
+        gpkg, op = request["gpkg"], request["op"]
         if gpkg != self.gpkg:
             self.gpkg, self.undo, self.redo = gpkg, [], []
+        if op == "find":
+            found = review.find(gpkg, request["kind"], request["fid"])
+            return {"ok": True, "found": dataclasses.asdict(found)}
+
         listed = _listed(request)
-        match request["op"]:
-            case "undo" | "redo" as op:
-                self._step(gpkg, op, **listed)
-                return {"ok": True, "state": self._state(gpkg, **listed)}
-            case op if op in WRITES:
-                before = review_history.read_rows(gpkg)
-                answer = _answer(request)
-                change = review_history.change(before, review_history.read_rows(gpkg))
-                if change.rows:
-                    self.undo.append(_step_of(request, answer, change))
-                    self.redo = []
-            case _:
-                answer = _answer(request)
-        if "found" not in answer:
-            answer["state"] = self._state(gpkg, **listed)
-        return answer
+        if op in ("undo", "redo"):
+            self._step(gpkg, op, **listed)
+            return {"ok": True, "state": self._state(gpkg, **listed)}
+
+        record = review_history.Recording()
+        answer, action = _dispatch(request, record, **listed)
+        if action is not None and record.change is not None and record.change.rows:
+            self.undo.append(Step(action, record.change))
+            self.redo = []
+        active_fid = None
+        if action is not None and action.layer == review.FLAGS_LAYER:
+            assert action.fid is not None
+            if request.get("stay"):
+                review.select_flag(gpkg, action.fid, include_filtered=True, **listed)
+                active_fid = action.fid
+            else:
+                review.go_past(gpkg, action.layer, action.fid, **listed)
+        elif op == "select_found_flag":
+            active_fid = request["fid"]
+        elif op in ("state", "copy_reference"):
+            active_fid = request.get("active_fid")
+
+        return answer | {"state": self._state(gpkg, **listed, active_fid=active_fid)}
 
     def _step(self, gpkg, op, *, queue_filter, chip_order):
         """Undo the last write, or redo the last undone, and stay on its flag
@@ -104,19 +108,20 @@ class Service:
             raise NothingToStep(op)
         step = side[-1]
         put = review_history.undo if op == "undo" else review_history.redo
-        put(gpkg, step.change, f"{op} {step.name}")
+        action = step.action
+        put(gpkg, step.change, f"{op} {action.name}")
         other.append(side.pop())
-        if step.layer == review.FLAGS_LAYER:
+        if action.layer == review.FLAGS_LAYER and action.fid is not None:
             review.stay_on(
-                gpkg, step.layer, step.fid, queue_filter, chip_order=chip_order
+                gpkg, action.layer, action.fid, queue_filter, chip_order=chip_order
             )
-        elif step.layer == review.CHIPS_LAYER:
-            review.go_to_chip(gpkg, step.fid, chip_order=chip_order)
+        elif action.layer == review.CHIPS_LAYER and action.fid is not None:
+            review.go_to_chip(gpkg, action.fid, chip_order=chip_order)
 
-    def _state(self, gpkg, *, queue_filter, chip_order) -> dict:
-        return _state(gpkg, queue_filter, chip_order) | {
-            "undo": self.undo[-1].name if self.undo else None,
-            "redo": self.redo[-1].name if self.redo else None,
+    def _state(self, gpkg, *, queue_filter, chip_order, active_fid=None) -> dict:
+        return _state(gpkg, queue_filter, chip_order, active_fid) | {
+            "undo": self.undo[-1].action.name if self.undo else None,
+            "redo": self.redo[-1].action.name if self.redo else None,
         }
 
 
@@ -125,75 +130,68 @@ class NothingToStep(Exception):
         super().__init__(f"Nothing to {op}.")
 
 
-def _step_of(request: dict, answer: dict, change) -> Step:
-    """The undo step for write ``request``, named the way the panel shows it."""
-    op, fid = request["op"], request.get("fid")
-    flag = (review.FLAGS_LAYER, fid)
-    match op:
-        case "apply_fix":
-            return Step(f"apply fix on #{fid}", change, *flag)
-        case "reject":
-            return Step(f"reject #{fid}", change, *flag)
-        case "undo_fix":
-            return Step(f"undo fix on #{fid}", change, *flag)
-        case "mark_reviewed":
-            done = "reviewed" if request["reviewed"] else "not reviewed"
-            return Step(f"#{fid} {done}", change, *flag)
-        case "set_chip_reviewed":
-            chip = answer["chip_review"]["chip"]
-            done = "reviewed" if request["reviewed"] else "not reviewed"
-            return Step(f"chip {chip} {done}", change, review.CHIPS_LAYER, fid)
-        case "copy_reference":
-            n = len(answer["copied"])
-            roads = "reference road" if n == 1 else f"{n} reference roads"
-            return Step(f"copy {roads}", change, None, None)
-    raise ValueError(f"{op!r} is not a write")
-
-
-def _answer(request: dict) -> dict:
-    """Run one request on the review core, the zone state left out."""
+def _dispatch(
+    request: dict, record: review_history.Recording, *, queue_filter, chip_order
+) -> tuple[dict, Action | None]:
+    """Run one request. Each write also describes its undo step."""
     gpkg = request["gpkg"]
-    if request["op"] == "find":
-        # Reads one feature and moves nothing, so the queue state is left out.
-        found = review.find(gpkg, request["kind"], request["fid"])
-        return {"ok": True, "found": dataclasses.asdict(found)}
-    listed = _listed(request)
-    chip_order = listed["chip_order"]
+    listed = {"queue_filter": queue_filter, "chip_order": chip_order}
     answer: dict = {"ok": True}
+    action = None
     match request["op"]:
         case "state":
             pass
         case "apply_fix":
+            fid = request["fid"]
             deleted = review.apply_fix(
-                gpkg, request["fid"], annotator=request["annotator"]
+                gpkg, fid, annotator=request["annotator"], record=record
             )
             answer["deleted"] = list(deleted)
-            _after_action(gpkg, request, **listed)
+            action = Action(f"apply fix on #{fid}", review.FLAGS_LAYER, fid)
         case "reject":
-            review.reject(gpkg, request["fid"], annotator=request["annotator"])
-            _after_action(gpkg, request, **listed)
+            fid = request["fid"]
+            review.reject(gpkg, fid, annotator=request["annotator"], record=record)
+            action = Action(f"reject #{fid}", review.FLAGS_LAYER, fid)
         case "mark_reviewed":
+            fid = request["fid"]
             review.set_reviewed(
                 gpkg,
-                request["fid"],
+                fid,
                 request["reviewed"],
                 annotator=request["annotator"],
+                record=record,
             )
-            _after_action(gpkg, request, **listed)
+            done = "reviewed" if request["reviewed"] else "not reviewed"
+            action = Action(f"#{fid} {done}", review.FLAGS_LAYER, fid)
         case "undo_fix":
-            review.undo_fix(gpkg, request["fid"], annotator=request["annotator"])
-            _after_action(gpkg, request, **listed)
+            fid = request["fid"]
+            review.undo_fix(gpkg, fid, annotator=request["annotator"], record=record)
+            action = Action(f"undo fix on #{fid}", review.FLAGS_LAYER, fid)
         case "copy_reference":
             copied = review.copy_reference(
-                gpkg, request["reference_fids"], annotator=request["annotator"]
+                gpkg,
+                request["reference_fids"],
+                annotator=request["annotator"],
+                record=record,
             )
             answer["copied"] = list(copied)
+            roads = (
+                "reference road"
+                if len(copied) == 1
+                else f"{len(copied)} reference roads"
+            )
+            action = Action(f"copy {roads}")
         case "previous_flag":
             answer["moved"] = review.go_previous_flag(gpkg, **listed) is not None
         case "next_flag":
             answer["moved"] = review.go_next_flag(gpkg, **listed) is not None
-        case "select_flag":
-            review.select_flag(gpkg, request["fid"], **listed)
+        case "select_flag" | "select_found_flag" as op:
+            review.select_flag(
+                gpkg,
+                request["fid"],
+                include_filtered=op == "select_found_flag",
+                **listed,
+            )
         case "previous_chip":
             answer["moved"] = (
                 review.go_previous_chip(gpkg, chip_order=chip_order) is not None
@@ -205,16 +203,22 @@ def _answer(request: dict) -> dict:
         case "go_to_chip":
             review.go_to_chip(gpkg, request["fid"], chip_order=chip_order)
         case "set_chip_reviewed":
-            done = review.set_chip_reviewed(
+            fid = request["fid"]
+            review_result = review.set_chip_reviewed(
                 gpkg,
-                request["fid"],
+                fid,
                 request["reviewed"],
                 annotator=request["annotator"],
+                record=record,
             )
-            answer["chip_review"] = dataclasses.asdict(done)
+            answer["chip_review"] = dataclasses.asdict(review_result)
+            done = "reviewed" if review_result.reviewed else "not reviewed"
+            action = Action(
+                f"chip {review_result.chip} {done}", review.CHIPS_LAYER, fid
+            )
         case op:
             raise ValueError(f"unknown op {op!r}")
-    return answer
+    return answer, action
 
 
 def _listed(request: dict) -> dict:
@@ -230,28 +234,28 @@ def _listed(request: dict) -> dict:
     return {"queue_filter": queue_filter, "chip_order": chip_order}
 
 
-def _after_action(gpkg, request, **listed):
-    """Walk on to the next flag in the list not reviewed. With ``stay``, for a
-    flag the annotator picked on the map, stay on the flag acted on instead."""
-    move = review.stay_on if request.get("stay") else review.go_past
-    move(gpkg, review.FLAGS_LAYER, request["fid"], **listed)
-
-
-def _state(gpkg, queue_filter, chip_order) -> dict:
+def _state(gpkg, queue_filter, chip_order, active_fid: int | None) -> dict:
     # The one read of the zone for this answer.
     snap = review.snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
-    item = snap.current(queue_filter)
+    selected = None
+    if snap.position == (review.FLAGS_LAYER, active_fid):
+        selected = next((i for i in snap.items if i.fid == active_fid), None)
+    item = selected or snap.current(queue_filter)
     chip = snap.current_chip()
     chips = list(snap.chips)
     p = snap.progress()
     return {
         "item": None if item is None else _item(item),
+        "active_fid": None if selected is None else selected.fid,
         "fix": _fix(gpkg, item),
         "roads": list(review.flag_roads(gpkg, item.fid)) if item is not None else [],
-        "index": len(queue) if item is None else queue.index(item),
+        "index": next(
+            (n for n, listed in enumerate(queue) if listed == item), len(queue)
+        ),
         "length": len(queue),
         "items": [_entry(i) for i in queue],
+        "proposal_fids": [i.fid for i in queue if i.is_proposal],
         "chip": None if chip is None else dataclasses.asdict(chip),
         "chip_index": None if chip is None else chips.index(chip),
         "progress": {

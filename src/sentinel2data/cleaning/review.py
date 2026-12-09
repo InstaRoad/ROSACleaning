@@ -17,7 +17,7 @@ import pandas as pd
 import pyogrio
 import shapely
 
-from sentinel2data.cleaning import gpkg_geometry, proposals
+from sentinel2data.cleaning import gpkg_geometry, proposals, review_history
 from sentinel2data.cleaning.contract import (
     CHIP_COLUMNS,
     CHIP_ROWS,
@@ -143,9 +143,8 @@ class FlagItem:
     rejected: bool
     location: tuple[float, float]  # a point on the flag
     extent: Extent
-    # The chip containing the flag's representative point (first in row,
-    # column, chip number order on a shared edge), or None when the point lies
-    # in no chip.
+    # The chip nearest the flag's representative point. Ties go to the first
+    # in row, column, chip number order. None when the zone has no chips.
     chip_fid: int | None
     chip: int | None
 
@@ -307,7 +306,11 @@ def order_chips(
 
 def snapshot(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> Snapshot:
     """Read the zone's review state once (see ``Snapshot``)."""
-    flag_items, chip_items = _all_items_and_chips(gpkg, chip_order=chip_order)
+    return _snapshot(gpkg, _read_flags(gpkg), chip_order)
+
+
+def _snapshot(gpkg, flags, chip_order: str = DEFAULT_CHIP_ORDER) -> Snapshot:
+    flag_items, chip_items = _all_items_and_chips(gpkg, flags, chip_order=chip_order)
     positions = _read_positions(gpkg)
     flag_fid = positions.get(FLAGS_LAYER)
     return Snapshot(
@@ -351,11 +354,10 @@ def hidden_detectors(gpkg) -> set[str]:
 
 
 def _all_items_and_chips(
-    gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER
+    gpkg, flags, *, chip_order: str = DEFAULT_CHIP_ORDER
 ) -> tuple[list[FlagItem], list[ChipItem]]:
     tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, fid_as_index=True)
     chips_df = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, fid_as_index=True)
-    flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, fid_as_index=True)
     tiles = tiles.sort_values(["row", "col"], kind="stable")
     fixed, rejected = _logged_fixes(gpkg)
 
@@ -440,16 +442,15 @@ def _ordered_chips(chips_df, tiles):
 
 
 def _assign_chips(points, ordered_chips) -> np.ndarray:
-    """Index in ``ordered_chips`` of the chip containing each point (first in
-    chip order on a shared edge), or ``len(ordered_chips)`` when a point lies
-    in no chip."""
+    """Index of the nearest chip to each point, first in chip order on a
+    tie. The sentinel marks points without a match."""
     n_chips = len(ordered_chips)
     chip_pos = np.full(len(points), n_chips, dtype=int)
     if n_chips == 0 or len(points) == 0:
         return chip_pos
-    hit_point, hit_chip = shapely.STRtree(ordered_chips.geometry.to_numpy()).query(
-        points, predicate="intersects"
-    )
+    hit_point, hit_chip = shapely.STRtree(
+        ordered_chips.geometry.to_numpy()
+    ).query_nearest(points, all_matches=True)
     np.minimum.at(chip_pos, hit_point, hit_chip)
     return chip_pos
 
@@ -516,88 +517,57 @@ def go_to_chip(gpkg, fid: int, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipI
 
 
 def set_chip_reviewed(
-    gpkg, fid: int, reviewed: bool, *, annotator: str
+    gpkg,
+    fid: int,
+    reviewed: bool,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
 ) -> ChipReview:
-    """Mark chip ``fid`` reviewed, or unmark it, with ``annotator``.
-
-    Marking a chip reviewed sets ``reviewed`` and ``annotator`` on the chip and
-    on every unreviewed queued flag whose representative point lies in the chip,
-    and rejects every pending proposal among them. Already-reviewed flags and
-    hidden detectors' flags are left untouched.
-
-    Unmarking a chip sets only the chip back to unreviewed, leaving all flags
-    and labels untouched.
+    """Set the chip's review status. Marking it reviewed closes every
+    unreviewed visible flag assigned to it and rejects pending proposals,
+    including proposals on reviewed flags. Reviewed flags keep their
+    annotator. Unmarking a chip changes only its review status.
     """
     annotator = _checked_annotator(annotator)
-    snap = snapshot(gpkg)
+    rows = _read_flags(gpkg)
+    snap = _snapshot(gpkg, rows)
     chip = next((c for c in snap.chips if c.fid == int(fid)), None)
     if chip is None:
         raise ValueError(f"{gpkg} has no chip with fid {fid}")
 
-    reviewed = bool(reviewed)
-    if not reviewed:
-        with _writing(gpkg) as con:
-            ensure_review_tables(con)
+    flags_reviewed = proposals_rejected = 0
+    with _writing(gpkg, record=record) as con:
+        ensure_review_tables(con)
+        if reviewed:
+            for item in snap.queue():
+                if item.chip_fid != chip.fid:
+                    continue
+                flag = rows.loc[item.fid]
+                proposal = _proposal_of(flag)
+                if not item.reviewed:
+                    _mark(con, flag, True, annotator)
+                    flags_reviewed += 1
+                    if snap.position == (FLAGS_LAYER, item.fid):
+                        _clear_position(con)
+                if proposal is not None and not (item.fix_applied or item.rejected):
+                    if item.reviewed:
+                        _mark(con, flag, True, _or_none(flag["annotator"]))
+                    proposals_rejected += proposals.reject(con, item.fid, proposal)
             con.execute(
-                f'UPDATE "{CHIPS_LAYER}" SET reviewed = 0, annotator = ? '
-                "WHERE fid = ?",
+                f'UPDATE "{CHIPS_LAYER}" SET reviewed = 1, annotator = ? WHERE fid = ?',
                 (annotator, chip.fid),
             )
-            _store_layer_position(con, CHIPS_LAYER, chip.fid)
-        return ChipReview(
-            chip_fid=chip.fid,
-            chip=chip.chip,
-            reviewed=False,
-            flags_reviewed=0,
-            proposals_rejected=0,
-        )
-
-    pending = [
-        item
-        for item in snap.queue()
-        if item.chip_fid == chip.fid and not item.reviewed
-    ]
-    flags_df = (
-        pyogrio.read_dataframe(
-            gpkg,
-            layer=FLAGS_LAYER,
-            read_geometry=False,
-            fid_as_index=True,
-            columns=["proposal_fid"],
-        )
-        if pending
-        else None
-    )
-    fixed, rejected = _logged_fixes(gpkg) if pending else (set(), set())
-    proposals_rejected = 0
-    with _writing(gpkg) as con:
-        ensure_review_tables(con)
-        for item in pending:
+        else:
             con.execute(
-                f'UPDATE "{FLAGS_LAYER}" SET reviewed = 1, annotator = ? '
-                "WHERE fid = ?",
-                (annotator, item.fid),
+                f'UPDATE "{CHIPS_LAYER}" SET reviewed = 0 WHERE fid = ?', (chip.fid,)
             )
-            proposal = _proposal_of(flags_df.loc[item.fid])
-            if (
-                proposal is not None
-                and item.fid not in fixed
-                and item.fid not in rejected
-                and proposals.reject(con, item.fid, proposal)
-            ):
-                proposals_rejected += 1
-        con.execute(
-            f'UPDATE "{CHIPS_LAYER}" SET reviewed = 1, annotator = ? WHERE fid = ?',
-            (annotator, chip.fid),
-        )
         _store_layer_position(con, CHIPS_LAYER, chip.fid)
-        if snap.position is not None and snap.position[1] in {i.fid for i in pending}:
-            _clear_position(con, FLAGS_LAYER)
     return ChipReview(
         chip_fid=chip.fid,
         chip=chip.chip,
-        reviewed=True,
-        flags_reviewed=len(pending),
+        reviewed=bool(reviewed),
+        flags_reviewed=flags_reviewed,
         proposals_rejected=proposals_rejected,
     )
 
@@ -711,14 +681,17 @@ def select_flag(
     queue_filter: QueueFilter | None = None,
     *,
     chip_order: str = DEFAULT_CHIP_ORDER,
+    include_filtered: bool = False,
 ) -> FlagItem:
-    """Make the listed flag with ``fid`` (proposal or plain flag) the current
-    flag and store it as the position. Refuses a flag not in the (filtered)
-    list."""
-    queue = snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
-    item = next((i for i in queue if i.fid == fid), None)
+    """Store the selected flag. An explicit search can select any flag."""
+    snap = snapshot(gpkg, chip_order=chip_order)
+    item = next((i for i in snap.items if i.fid == fid), None)
     if item is None:
-        raise ValueError(f"no flag with fid {fid} in this list")
+        raise ValueError(f"{gpkg} has no flag with fid {fid}")
+    if not include_filtered and item not in snap.queue(queue_filter):
+        raise ValueError(
+            f"Flag #{fid} is outside the list. Its detector is hidden, or a filter leaves it out."
+        )
     _store_position(gpkg, item)
     return item
 
@@ -847,7 +820,9 @@ def _store_layer_position(con, layer: str, fid: int):
     )
 
 
-def apply_fix(gpkg, fid: int, *, annotator: str) -> tuple[int, ...]:
+def apply_fix(
+    gpkg, fid: int, *, annotator: str, record: review_history.Recording | None = None
+) -> tuple[int, ...]:
     """Apply flag ``fid``'s fix and mark it reviewed, with the annotator.
     Returns the labels fids the fix deleted.
 
@@ -869,8 +844,8 @@ def apply_fix(gpkg, fid: int, *, annotator: str) -> tuple[int, ...]:
     On a proposal it accepts the proposed row (see ``proposals``), first
     undoing a Reject. Any other flag is only marked reviewed.
 
-    A flag whose fix is applied already changes nothing. Refuses a flag
-    changed since it was read (``FlagChangedSinceRead``), and an
+    A flag whose fix is applied already is marked reviewed if it was unmarked.
+    Refuses a flag changed since it was read (``FlagChangedSinceRead``), and an
     ``additional_reference_road`` flag with no proposal and no ``added`` or
     ``modified`` label row inside its area (``NoRoadDrawn``), because nothing
     would fix it.
@@ -879,14 +854,20 @@ def apply_fix(gpkg, fid: int, *, annotator: str) -> tuple[int, ...]:
     flag = _read_flag(gpkg, fid)
     fixed, rejected = _logged_fixes(gpkg, fid)
     if fid in fixed:
+        if _is_set(flag["reviewed"]):
+            return ()
+        with _writing(gpkg, record=record) as con:
+            _mark(con, flag, True, annotator)
+            _clear_position(con)
         return ()
     proposal = _proposal_of(flag)
     if flag["type"] == "additional_reference_road" and proposal is None:
         _check_road_drawn(gpkg, flag)
     deletes = flag["type"] in DELETING_FLAG_TYPES
     deleted = _rows_to_delete(gpkg, flag, held=True) if deletes else []
-    with _writing(gpkg) as con:
+    with _writing(gpkg, record=record) as con:
         _mark(con, flag, True, annotator)
+        _clear_position(con)
         deleted = [
             row
             for row in deleted
@@ -899,10 +880,13 @@ def apply_fix(gpkg, fid: int, *, annotator: str) -> tuple[int, ...]:
     return tuple(deleted)
 
 
-def reject(gpkg, fid: int, *, annotator: str):
+def reject(
+    gpkg, fid: int, *, annotator: str, record: review_history.Recording | None = None
+):
     """Reject proposal ``fid``: remove its proposed row and mark it reviewed,
     with the annotator, first undoing an Apply fix. A proposal rejected
-    already changes nothing. Refuses a flag that is not a proposal."""
+    already is marked reviewed if it was unmarked. Refuses a flag that is not
+    a proposal."""
     annotator = _checked_annotator(annotator)
     flag = _read_flag(gpkg, fid)
     proposal = _proposal_of(flag)
@@ -912,25 +896,38 @@ def reject(gpkg, fid: int, *, annotator: str):
             "Mark it reviewed (V) instead."
         )
     fixed, rejected = _logged_fixes(gpkg, fid)
-    if fid in rejected:
+    if fid in rejected and _is_set(flag["reviewed"]):
         return
-    with _writing(gpkg) as con:
+    with _writing(gpkg, record=record) as con:
         _mark(con, flag, True, annotator)
+        _clear_position(con)
+        if fid in rejected:
+            return
         if fid in fixed:
             proposals.undo(con, fid, flag["type"])
         proposals.reject(con, fid, proposal)
 
 
-def set_reviewed(gpkg, fid: int, reviewed: bool, *, annotator: str):
+def set_reviewed(
+    gpkg,
+    fid: int,
+    reviewed: bool,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+):
     """Mark flag ``fid`` reviewed, or not, with the annotator. Changes no
     label: a fix applied stays applied."""
     annotator = _checked_annotator(annotator)
     flag = _read_flag(gpkg, fid)
-    with _writing(gpkg) as con:
+    with _writing(gpkg, record=record) as con:
         _mark(con, flag, bool(reviewed), annotator)
+        _clear_position(con)
 
 
-def undo_fix(gpkg, fid: int, *, annotator: str):
+def undo_fix(
+    gpkg, fid: int, *, annotator: str, record: review_history.Recording | None = None
+):
     """Put back what Apply fix or Reject did to the labels for flag ``fid``,
     as the logs have it, leaving whatever changed since as it is. The flag
     keeps its ``reviewed`` and takes the annotator.
@@ -947,16 +944,16 @@ def undo_fix(gpkg, fid: int, *, annotator: str):
     fixed, rejected = _logged_fixes(gpkg, fid)
     if fid not in fixed | rejected:
         raise NoFixToUndo(fid)
-    with _writing(gpkg) as con:
+    with _writing(gpkg, record=record) as con:
         _mark(con, flag, _is_set(flag["reviewed"]), annotator)
+        _clear_position(con)
         _undo_deletions(con, fid, flag["type"])
         proposals.undo(con, fid, flag["type"])
 
 
-def _mark(con, flag, reviewed: bool, annotator: str):
+def _mark(con, flag, reviewed: bool, annotator: str | None):
     """Write ``reviewed`` and the annotator on ``flag``, unless someone
-    changed either since it was read (``FlagChangedSinceRead``), and clear
-    the stored flag position."""
+    changed either since it was read (``FlagChangedSinceRead``)."""
     fid = int(flag.name)
     written = con.execute(
         f'UPDATE "{FLAGS_LAYER}" SET reviewed = ?, annotator = ? '
@@ -971,7 +968,6 @@ def _mark(con, flag, reviewed: bool, annotator: str):
     ).rowcount
     if not written:
         raise FlagChangedSinceRead(fid)
-    _clear_position(con)
 
 
 def _proposal_of(flag) -> int | None:
@@ -1241,10 +1237,12 @@ def ensure_review_tables(con):
         )
 
 
+def _read_flags(gpkg, **kwargs):
+    return pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, fid_as_index=True, **kwargs)
+
+
 def _read_flag(gpkg, fid):
-    flags = pyogrio.read_dataframe(
-        gpkg, layer=FLAGS_LAYER, fid_as_index=True, where=f"fid = {int(fid)}"
-    )
+    flags = _read_flags(gpkg, where=f"fid = {int(fid)}")
     if flags.empty:
         raise ValueError(f"{gpkg} has no flag with fid {fid}")
     return flags.iloc[0]
@@ -1286,7 +1284,13 @@ def _rows_to_delete(gpkg, flag, *, held: bool = False) -> list[int]:
     return [int(f) for f in named[live].index]
 
 
-def copy_reference(gpkg, reference_fids, *, annotator: str) -> tuple[int, ...]:
+def copy_reference(
+    gpkg,
+    reference_fids,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+) -> tuple[int, ...]:
     """Copy reference roads ``reference_fids`` whole from ``<zone>_reference.gpkg``
     into ``gpkg``'s ``labels`` as ``added`` rows with reason
     ``additional_reference_road``.
@@ -1304,7 +1308,7 @@ def copy_reference(gpkg, reference_fids, *, annotator: str) -> tuple[int, ...]:
     if len(set(fids)) != len(fids):
         raise ValueError(f"Duplicate reference road fid in {fids}")
 
-    label_base = package_label_base(gpkg) or "cdngi"
+    label_base = package_label_base(gpkg)
     if label_base not in LABEL_BASES:
         raise ValueError(f"{gpkg}: unknown label_base {label_base!r}")
     data_source = reference_of(label_base)
@@ -1340,7 +1344,7 @@ def copy_reference(gpkg, reference_fids, *, annotator: str) -> tuple[int, ...]:
         road_class, scale_class, buf = reference_label_class(label_base, ref_class)
         prepared.append((ref_fid, line, road_class, scale_class, buf))
 
-    with _writing(gpkg) as con:
+    with _writing(gpkg, record=record) as con:
         ensure_review_tables(con)
         placeholders = ", ".join("?" * len(fids))
         already = [
@@ -1389,12 +1393,18 @@ def _checked_annotator(annotator) -> str:
 
 
 @contextmanager
-def _writing(gpkg):
-    """A plain SQLite connection to ``gpkg`` in one transaction, committed on
-    success and rolled back on error."""
+def _writing(gpkg, *, record: review_history.Recording | None = None):
+    """Write in one transaction. Capture row changes before committing."""
+    change = None
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
+        con.execute("BEGIN IMMEDIATE")
+        before = review_history.read_rows(con) if record is not None else None
         yield con
+        if before is not None:
+            change = review_history.change(before, review_history.read_rows(con))
+    if record is not None:
+        record.change = change
 
 
 def _or_none(value):

@@ -17,10 +17,9 @@ KIND_WORDS = {
     "tile": None,
 }
 
-# The feature a report line is about, before the colon: "label fid 12:",
-# "tile fid 3:" or "raw_id 7:". Numbers later in such a line (a raw_id the
-# row was split from, the coordinates it lies at) are not what it names.
-REPORT_SUBJECT = re.compile(r"\b(label fid|tile fid|raw_id) (\d+):")
+# Report lines identify their subject, and split reports also name label fids.
+REPORT_SUBJECT = re.compile(r"\b(label fid|flag fid|tile fid|raw_id) (\d+):")
+REPORT_SPLIT_FIDS = re.compile(r"\bfids (\d+(?:(?:,\s*| and )\d+)*)")
 
 
 def parse(text: str) -> list[tuple[str, int]]:
@@ -37,7 +36,12 @@ def _line(line: str) -> list[tuple[str, int]]:
     subject = REPORT_SUBJECT.search(line)
     if subject is not None:
         kind = KIND_WORDS[subject.group(1).split()[0]]
-        return [] if kind is None else [(kind, int(subject.group(2)))]
+        if kind is None:
+            return []
+        pairs = [(kind, int(subject.group(2)))]
+        for group in REPORT_SPLIT_FIDS.findall(line[subject.end() :]):
+            pairs.extend(("label", int(fid)) for fid in re.findall(r"\d+", group))
+        return pairs
     # A typed list: a kind word names the numbers after it, until the next
     # one, and numbers before any kind word are labels. Other words are skipped.
     pairs, kind = [], "label"

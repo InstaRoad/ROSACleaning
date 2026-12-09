@@ -17,7 +17,7 @@ from qgis.core import (
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
-from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent
+from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent, QgsMapTool
 from qgis.PyQt.QtCore import QPoint, QSize, Qt
 from qgis.PyQt.QtGui import QColor, QMouseEvent
 from qgis.PyQt.QtTest import QTest
@@ -1258,6 +1258,34 @@ def test_a_flag_found_by_search_becomes_the_selected_flag(
     assert selected(project, *FLAG_LAYERS) == [fid]
 
 
+def test_search_activates_a_flag_excluded_from_the_list(project, zone, panel, qgis_app):
+    fid = last_flag(panel)
+    panel.find("flag", fid)
+    panel.act("V")
+    panel.hide_reviewed.setChecked(True)
+    panel.refresh()
+    assert panel.state["item"]["fid"] != fid
+    assert fid not in [entry[0] for entry in panel.state["items"]]
+
+    point_layer = next(
+        project.mapLayer(layer_id)
+        for layer_id in FLAG_LAYERS
+        if any(
+            feature.id() == fid for feature in project.mapLayer(layer_id).getFeatures()
+        )
+    )
+    point_layer.selectByIds([fid])
+    assert "Its detector is hidden, or a filter leaves it out" in panel.message.text()
+    assert panel.state["item"]["fid"] != fid
+
+    search(panel, qgis_app, f"flag {fid}")
+    assert panel.state["item"]["fid"] == fid
+    assert selected(project, *FLAG_LAYERS) == [fid]
+    assert panel.jump.currentIndex() == -1
+    panel.act("V")
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", fid) == [(0,)]
+
+
 def test_a_pasted_report_list_steps_forward_and_back_and_shows_its_place(
     project, zone, canvas, panel, qgis_app
 ):
@@ -1265,33 +1293,39 @@ def test_a_pasted_report_list_steps_forward_and_back_and_shows_its_place(
     ((raw_fid, raw_id),) = stored(
         zone, "SELECT fid, raw_id FROM raw_labels ORDER BY fid DESC LIMIT 1"
     )
+    ((split_piece,),) = stored(zone, "SELECT min(fid) FROM labels")
     flag = last_flag(panel)
     # The lines as migrate-zones and check-zones print them, and typed ones.
     panel.paste.setPlainText(
         f"Not ready {zone.name}: label fid {label}: deleted row with reason "
         "'gap', which deleted rows do not allow (at 123.4, 567.8)\n"
-        f"    - raw_id {raw_id}: removed raw road: no row left in labels\n"
+        f"    - raw_id {raw_id}: split pieces overlap: fids {label} and {split_piece} share 2.0 m of it\n"
         f"flag {flag}\n"
         "tile fid 3: tile status differs from the rebuild\n"
     )
     QTest.mouseClick(panel.load_list, Qt.MouseButton.LeftButton)
     qgis_app.processEvents()
-    assert panel.fid_place.text() == f"1 of 3: label {label}"
+    assert panel.fid_place.text() == f"1 of 4: label {label}"
     assert selected(project, LABELS) == [label]
 
     QTest.mouseClick(panel.list_buttons["next"], Qt.MouseButton.LeftButton)
-    assert panel.fid_place.text() == f"2 of 3: raw {raw_id}"
+    assert panel.fid_place.text() == f"2 of 4: raw {raw_id}"
     assert selected(project, RAW_LABELS) == [raw_fid]
     panel.list_buttons["next"].click()
-    assert panel.fid_place.text() == f"3 of 3: flag {flag}"
+    assert panel.fid_place.text() == f"3 of 4: label {split_piece}"
+    assert selected(project, LABELS) == [split_piece]
+    panel.list_buttons["next"].click()
+    assert panel.fid_place.text() == f"4 of 4: flag {flag}"
     assert panel.state["item"]["fid"] == flag
     assert not panel.list_buttons["next"].isEnabled()
     panel.list_buttons["previous"].click()
-    assert panel.fid_place.text() == f"2 of 3: raw {raw_id}"
+    assert panel.fid_place.text() == f"3 of 4: label {split_piece}"
+    panel.list_buttons["previous"].click()
+    assert panel.fid_place.text() == f"2 of 4: raw {raw_id}"
 
     # Kept across queue moves, dropped on clear and on a zone change.
     panel.refresh()
-    assert panel.fid_place.text() == f"2 of 3: raw {raw_id}"
+    assert panel.fid_place.text() == f"2 of 4: raw {raw_id}"
     panel.clear_list.click()
     assert panel.fid_place.text() == "" and panel.paste.toPlainText() == ""
     assert not panel.list_buttons["next"].isEnabled()
@@ -1446,6 +1480,54 @@ def trigger_menu(canvas, point: QgsPointXY, label: str, qgis_app):
     qgis_app.processEvents()
 
 
+def test_right_click_uses_the_identify_radius_and_the_nearest_flag(
+    project, canvas, panel, qgis_app, monkeypatch
+):
+    center = project.mapLayer(CHIPS).extent().center()
+    center = QgsPointXY(center.x() - 10000, center.y())
+    canvas.setExtent(
+        QgsRectangle(
+            center.x() - 300, center.y() - 300, center.x() + 300, center.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+
+    def add_flag(layer_id, geometry, key):
+        layer = project.mapLayer(layer_id)
+        feature = QgsFeature(layer.fields())
+        feature.setGeometry(geometry)
+        feature["flag_key"] = key
+        feature["type"] = "stub"
+        feature["detector"] = "stub"
+        feature["source"] = "labels"
+        feature["reviewed"] = False
+        ok, (added,) = layer.dataProvider().addFeatures([feature])
+        assert ok
+        return added.id()
+
+    x, y = center.x(), center.y()
+    nearest = add_flag(
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 50, y - 50, x + 50, y + 50)),
+        "test:near-area",
+    )
+    point = QgsPointXY(x + 64, y)
+    point_fid = add_flag(FLAG_POINTS, QgsGeometry.fromPointXY(point), "test:far-point")
+    add_flag(
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 80, y + 60, x - 75, y + 65)),
+        "test:far-area",
+    )
+    panel.refresh()
+
+    monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 90.0)
+    assert f"Select flag #{nearest}" in menu_labels(context_menu_at(canvas, center))
+    assert f"Select flag #{point_fid}" in menu_labels(
+        context_menu_at(canvas, QgsPointXY(x + 135, y))
+    )
+    assert menu_labels(context_menu_at(canvas, QgsPointXY(x + 160, y))) == []
+
+
 def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving(
     project, zone, labels, canvas, window, panel, qgis_app
 ):
@@ -1505,8 +1587,8 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
     assert canvas.currentLayer() is labels
     assert menu_labels(context_menu_at(canvas, stub_pt)) == [
         f"Select flag #{stub_fid}",
-        "Apply fix",
-        "Mark reviewed",
+        "Apply fix (A)",
+        "Mark reviewed (V)",
         "Copy this road",
     ]
     trigger_menu(canvas, stub_pt, f"Select flag #{stub_fid}", qgis_app)
@@ -1514,40 +1596,44 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
     assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, stub_fid)
     assert canvas.extent() == view
 
-    trigger_menu(canvas, stub_pt, "Mark reviewed", qgis_app)
+    trigger_menu(canvas, stub_pt, "Mark reviewed (V)", qgis_app)
     assert panel.state["item"]["fid"] == stub_fid
     assert panel.state["item"]["reviewed"] is True
     assert canvas.extent() == view
     assert menu_labels(context_menu_at(canvas, stub_pt)) == [
         f"Select flag #{stub_fid}",
-        "Apply fix",
-        "Unmark reviewed",
+        "Apply fix (A)",
+        "Unmark reviewed (V)",
         "Copy this road",
     ]
-    trigger_menu(canvas, stub_pt, "Unmark reviewed", qgis_app)
+    trigger_menu(canvas, stub_pt, "Unmark reviewed (V)", qgis_app)
     assert panel.state["item"]["reviewed"] is False
     assert canvas.extent() == view
 
-    trigger_menu(canvas, stub_pt, "Apply fix", qgis_app)
+    panel.hide_reviewed.setChecked(True)
+    view = center_on(stub_pt)
+    trigger_menu(canvas, stub_pt, "Apply fix (A)", qgis_app)
     assert panel.state["item"]["fid"] == stub_fid
     assert panel.state["item"]["reviewed"] is True
     assert panel.state["item"]["fix_applied"] is True
+    assert stub_fid not in [entry[0] for entry in panel.state["items"]]
     assert canvas.extent() == view
+    panel.hide_reviewed.setChecked(False)
 
     # Area flag: Select flag #N, Apply fix, Mark reviewed.
     view = center_on(area_pt)
     assert canvas.currentLayer() is labels
     assert menu_labels(context_menu_at(canvas, area_pt)) == [
         f"Select flag #{area_fid}",
-        "Apply fix",
-        "Mark reviewed",
+        "Apply fix (A)",
+        "Mark reviewed (V)",
     ]
     trigger_menu(canvas, area_pt, f"Select flag #{area_fid}", qgis_app)
     assert panel.state["item"]["fid"] == area_fid
     assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, area_fid)
     assert canvas.extent() == view
 
-    trigger_menu(canvas, area_pt, "Apply fix", qgis_app)
+    trigger_menu(canvas, area_pt, "Apply fix (A)", qgis_app)
     assert panel.state["item"]["fid"] == area_fid
     assert panel.state["item"]["fix_applied"] is True
     assert canvas.extent() == view
@@ -1557,25 +1643,25 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
     assert canvas.currentLayer() is labels
     assert menu_labels(context_menu_at(canvas, proposal_pt)) == [
         f"Select flag #{proposal_fid}",
-        "Apply fix",
-        "Reject",
-        "Mark reviewed",
+        "Apply fix (A)",
+        "Reject (X)",
+        "Mark reviewed (V)",
         "Copy this road",
     ]
-    trigger_menu(canvas, proposal_pt, "Reject", qgis_app)
+    trigger_menu(canvas, proposal_pt, "Reject (X)", qgis_app)
     assert panel.state["item"]["fid"] == proposal_fid
     assert panel.state["item"]["rejected"] is True
     assert stored(zone, "SELECT status FROM labels WHERE fid = ?", proposal_row) == []
     assert labels.selectedFeatureIds() == []
     assert canvas.extent() == view
 
-    trigger_menu(canvas, proposal_pt, "Apply fix", qgis_app)
+    trigger_menu(canvas, proposal_pt, "Apply fix (A)", qgis_app)
     assert panel.state["item"]["fid"] == proposal_fid
     assert panel.state["item"]["fix_applied"] is True
     assert stored(zone, "SELECT status FROM labels WHERE fid = ?", proposal_row) == [
         ("added",)
     ]
-    assert labels.selectedFeatureIds() == [proposal_row]
+    assert labels.selectedFeatureIds() == []
     assert canvas.extent() == view
 
     # Empty space away from all flags adds no entries.
@@ -1611,6 +1697,12 @@ def test_o_key_and_button_copy_selected_reference_roads_and_refuse_repeat(
     before_count = labels.featureCount()
     before_view = canvas.extent()
     before_item = panel.state["item"]
+    picked = next(
+        feature.id()
+        for feature in labels.getFeatures()
+        if feature.id() not in panel.state["roads"]
+    )
+    labels.selectByIds([picked])
 
     # Pressing O with nothing selected on Reference roads refuses and writes nothing.
     reference.removeSelection()
@@ -1645,6 +1737,11 @@ def test_o_key_and_button_copy_selected_reference_roads_and_refuse_repeat(
     assert labels.featureCount() == before_count + 2
     assert canvas.extent() == before_view
     assert panel.state["item"] == before_item
+    assert labels.selectedFeatureIds() == [picked]
+
+    panel.chip_key("]")
+    assert panel.state["item"]["fid"] == before_item["fid"]
+    assert labels.selectedFeatureIds() == [picked]
 
     copied_rows = stored(
         zone,

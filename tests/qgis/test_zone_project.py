@@ -403,7 +403,7 @@ def test_chips_layer_has_dashed_outline_number_labels_and_green_reviewed_fill(pr
     fields = field_info(chips)
     assert (fields["reviewed"]["widget"], fields["reviewed"]["editable"]) == (
         "CheckBox",
-        True,
+        False,
     )
     reviewed_idx = chips.fields().indexOf("reviewed")
     assert chips.defaultValueDefinition(reviewed_idx).expression() == "false"

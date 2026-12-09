@@ -22,7 +22,7 @@ from qgis.core import (
     QgsRectangle,
     QgsVectorLayer,
 )
-from qgis.gui import QgsHighlight
+from qgis.gui import QgsHighlight, QgsMapTool
 from qgis.PyQt.QtGui import QColor
 
 # Layer ids the packager writes into every zone project (``qgis_project``).
@@ -306,10 +306,26 @@ class Zone:
             canvas.setExtent(self._on_canvas(canvas, extent.buffered(margin)))
         canvas.refresh()
 
+    def identify_radius(self, canvas, point: QgsPointXY) -> tuple[QgsPointXY, float]:
+        """Return the click and QGIS Identify radius in the zone's CRS."""
+        tolerance = QgsMapTool.searchRadiusMU(canvas)
+        settings = canvas.mapSettings()
+        canvas_crs = settings.destinationCrs()
+        if canvas_crs == self.crs:
+            return point, tolerance
+        transform = QgsCoordinateTransform(canvas_crs, self.crs, self.project)
+        bounds = QgsRectangle(
+            point.x() - tolerance,
+            point.y() - tolerance,
+            point.x() + tolerance,
+            point.y() + tolerance,
+        )
+        bounds = transform.transformBoundingBox(bounds)
+        return transform.transform(point), max(bounds.width(), bounds.height()) / 2
+
     def flag_at(self, point: QgsPointXY, tolerance: float) -> int | None:
-        """The fid of the flag under ``point``, in the zone's CRS: the nearest
-        point flag within ``tolerance``, else the smallest area flag within it.
-        None when no flag lies within ``tolerance``."""
+        """The fid of the nearest flag within the radius in the zone's CRS.
+        Equally near flags are ordered by fid."""
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(
             point.x() - tolerance,
@@ -317,23 +333,18 @@ class Zone:
             point.x() + tolerance,
             point.y() + tolerance,
         )
-
-        def within(layer_id):
+        request = QgsFeatureRequest().setFilterRect(near).setNoAttributes()
+        hits = []
+        for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
             if not isinstance(layer, QgsVectorLayer):
-                return []
-            request = QgsFeatureRequest().setFilterRect(near).setNoAttributes()
-            return [
-                f
-                for f in layer.getFeatures(request)
-                if f.hasGeometry() and f.geometry().distance(here) <= tolerance
-            ]
-
-        if points := within(FLAG_POINTS):
-            return min(points, key=lambda f: (f.geometry().distance(here), f.id())).id()
-        if areas := within(FLAG_AREAS):
-            return min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
-        return None
+                continue
+            for feature in layer.getFeatures(request):
+                if feature.hasGeometry():
+                    distance = feature.geometry().distance(here)
+                    if 0 <= distance <= tolerance:
+                        hits.append((distance, feature.id()))
+        return min(hits)[1] if hits else None
 
     def reference_at(self, point: QgsPointXY, tolerance: float) -> int | None:
         """The fid of the reference road nearest ``point``, in the zone's CRS,

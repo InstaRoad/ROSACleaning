@@ -616,7 +616,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     _field_config(ml, {
         "tile_fid": {"readonly": True},
         "chip": {"readonly": True},
-        "reviewed": {"widget": ("CheckBox", None), "default": ("false", False)},
+        "reviewed": {"readonly": True, "widget": ("CheckBox", None), "default": ("false", False)},
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
     })
     add(ml)

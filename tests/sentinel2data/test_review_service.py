@@ -288,6 +288,19 @@ def test_apply_fix_again_changes_nothing(zone):
     assert reviewed(zone, fid) == (True, "Thandi")
 
 
+@pytest.mark.parametrize("op", ["apply_fix", "reject"])
+def test_repeating_a_fix_or_rejection_marks_the_flag_reviewed_again(zone, op):
+    proposal = next(i for i in review.build_queue(zone) if i.is_proposal)
+    ask(zone, op, fid=proposal.fid, annotator="Thandi")
+    ask(zone, "mark_reviewed", fid=proposal.fid, reviewed=False, annotator="Thandi")
+    labels_before = read(zone, "labels")
+
+    ask(zone, op, fid=proposal.fid, annotator="Sipho")
+
+    assert reviewed(zone, proposal.fid) == (True, "Sipho")
+    assert_same_rows(read(zone, "labels"), labels_before)
+
+
 def test_apply_fix_on_a_flag_only_type_marks_it_reviewed_and_changes_no_label(zone):
     fid = flag_of_type(zone, "crossing").fid
     labels = read(zone, "labels")
@@ -630,6 +643,56 @@ def test_mark_chip_reviewed_reviews_unreviewed_flags_rejects_proposals_and_prese
         assert reviewed(zone, item.fid) == (False, None)
 
 
+def test_mark_chip_rejects_a_pending_proposal_whose_flag_was_reviewed(zone):
+    proposal = next(i for i in review.build_queue(zone) if i.is_proposal)
+    row = int(read(zone, "flags").loc[proposal.fid, "proposal_fid"])
+    ask(zone, "mark_reviewed", fid=proposal.fid, reviewed=True, annotator="Sipho")
+    assert read(zone, "labels").loc[row, "status"] == "proposed"
+
+    done = ask(
+        zone,
+        "set_chip_reviewed",
+        fid=proposal.chip_fid,
+        reviewed=True,
+        annotator="Thandi",
+    )
+
+    assert done["chip_review"]["proposals_rejected"] >= 1
+    assert row not in read(zone, "labels").index
+    assert reviewed(zone, proposal.fid) == (True, "Sipho")
+
+
+def test_mark_chip_rolls_back_if_a_flag_changes_between_read_and_write(
+    zone, zones, monkeypatch
+):
+    chip = review.chips(zone)[0].fid
+    first, second = add_flags_in(zone, chip, 2)
+    original = review._snapshot
+
+    def concurrent_change(*args, **kwargs):
+        snapshot = original(*args, **kwargs)
+        update_in_place(zones, "flags", "annotator", "Sipho", [second])
+        return snapshot
+
+    with monkeypatch.context() as patch:
+        patch.setattr(review, "_snapshot", concurrent_change)
+        response = handle(
+            {
+                "op": "set_chip_reviewed",
+                "gpkg": str(zone),
+                "fid": chip,
+                "reviewed": True,
+                "annotator": "Thandi",
+            }
+        )
+
+    assert response["error_type"] == "FlagChangedSinceRead"
+    assert str(second) in response["error"]
+    assert chip_state(zone, chip) == (False, None)
+    assert reviewed(zone, first) == (False, None)
+    assert reviewed(zone, second) == (False, "Sipho")
+
+
 def test_unmarking_a_chip_only_unmarks_the_chip(zone):
     proposal = next(i for i in review.build_queue(zone) if i.is_proposal)
     chip_fid = proposal.chip_fid
@@ -648,7 +711,7 @@ def test_unmarking_a_chip_only_unmarks_the_chip(zone):
         "flags_reviewed": 0,
         "proposals_rejected": 0,
     }
-    assert chip_state(zone, chip_fid) == (False, "Sipho")
+    assert chip_state(zone, chip_fid) == (False, "Thandi")
     assert answer["state"]["progress"]["chips_reviewed"] == 0
     assert_same_rows(read(zone, "flags"), flags_before)
     assert_same_rows(read(zone, "labels"), labels_before)
@@ -704,9 +767,7 @@ def test_flag_on_shared_chip_edge_belongs_to_the_first_chip_in_order(zone):
     assert reviewed(zone, fid) == (True, "Thandi")
 
 
-def test_flag_outside_all_chips_has_no_chip_and_stays_unreviewed_when_chips_are_reviewed(
-    zone,
-):
+def test_flag_outside_all_chips_belongs_to_the_nearest_chip(zone):
     tiles = read(zone, "tiles")
     dropped = tiles[tiles["status"] != "kept"].geometry.iloc[0]
     cx, cy = dropped.centroid.coords[0]
@@ -715,12 +776,18 @@ def test_flag_outside_all_chips_has_no_chip_and_stays_unreviewed_when_chips_are_
     )
 
     (item,) = [i for i in review.build_queue(zone) if i.fid == fid]
-    assert (item.chip_fid, item.chip) == (None, None)
+    chip_rows = read(zone, "chips")
+    distances = chip_rows.geometry.distance(shapely.Point(cx, cy))
+    assert distances.min() > 0
+    nearest = next(
+        c
+        for c in review.chips(zone, chip_order="rows")
+        if distances.loc[c.fid] == distances.min()
+    )
+    assert (item.chip_fid, item.chip) == (nearest.fid, nearest.chip)
 
-    for chip in review.chips(zone):
-        ask(zone, "set_chip_reviewed", fid=chip.fid, reviewed=True, annotator="Thandi")
-    assert reviewed(zone, fid) == (False, None)
-    assert review.current_item(zone).fid == fid
+    ask(zone, "set_chip_reviewed", fid=nearest.fid, reviewed=True, annotator="Thandi")
+    assert reviewed(zone, fid) == (True, "Thandi")
 
 
 def test_mark_chip_reviewed_leaves_hidden_detectors_flags_untouched(zones):
@@ -950,14 +1017,20 @@ def test_an_action_on_the_last_unreviewed_flag_goes_back_to_the_first_unreviewed
     assert answer["state"]["item"]["fid"] == listed[0]
 
 
-def test_an_action_with_stay_keeps_the_current_flag(zone):
+def test_an_action_with_stay_keeps_the_current_flag_even_when_reviewed_flags_are_hidden(
+    zone,
+):
     flag = flag_of_type(zone, "stub")
-    ask(zone, "select_flag", fid=flag.fid)
+    hide = {"hide_reviewed": True}
+    ask(zone, "select_flag", fid=flag.fid, filter=hide)
 
-    answer = ask(zone, "apply_fix", fid=flag.fid, annotator="Thandi", stay=True)
+    answer = ask(zone, "apply_fix", fid=flag.fid, annotator="Thandi", stay=True, filter=hide)
 
     assert answer["state"]["item"]["fid"] == flag.fid
     assert answer["state"]["item"]["reviewed"] is True
+    assert flag.fid not in [entry[0] for entry in answer["state"]["items"]]
+    refreshed = ask(zone, "state", active_fid=answer["state"]["active_fid"], filter=hide)
+    assert refreshed["state"]["item"]["fid"] == flag.fid
 
 
 def test_previous_and_next_flag_step_one_entry_and_stop_at_the_ends(zone):

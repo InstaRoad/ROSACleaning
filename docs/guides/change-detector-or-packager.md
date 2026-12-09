@@ -105,7 +105,7 @@ python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 
 Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone either of whose GeoPackages has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1. It also refuses a zone folder with no `label_base` file.
 
-It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`. A zone packaged before KEL-100 is version 2, with the old reason list. A zone packaged before KEL-110 is version 3, with a `basemap` file where the current code reads `label_base`. None of these projects can be rewritten. [Migrate](migrate-zones.md) such zones to the current version instead, once version 4 is finished. The migration writes a new project.
+It also refuses a zone of another package version. A zone packaged before 2026-12-02 is package version 1, with `defect` where the current project expects `reason`. A zone packaged before KEL-100 is version 2, with the old reason list. A zone packaged before KEL-110 is version 3, with a `basemap` file where the current code reads `label_base`. None of these projects can be rewritten. [Migrate](migrate-zones.md) such zones to the current version. The migration writes a new project.
 
 ## Tune a detector
 
@@ -165,7 +165,7 @@ A detector is a function that reads one zone and the config and returns its flag
 
 5. **Register it** in `DETECTORS` at the end of `detectors.py`. The registry key must match the `DetectorConfig` field. The same name is the detector's config section and the `detector` field of its flags.
 
-6. **Add a new flag type, if it has one.** Add the type to `FLAG_TYPES` in `contract.py`. Add its style to `FLAG_TYPE_STYLES` in `qgis_project.py`, with `Point` or `Polygon` to pick the flag layer. The module fails to import if a type has no style. If `real` on the flag should delete roads, add the type to `DELETING_FLAG_TYPES` in `review.py`, and to `LABEL_REASONS["deleted"]` in `contract.py` if it is not there yet. If it is an area that should delete only the rows inside it, add it to `AREA_DELETING_FLAG_TYPES` too.
+6. **Add a new flag type, if it has one.** Add the type to `FLAG_TYPES` in `contract.py`. Add its style to `FLAG_TYPE_STYLES` in `qgis_project.py`, with `Point` or `Polygon` to pick the flag layer. The module fails to import if a type has no style. If **Apply fix** on the flag should delete roads, add the type to `DELETING_FLAG_TYPES` in `review.py`, and to `LABEL_REASONS["deleted"]` in `contract.py` if it is not there yet. If it is an area that should delete only the rows inside it, add it to `AREA_DELETING_FLAG_TYPES` too.
 
 7. **Write the tests.** Test the detector end to end on the built synthetic zone, as `tests/sentinel2data/test_geometry_detectors.py` does. Check that two runs with the same config leave the flags unchanged.
 

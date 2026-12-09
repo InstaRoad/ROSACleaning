@@ -10,7 +10,7 @@ from contextlib import closing
 
 import pytest
 
-from sentinel2data.cleaning import review
+from sentinel2data.cleaning import gpkg_geometry, review, review_history
 from sentinel2data.cleaning.review_service import Service
 from tests.sentinel2data.test_copy_reference import reference_roads
 from tests.sentinel2data.test_detect import gpkg, run_detect, update_in_place
@@ -264,3 +264,65 @@ def test_a_redo_after_a_hand_edit_is_refused_naming_the_rows(zone, zones, servic
 
     assert f"flag {stub}" in answer["error"]
     assert dump(zone) == edited
+
+
+def try_edit(zone, fid):
+    with closing(sqlite3.connect(zone, timeout=0)) as other, other:
+        gpkg_geometry.register_rtree_functions(other)
+        other.execute("UPDATE flags SET annotator = 'Hand edit' WHERE fid = ?", (fid,))
+
+
+def test_history_records_only_writes_from_the_actions_transaction(
+    zone, service, monkeypatch
+):
+    fid = flag_of_type(zone, "stub").fid
+    other = proposal(zone).fid
+    original = review_history.read_rows
+    calls = []
+
+    def read_rows(con):
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            try_edit(zone, other)
+        calls.append(con)
+        return original(con)
+
+    monkeypatch.setattr(review_history, "read_rows", read_rows)
+    ask(zone, "mark_reviewed", service, fid=fid, reviewed=True, annotator="Thandi")
+    assert len(calls) == 2 and calls[0] is calls[1]
+    try_edit(zone, other)
+
+    ask(zone, "undo", service)
+
+    with closing(sqlite3.connect(zone)) as con:
+        stored = dict(con.execute("SELECT fid, annotator FROM flags"))
+    assert stored[fid] is None
+    assert stored[other] == "Hand edit"
+
+
+@pytest.mark.parametrize("op", ["undo", "redo"])
+def test_history_checks_and_writes_rows_in_one_transaction(
+    zone, service, monkeypatch, op
+):
+    fid = flag_of_type(zone, "stub").fid
+    ask(zone, "mark_reviewed", service, fid=fid, reviewed=True, annotator="Thandi")
+    if op == "redo":
+        ask(zone, "undo", service)
+    original = review_history._current
+    checks = []
+
+    def current(con, columns, row):
+        image = original(con, columns, row)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            try_edit(zone, fid)
+        checks.append(row.fid)
+        return image
+
+    monkeypatch.setattr(review_history, "_current", current)
+    ask(zone, op, service)
+
+    assert checks == [fid]
+    with closing(sqlite3.connect(zone)) as con:
+        stored = con.execute(
+            "SELECT annotator FROM flags WHERE fid = ?", (fid,)
+        ).fetchone()
+    assert stored == ("Thandi" if op == "redo" else None,)

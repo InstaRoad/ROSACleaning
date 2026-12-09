@@ -3,6 +3,8 @@ for copying selected reference roads into labels, on both a CDNGI-base zone
 (Overture reference) and an Overture-base zone (CDNGI reference)."""
 
 import shutil
+import sqlite3
+from contextlib import closing
 
 import pandas as pd
 import pyogrio
@@ -186,6 +188,19 @@ def test_copy_reference_refuses_bad_requests_without_writing(zone, kwargs):
     answer = refused(zone, "copy_reference", **kwargs)
     assert answer["error_type"] == "ValueError"
     assert "unknown op" not in answer["error"]
+
+
+def test_copy_reference_refuses_package_without_label_base(zone):
+    ref_fid = int(reference_roads(zone).index[0])
+    with closing(sqlite3.connect(zone)) as con, con:
+        con.execute("ALTER TABLE package_metadata DROP COLUMN label_base")
+
+    response = refused(
+        zone, "copy_reference", reference_fids=[ref_fid], annotator="Thandi"
+    )
+
+    assert response["error_type"] == "ValueError"
+    assert "label_base" in response["error"]
 
 
 def test_copied_reference_roads_count_as_work_pass_check_zones_and_migrate_cleanly(

@@ -78,24 +78,27 @@ class ChangedByHand(Exception):
         )
 
 
-def read_rows(gpkg) -> Rows:
-    """Every row of ``TABLES``, a table not yet created read as empty."""
-    with closing(sqlite3.connect(gpkg)) as con:
-        present = {
-            n
-            for (n,) in con.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
-        }
-        rows: Rows = {}
-        for table in TABLES:
-            if table not in present:
-                rows[table] = ((), {})
-                continue
-            cursor = con.execute(f'SELECT * FROM "{table}"')
-            columns = tuple(d[0] for d in cursor.description)
-            fid_at = columns.index("fid")
-            rows[table] = (columns, {r[fid_at]: r for r in cursor})
+@dataclass
+class Recording:
+    """The row changes from one committed review-core write."""
+
+    change: Change | None = None
+
+
+def read_rows(con: sqlite3.Connection) -> Rows:
+    """Every row of ``TABLES`` in the current transaction."""
+    present = {
+        n for (n,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    rows: Rows = {}
+    for table in TABLES:
+        if table not in present:
+            rows[table] = ((), {})
+            continue
+        cursor = con.execute(f'SELECT * FROM "{table}"')
+        columns = tuple(d[0] for d in cursor.description)
+        fid_at = columns.index("fid")
+        rows[table] = (columns, {r[fid_at]: r for r in cursor})
     return rows
 
 
@@ -132,6 +135,7 @@ def redo(gpkg, done: Change, what: str):
 def _put(gpkg, done: Change, back: bool, what: str):
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
+        con.execute("BEGIN IMMEDIATE")
         moved = [
             row
             for row in done.rows

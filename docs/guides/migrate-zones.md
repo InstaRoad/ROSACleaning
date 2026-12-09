@@ -46,10 +46,11 @@ For each version with old work, the command:
 2. Brings the old package up to the current package version, one version at a time:
     - From version 1 to 2, it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
     - From version 2 to 3, it renames `temporally_added` to `identified_satellite_road`, `temporally_removed` to `identified_satellite_no_road`, and each `*_overture_road` reason and flag type to its `*_reference_road` form. It rewrites the flag keys and the review logs to match.
+    - From version 3 to 4, it replaces flag decisions with a reviewed checkbox. `real` and `not_defect` become reviewed. `pending` and `needs_qgis` become unreviewed. Each reviewed kept tile marks all 16 of its chips reviewed with the tile's annotator. Tile notes are dropped.
     - From a flat package of any version, it renames the `overture` detector and flag source to `reference`, and rewrites the flag keys to match.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
 4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no reviewed flag names.
-5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every reviewed flag with its fid. A flag from before package version 4 has a decision instead: `real` and `not_defect` become reviewed, `pending` and `needs_qgis` do not.
+5. Copies the label rows and reviewed flags with their fids. It also copies chip review by tile ID and chip number.
 6. Runs `detect` on both versions, so new proposals get new fids.
 7. Keeps each reviewed flag that `detect` found again, with its annotator and the log that lets the review panel undo its fix. It drops the other reviewed flags and lists them in the summary.
 
