@@ -127,7 +127,7 @@ MAP_THEMES = {
     "Sentinel-2 RGB": (*REVIEW_LAYERS, "s2_rgb"),
     "NGI aerial": (*REVIEW_LAYERS, "ngi_aerial"),
     "Sentinel-2 false colour": (*REVIEW_LAYERS, "s2_false_colour"),
-    FINAL_PREVIEW: ("labels_preview", "s2_rgb"),
+    FINAL_PREVIEW: ("final_preview", "s2_rgb"),
 }
 # The theme the project opens as.
 START_THEME = "NGI aerial"
@@ -554,8 +554,11 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     add(ml)
 
     # Final preview: the rows that ship, as wide as their training masks.
+    # Its id cannot be "labels_preview": QGIS's map renderer caches each
+    # layer's preview image under "<layer_id>_preview", which would collide
+    # with "rosa_zone_labels" + "_preview".
     shipped = ", ".join(f"'{st}'" for st in ROAD_STATUSES)
-    ml = _vector_layer(layers, layer_id="labels_preview", name=FINAL_PREVIEW, crs=crs, geometry="Line",
+    ml = _vector_layer(layers, layer_id="final_preview", name=FINAL_PREVIEW, crs=crs, geometry="Line",
                        wkb_type="LineString", read_only=True,
                        source=f'{gpkg_src}|layername={LABELS_LAYER}|subset="status" IN ({shipped})')
     _single(ml, _preview_symbol)
@@ -633,7 +636,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     add(_raster_layer(layers, layer_id="ngi_aerial", name="NGI aerial", source=xyz,
                       provider="wms", crs=CRS.from_epsg(3857)))
 
-    _snapping(root, ["labels", "raw_labels"], ["reference", "labels_preview", "chips"])
+    _snapping(root, ["labels", "raw_labels"], ["reference", "final_preview", "chips"])
     _map_themes(root)
 
     lo = _el(root, "layerorder")

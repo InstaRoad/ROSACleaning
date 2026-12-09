@@ -128,7 +128,7 @@ Keys `1` to `4` and the **View** buttons switch the map between four views. Each
 | `3` | **Sentinel-2 false colour** | The same layers over the Sentinel-2 image with NIR shown as red |
 | `4` | **Final preview** | Only the roads that will ship, over Sentinel-2 RGB |
 
-**Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It shows saved edits only, so it shows a hand edit after the next action or after you save the layer.
+**Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It draws as soon as you pick it, at the same place on the map. It shows saved edits only. A hand edit shows after you save the Labels layer or after the panel's next action. Your unsaved edits stay unsaved when you open it.
 
 ### Show or hide roads and flags
 

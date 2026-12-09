@@ -14,13 +14,19 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsFieldConstraints,
     QgsGeometry,
+    QgsLayerTreeModel,
     QgsMapLayerType,
+    QgsMapRendererParallelJob,
+    QgsMapSettings,
     QgsPointXY,
     QgsProject,
+    QgsRectangle,
     QgsRenderContext,
     QgsSymbolLayer,
+    QgsVectorLayer,
     QgsVectorLayerUtils,
 )
+from qgis.gui import QgsLayerTreeMapCanvasBridge, QgsMapCanvas
 from qgis.PyQt.QtCore import Qt
 
 from tests.qgis.conftest import only_dir, open_copy
@@ -561,6 +567,81 @@ def test_final_preview_shows_only_the_rows_that_ship(built, tmp_path):
         fid for fid, st in statuses.items() if st in ("kept", "modified", "added")
     )
     other.clear()
+
+
+def test_final_preview_draws_on_first_activation_without_moving_the_map(
+    built, tmp_path, qgis_app
+):
+    """Switching from a review theme to Final preview on a cached map canvas
+    must draw Final preview immediately at the same extent, not Labels's
+    cached preview image."""
+    zone = tmp_path / "zone"
+    shutil.copytree(only_dir(built / "zones"), zone)
+    other = QgsProject()
+    (qgs,) = zone.glob("*.qgs")
+    assert other.read(str(qgs))
+
+    canvas = QgsMapCanvas()
+    canvas.resize(200, 200)
+    canvas.show()
+    canvas.setCachingEnabled(True)
+    canvas.setParallelRenderingEnabled(True)
+    canvas.setPreviewJobsEnabled(True)
+    bridge = QgsLayerTreeMapCanvasBridge(other.layerTreeRoot(), canvas)
+    canvas.setDestinationCrs(other.crs())
+
+    try:
+        (labels_layer,) = other.mapLayersByName("Labels")
+        assert isinstance(labels_layer, QgsVectorLayer)
+        (preview_layer,) = other.mapLayersByName("Final preview")
+        (s2_rgb,) = other.mapLayersByName("Sentinel-2 RGB")
+
+        kept = next(f for f in labels_layer.getFeatures() if f["status"] == "kept")
+        mid = kept.geometry().interpolate(kept.geometry().length() / 2).asPoint()
+        view = QgsRectangle(mid.x() - 50, mid.y() - 50, mid.x() + 50, mid.y() + 50)
+        canvas.setExtent(view)
+
+        themes = other.mapThemeCollection()
+        root = other.layerTreeRoot()
+        assert themes is not None and root is not None
+        # Start in Sentinel-2 RGB so Labels renders into the canvas cache first.
+        themes.applyTheme("Sentinel-2 RGB", root, QgsLayerTreeModel(root))
+        canvas.refresh()
+        qgis_app.processEvents()
+        canvas.waitWhileRendering()
+
+        def reference_centre_rgb(layers):
+            settings = QgsMapSettings(canvas.mapSettings())
+            settings.setLayers(layers)
+            job = QgsMapRendererParallelJob(settings)
+            job.start()
+            job.waitForFinished()
+            img = job.renderedImage()
+            return img.pixelColor(img.width() // 2, img.height() // 2).getRgb()
+
+        expected_preview = reference_centre_rgb([preview_layer, s2_rgb])
+        imagery_only = reference_centre_rgb([s2_rgb])
+        labels_over_rgb = reference_centre_rgb([labels_layer, s2_rgb])
+        assert expected_preview != imagery_only
+        assert expected_preview != labels_over_rgb
+
+        before_extent = QgsRectangle(canvas.extent())
+        themes.applyTheme("Final preview", root, QgsLayerTreeModel(root))
+        qgis_app.processEvents()
+        canvas.waitWhileRendering()
+
+        assert canvas.extent() == before_extent
+        viewport = canvas.viewport()
+        assert viewport is not None
+        rendered = viewport.grab().toImage()
+        centre = rendered.pixelColor(
+            rendered.width() // 2, rendered.height() // 2
+        ).getRgb()
+        assert centre == expected_preview
+    finally:
+        del bridge
+        canvas.close()
+        other.clear()
 
 
 def test_sentinel2_shows_as_true_colour_and_nir_false_colour(project):

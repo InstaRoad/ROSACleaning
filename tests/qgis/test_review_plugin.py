@@ -2,6 +2,7 @@
 of the train zone after ``detect``, with a real review service behind them."""
 
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -18,7 +19,13 @@ from qgis.core import (
     QgsVectorLayer,
     QgsVectorLayerUtils,
 )
-from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent, QgsMapTool
+from qgis.gui import (
+    QgsDualView,
+    QgsLayerTreeMapCanvasBridge,
+    QgsMapCanvas,
+    QgsMapMouseEvent,
+    QgsMapTool,
+)
 from qgis.PyQt.QtCore import QPoint, QPointF, QSize, Qt
 from qgis.PyQt.QtGui import QColor, QImage, QMouseEvent, QPainter, QWheelEvent
 from qgis.PyQt.QtTest import QTest
@@ -2729,3 +2736,278 @@ def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
     )
     labels.removeSelection()
     assert panel.road_details["selected"].text() == "None"
+
+
+def _vector(project, layer_id) -> QgsVectorLayer:
+    layer = project.mapLayer(layer_id)
+    assert isinstance(layer, QgsVectorLayer)
+    return layer
+
+
+def _render_canvas(canvas, qgis_app):
+    """Process events until ``canvas`` finishes rendering and return its image."""
+    qgis_app.processEvents()
+    canvas.waitWhileRendering()
+    qgis_app.processEvents()
+    return canvas.viewport().grab().toImage()
+
+
+def _pixel_at(canvas, image, point: QgsPointXY):
+    pt = canvas.getCoordinateTransform().transform(point)
+    return image.pixelColor(round(pt.x()), round(pt.y())).getRgb()
+
+
+def _reference_pixel(canvas, layers, point: QgsPointXY):
+    """Fresh, uncached render of ``layers`` at ``canvas``'s current view."""
+    settings = QgsMapSettings(canvas.mapSettings())
+    settings.setLayers(layers)
+    job = QgsMapRendererParallelJob(settings)
+    job.start()
+    job.waitForFinished()
+    img = job.renderedImage()
+    pt = settings.mapToPixel().transform(point)
+    return img.pixelColor(round(pt.x()), round(pt.y())).getRgb()
+
+
+def _open_preview_panel(built, tmp_path, client, qgis_app, *, legacy_id: bool):
+    """Open a copy of the zone in a window with a cached map canvas wired to
+    the project's layer tree, as in desktop QGIS."""
+    dest = tmp_path / ("legacy_zone" if legacy_id else "zone")
+    shutil.copytree(only_dir(built / "zones"), dest)
+    (qgs,) = dest.glob("*.qgs")
+    if legacy_id:
+        qgs.write_text(
+            qgs.read_text().replace(
+                "rosa_zone_final_preview", "rosa_zone_labels_preview"
+            )
+        )
+    project = open_copy(dest, tmp_path / ("opened_legacy" if legacy_id else "opened"))
+    zone = Zone.of(project)
+    assert zone is not None
+    canvas = QgsMapCanvas()
+    canvas.setDestinationCrs(project.crs())
+    canvas.setCachingEnabled(True)
+    canvas.setParallelRenderingEnabled(True)
+    canvas.setPreviewJobsEnabled(True)
+    bridge = QgsLayerTreeMapCanvasBridge(project.layerTreeRoot(), canvas)
+    window = QMainWindow()
+    window.setCentralWidget(canvas)
+    window.resize(700, 500)
+    panel = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, panel)
+    window.show()
+    panel.bind(zone)
+    qgis_app.processEvents()
+    canvas.waitWhileRendering()
+    return project, zone, canvas, bridge, window, panel
+
+
+@pytest.mark.parametrize("legacy_id", [False, True])
+def test_final_preview_button_and_key_4_draw_immediately_without_moving_or_saving_buffer(
+    built, tmp_path, client, qgis_app, legacy_id
+):
+    project, _zone, canvas, bridge, window, panel = _open_preview_panel(
+        built, tmp_path, client, qgis_app, legacy_id=legacy_id
+    )
+    try:
+        labels = _vector(project, LABELS)
+        (preview,) = project.mapLayersByName("Final preview")
+        s2_rgb = project.mapLayer(S2_RGB)
+        kept = next(f for f in labels.getFeatures() if f["status"] == "kept")
+        mid = kept.geometry().interpolate(kept.geometry().length() / 2).asPoint()
+
+        # Render Sentinel-2 RGB first so Labels populates the canvas cache.
+        canvas.setExtent(
+            QgsRectangle(mid.x() - 50, mid.y() - 50, mid.x() + 50, mid.y() + 50)
+        )
+        panel.view_buttons["Sentinel-2 RGB"].click()
+        _render_canvas(canvas, qgis_app)
+
+        # Leave a pending edit in Labels's edit buffer and let the canvas
+        # repaint (populating the Labels cache entry before switching views).
+        assert labels.startEditing()
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("status"), "deleted"
+        )
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("reason"), "stub"
+        )
+        assert labels.isEditable() and labels.isModified()
+        labels.triggerRepaint()
+        _render_canvas(canvas, qgis_app)
+
+        expected_preview = _reference_pixel(canvas, [preview, s2_rgb], mid)
+        imagery_only = _reference_pixel(canvas, [s2_rgb], mid)
+        assert expected_preview != imagery_only
+
+        # First activation via clicking Final preview button.
+        before_extent = QgsRectangle(canvas.extent())
+        panel.view_buttons["Final preview"].click()
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        assert labels.isEditable() and labels.isModified()
+        assert plain(labels.getFeature(kept.id())["status"]) == "deleted"
+        assert _pixel_at(canvas, img, mid) == expected_preview
+
+        # Return to Sentinel-2 RGB (re-populating Labels cache), then press key 4.
+        panel.view_buttons["Sentinel-2 RGB"].click()
+        _render_canvas(canvas, qgis_app)
+
+        before_extent = QgsRectangle(canvas.extent())
+        panel.body.setFocus()
+        qgis_app.processEvents()
+        focused = QApplication.focusWidget()
+        assert focused is not None
+        QTest.keyClick(focused, Qt.Key.Key_4)
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        assert labels.isEditable() and labels.isModified()
+        assert plain(labels.getFeature(kept.id())["status"]) == "deleted"
+        assert _pixel_at(canvas, img, mid) == expected_preview
+    finally:
+        panel.release_tools()
+        window.close()
+        del bridge
+        project.clear()
+
+
+@pytest.mark.parametrize("legacy_id", [False, True])
+def test_native_qgis_save_refreshes_final_preview_without_moving_the_map(
+    built, tmp_path, client, qgis_app, legacy_id
+):
+    project, _zone, canvas, bridge, window, panel = _open_preview_panel(
+        built, tmp_path, client, qgis_app, legacy_id=legacy_id
+    )
+    try:
+        labels = _vector(project, LABELS)
+        (preview,) = project.mapLayersByName("Final preview")
+        s2_rgb = project.mapLayer(S2_RGB)
+        kept = next(f for f in labels.getFeatures() if f["status"] == "kept")
+        mid = kept.geometry().interpolate(kept.geometry().length() / 2).asPoint()
+
+        canvas.setExtent(
+            QgsRectangle(mid.x() - 50, mid.y() - 50, mid.x() + 50, mid.y() + 50)
+        )
+        panel.view_buttons["Final preview"].click()
+        img = _render_canvas(canvas, qgis_app)
+        imagery_at_mid = _reference_pixel(canvas, [s2_rgb], mid)
+        assert _pixel_at(canvas, img, mid) == _reference_pixel(
+            canvas, [preview, s2_rgb], mid
+        )
+        assert _pixel_at(canvas, img, mid) != imagery_at_mid
+
+        # Native QGIS save (keeping edit mode open) deleting the kept road.
+        before_extent = QgsRectangle(canvas.extent())
+        assert labels.startEditing()
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("status"), "deleted"
+        )
+        assert labels.changeAttributeValue(
+            kept.id(), labels.fields().indexOf("reason"), "stub"
+        )
+        assert labels.commitChanges(stopEditing=False)
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        assert _pixel_at(canvas, img, mid) == imagery_at_mid
+
+        # Native QGIS save (closing edit mode) adding a new road inside the view.
+        new_mid = QgsPointXY(mid.x(), mid.y() + 25)
+        imagery_at_new = _reference_pixel(canvas, [s2_rgb], new_mid)
+        added = QgsVectorLayerUtils.createFeature(
+            labels,
+            QgsGeometry.fromPolylineXY(
+                [
+                    QgsPointXY(mid.x() - 30, mid.y() + 25),
+                    QgsPointXY(mid.x() + 30, mid.y() + 25),
+                ]
+            ),
+            context=labels.createExpressionContext(),
+        )
+        added["status"] = "added"
+        added["reason"] = "identified_satellite_road"
+        added["road_class"] = "Other Road"
+        added["buffer"] = 5.0
+        assert labels.addFeature(added)
+        assert labels.commitChanges(stopEditing=True)
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        expected_added = _reference_pixel(canvas, [preview, s2_rgb], new_mid)
+        assert expected_added != imagery_at_new
+        assert _pixel_at(canvas, img, new_mid) == expected_added
+    finally:
+        panel.release_tools()
+        window.close()
+        del bridge
+        project.clear()
+
+
+@pytest.mark.parametrize("legacy_id", [False, True])
+def test_review_service_write_refreshes_final_preview_without_moving_the_map(
+    built, tmp_path, client, qgis_app, legacy_id
+):
+    project, _zone, canvas, bridge, window, panel = _open_preview_panel(
+        built, tmp_path, client, qgis_app, legacy_id=legacy_id
+    )
+    try:
+        labels = _vector(project, LABELS)
+        reference = _vector(project, REFERENCE)
+        (preview,) = project.mapLayersByName("Final preview")
+        s2_rgb = project.mapLayer(S2_RGB)
+
+        # Pick a reference road, clear any shipped labels within 20 m of its
+        # midpoint so Final preview starts empty there, then copy it via the
+        # review service (O) while Final preview is active.
+        chosen_ref = max(reference.getFeatures(), key=lambda f: f.geometry().length())
+        chosen_pt = (
+            chosen_ref.geometry()
+            .interpolate(chosen_ref.geometry().length() / 2)
+            .asPoint()
+        )
+        pt_geom = QgsGeometry.fromPointXY(chosen_pt)
+        overlapping = [
+            f.id()
+            for f in labels.getFeatures()
+            if f["status"] in ("kept", "modified", "added")
+            and f.geometry().distance(pt_geom) <= 20.0
+        ]
+        if overlapping:
+            assert labels.startEditing()
+            status_idx = labels.fields().indexOf("status")
+            reason_idx = labels.fields().indexOf("reason")
+            for fid in overlapping:
+                assert labels.changeAttributeValue(fid, status_idx, "deleted")
+                assert labels.changeAttributeValue(fid, reason_idx, "stub")
+            assert labels.commitChanges(stopEditing=True)
+
+        canvas.setExtent(
+            QgsRectangle(
+                chosen_pt.x() - 50,
+                chosen_pt.y() - 50,
+                chosen_pt.x() + 50,
+                chosen_pt.y() + 50,
+            )
+        )
+        panel.view_buttons["Final preview"].click()
+        img = _render_canvas(canvas, qgis_app)
+        imagery_at_pt = _reference_pixel(canvas, [s2_rgb], chosen_pt)
+        assert _pixel_at(canvas, img, chosen_pt) == imagery_at_pt
+
+        # Copy the reference road through the review service without moving.
+        before_extent = QgsRectangle(canvas.extent())
+        reference.selectByIds([chosen_ref.id()])
+        panel.road_buttons["O"].click()
+        img = _render_canvas(canvas, qgis_app)
+
+        assert canvas.extent() == before_extent
+        expected_after = _reference_pixel(canvas, [preview, s2_rgb], chosen_pt)
+        assert expected_after != imagery_at_pt
+        assert _pixel_at(canvas, img, chosen_pt) == expected_after
+    finally:
+        panel.release_tools()
+        window.close()
+        del bridge
+        project.clear()

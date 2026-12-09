@@ -219,6 +219,7 @@ class ReviewPanel(QDockWidget):
         self._syncing_selection = 0
         self._layer_tree_root = None
         self._syncing_overlays = 0
+        self._saving_hand_edits = 0
         self.zone: Zone | None = None
         self.state: dict | None = None
 
@@ -719,7 +720,7 @@ class ReviewPanel(QDockWidget):
         if self.zone is None:
             return
         with self._ignoring_overlay_sync():
-            applied = self.zone.apply_theme(theme)
+            applied = self.zone.apply_theme(theme, self.canvas)
         if not applied:
             self._say(
                 f"This project has no {theme} map theme. Migrate the zone, "
@@ -1222,9 +1223,19 @@ class ReviewPanel(QDockWidget):
             return
         self._send("select_flag", zoom=False, focus=False, fid=target)
 
+    @contextmanager
+    def _ignoring_labels_commit(self):
+        """Suppress the Final preview commit hook while the plugin saves
+        hand edits right before a review-service write, which reloads all
+        layers afterwards."""
+        self._saving_hand_edits += 1
+        try:
+            yield
+        finally:
+            self._saving_hand_edits -= 1
+
     def _watch_labels(self, zone):
-        """Watch the zone's labels layer for roads added while drawing, and
-        for changes to the selected roads the panel describes."""
+        """Follow edits and selection on the current Labels layer."""
         if self._labels is not None:
             try:
                 for signal, slot in self._label_hooks(self._labels):
@@ -1244,7 +1255,15 @@ class ReviewPanel(QDockWidget):
             (labels.selectionChanged, self._render_selected_roads),
             (labels.attributeValueChanged, self._render_selected_roads),
             (labels.afterRollBack, self._render_selected_roads),
+            (labels.afterCommitChanges, self._labels_committed),
         )
+
+    def _labels_committed(self):
+        """Refresh Final preview and the selected road details after a QGIS save."""
+        if self._saving_hand_edits or self.zone is None:
+            return
+        self._render_selected_roads()
+        self.zone.refresh_final_preview(self.canvas)
 
     def _feature_added(self, fid):
         if self._drawing:
@@ -1400,7 +1419,8 @@ class ReviewPanel(QDockWidget):
         selected_labels = labels.selectedFeatureIds() if labels is not None else []
         try:
             if writes:
-                self.zone.save_hand_edits()
+                with self._ignoring_labels_commit():
+                    self.zone.save_hand_edits()
             answer = self.client.ask(
                 op,
                 self.zone.gpkg,

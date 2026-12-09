@@ -27,11 +27,14 @@ from qgis.PyQt.QtGui import QColor
 
 # Layer ids the packager writes into every zone project (``qgis_project``).
 LABELS = "rosa_zone_labels"
+FINAL_PREVIEW = "rosa_zone_final_preview"
+# Older packages used this id, which collides with QGIS's map renderer cache
+# key for ``LABELS`` (``<layer_id>_preview``).
+LEGACY_FINAL_PREVIEW = "rosa_zone_labels_preview"
 RAW_LABELS = "rosa_zone_raw_labels"
 REFERENCE = "rosa_zone_reference"
 FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
-LABELS_PREVIEW = "rosa_zone_labels_preview"
 TILES = "rosa_zone_tiles"
 CHIPS = "rosa_zone_chips"
 S2_RGB = "rosa_zone_s2_rgb"
@@ -74,8 +77,8 @@ REVIEW_THEMES = (
     "NGI aerial",
     "Sentinel-2 false colour",
 )
-FINAL_PREVIEW = "Final preview"
-MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW)
+FINAL_PREVIEW_THEME = "Final preview"
+MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW_THEME)
 
 # The road sources a zone version's raw labels can come from, as the
 # packager names the version folders (``contract.LABEL_BASES``).
@@ -243,8 +246,9 @@ class Zone:
         has_visible_review = any(
             self.layer_visible(lid) for lid in REVIEW_OVERLAY_LAYERS
         )
-        if self.layer_visible(LABELS_PREVIEW) and not has_visible_review:
-            self.active_preview = FINAL_PREVIEW
+        preview = self.final_preview_layer()
+        if preview is not None and self.layer_visible(preview.id()) and not has_visible_review:
+            self.active_preview = FINAL_PREVIEW_THEME
             self._review_overlays = {lid: True for lid in REVIEW_OVERLAY_LAYERS}
         else:
             self.active_preview = None
@@ -345,6 +349,45 @@ class Zone:
         self._highlights.clear()
         self.highlighted.clear()
 
+    def final_preview_layer(self) -> QgsVectorLayer | None:
+        """The Final preview layer, whether packaged with its current id or
+        the legacy ``rosa_zone_labels_preview`` id."""
+        for layer_id in (FINAL_PREVIEW, LEGACY_FINAL_PREVIEW):
+            layer = self.project.mapLayer(layer_id)
+            if isinstance(layer, QgsVectorLayer):
+                return layer
+        return None
+
+    def _clear_preview_cache(self, canvas, preview: QgsVectorLayer | None = None):
+        """Drop any cached image for Final preview on ``canvas``. Legacy
+        projects gave it ``rosa_zone_labels_preview``, which collides with
+        QGIS's preview cache key for ``rosa_zone_labels`` so repainting Final
+        preview alone cannot evict it."""
+        if canvas is None:
+            return
+        cache = canvas.cache()
+        if cache is None:
+            return
+        if preview is None:
+            preview = self.final_preview_layer()
+        if preview is None:
+            return
+        cache.clearCacheImage(preview.id())
+        cache.clearCacheImage(f"{preview.id()}_preview")
+
+    def refresh_final_preview(self, canvas=None):
+        """Reload Final preview from saved disk state and redraw it without
+        moving the map or touching open edit buffers."""
+        preview = self.final_preview_layer()
+        if preview is None:
+            return
+        preview.reload()
+        preview.updateExtents()
+        self._clear_preview_cache(canvas, preview)
+        preview.triggerRepaint()
+        if canvas is not None:
+            canvas.refresh()
+
     def clear_highlights(self):
         self._remove_highlight_items()
         self._fix_fids = []
@@ -359,12 +402,14 @@ class Zone:
         for lid, visible in self._review_overlays.items():
             self._set_layer_visible(lid, visible)
 
-    def _apply_map_theme(self, name: str) -> bool:
+    def _apply_map_theme(self, name: str, canvas=None) -> bool:
         """Apply saved map theme ``name`` while leaving any layer outside the
         project's saved themes untouched."""
         themes = self.project.mapThemeCollection()
         if not themes.hasMapTheme(name):
             return False
+        if name == FINAL_PREVIEW_THEME:
+            self._clear_preview_cache(canvas)
         root = self.project.layerTreeRoot()
         known = {
             i
@@ -379,6 +424,8 @@ class Zone:
         themes.applyTheme(name, root, QgsLayerTreeModel(root))
         for node, checked in others.items():
             node.setItemVisibilityChecked(checked)
+        if name == FINAL_PREVIEW_THEME:
+            self.refresh_final_preview(canvas)
         return True
 
     def enter_preview(self, name: str, activate, cleanup=None) -> bool:
@@ -411,15 +458,15 @@ class Zone:
         if cleanup is not None:
             cleanup()
 
-    def apply_theme(self, name: str) -> bool:
+    def apply_theme(self, name: str, canvas=None) -> bool:
         """Show map theme ``name``. Review views preserve stored review overlay
         visibility (Roads, Flags, Chips, Tiles); Final preview controls its own
         layers while active and leaving it restores the stored review settings.
         User-added layers outside the saved themes keep their visibility. False
         when the project has no such theme: one written before the themes were."""
-        if name == FINAL_PREVIEW:
+        if name == FINAL_PREVIEW_THEME:
             return self.enter_preview(
-                FINAL_PREVIEW, lambda: self._apply_map_theme(FINAL_PREVIEW)
+                FINAL_PREVIEW_THEME, lambda: self._apply_map_theme(FINAL_PREVIEW_THEME, canvas)
             )
         if name in REVIEW_THEMES:
             themes = self.project.mapThemeCollection()
