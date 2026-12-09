@@ -684,3 +684,49 @@ def test_the_fix_of_a_flag_only_type_says_nothing_changes(zone):
 def test_state_gives_no_fix_on_a_tile(zone):
     ask(zone, "go_to", kind="tile", fid=review.build_queue(zone)[-1].fid)
     assert ask(zone, "state")["state"]["fix"] is None
+
+
+def grown(bounds, margin=50.0):
+    """A feature's bounds with the 50 m margin the panel zooms with."""
+    x0, y0, x1, y1 = bounds
+    return [x0 - margin, y0 - margin, x1 + margin, y1 + margin]
+
+
+@pytest.mark.parametrize("kind, layer", [("label", "labels"), ("flag", "flags")])
+def test_find_gives_the_extent_of_a_label_or_flag_by_fid(zone, kind, layer):
+    rows = read(zone, layer)
+    fid = int(rows.index[-1])
+    answer = ask(zone, "find", kind=kind, fid=fid)
+    assert answer["found"] == {
+        "kind": kind,
+        "fid": fid,
+        "feature": fid,
+        "extent": pytest.approx(grown(rows.geometry[fid].bounds)),
+    }
+
+
+def test_find_raw_takes_the_raw_id_a_report_names_and_gives_its_row(zone):
+    raw = read(zone, "raw_labels")
+    row = raw.iloc[-1]
+    answer = ask(zone, "find", kind="raw", fid=int(row["raw_id"]))
+    assert answer["found"] == {
+        "kind": "raw",
+        "fid": int(row["raw_id"]),
+        "feature": int(raw.index[-1]),
+        "extent": pytest.approx(grown(row.geometry.bounds)),
+    }
+
+
+@pytest.mark.parametrize(
+    "kind, fid, error",
+    [
+        ("label", 999999, "No label 999999 in this zone"),
+        ("raw", 999999, "No raw label 999999 in this zone"),
+        ("flag", 999999, "No flag 999999 in this zone"),
+        ("tile", 1, "Cannot search for tile 1: search a label, raw label or flag"),
+    ],
+)
+def test_find_refuses_an_unknown_fid_or_kind(zone, kind, fid, error):
+    answer = handle({"op": "find", "gpkg": str(zone), "kind": kind, "fid": fid})
+    assert answer["ok"] is False
+    assert answer["error"] == error

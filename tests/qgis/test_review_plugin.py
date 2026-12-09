@@ -31,7 +31,16 @@ from qgis.PyQt.QtWidgets import (
 from rosa_review_queue import chips as chip_overlay
 from rosa_review_queue.client import ReviewClient
 from rosa_review_queue.panel import CHIP_DONE, LAYOUT_SETTING, ReviewPanel
-from rosa_review_queue.zone import FLAG_AREAS, FLAG_POINTS, LABELS, S2_RGB, TILES, Zone
+from rosa_review_queue.zone import (
+    FLAG_AREAS,
+    FLAG_LAYERS,
+    FLAG_POINTS,
+    LABELS,
+    RAW_LABELS,
+    S2_RGB,
+    TILES,
+    Zone,
+)
 
 from tests.qgis.conftest import only_dir, open_copy
 
@@ -925,3 +934,112 @@ def test_the_chips_layer_follows_the_label_base_switch_to_each_versions_own_chip
     (layer,) = chips_layers()
     assert version_of(layer) == "cdngi" and layer.isValid()
     assert panel.overlay.counts()[0] == 1
+
+
+def search(panel, qgis_app, text):
+    panel.search.setText(text)
+    QTest.keyClick(panel.search, Qt.Key.Key_Return)
+    qgis_app.processEvents()
+
+
+def selected(project, *layer_ids):
+    return sorted(
+        fid
+        for layer_id in layer_ids
+        for fid in project.mapLayer(layer_id).selectedFeatureIds()
+    )
+
+
+def bounds(project, layer_id, fid) -> QgsRectangle:
+    return project.mapLayer(layer_id).getFeature(fid).geometry().boundingBox()
+
+
+def last_flag(panel) -> int:
+    """The fid of the flag last in the queue, far from the current one."""
+    return next(e[1] for e in reversed(panel.state["items"]) if e[0] != "tile")
+
+
+def test_a_search_zooms_to_and_selects_a_label_or_raw_label(
+    project, zone, canvas, panel, qgis_app
+):
+    ((label,),) = stored(zone, "SELECT max(fid) FROM labels")
+    search(panel, qgis_app, f"label {label}")
+    assert selected(project, LABELS) == [label]
+    assert canvas.extent().contains(bounds(project, LABELS, label))
+
+    # raw takes the raw_id a report prints.
+    ((raw_fid, raw_id),) = stored(
+        zone, "SELECT fid, raw_id FROM raw_labels ORDER BY fid DESC LIMIT 1"
+    )
+    search(panel, qgis_app, f"raw {raw_id}")
+    assert selected(project, RAW_LABELS) == [raw_fid]
+    assert canvas.extent().contains(bounds(project, RAW_LABELS, raw_fid))
+
+    view = canvas.extent()
+    search(panel, qgis_app, "label 999999")
+    assert panel.message.text() == "No label 999999 in this zone"
+    assert canvas.extent() == view
+
+
+def test_a_flag_found_by_search_becomes_the_selected_flag(
+    project, zone, canvas, panel, qgis_app
+):
+    fid = last_flag(panel)
+    assert panel.state["item"]["fid"] != fid
+    search(panel, qgis_app, f"flag {fid}")
+    assert panel.state["item"]["fid"] == fid
+    assert selected(project, *FLAG_LAYERS) == [fid]
+
+
+def test_a_pasted_report_list_steps_forward_and_back_and_shows_its_place(
+    project, zone, canvas, panel, qgis_app
+):
+    ((label,),) = stored(zone, "SELECT max(fid) FROM labels")
+    ((raw_fid, raw_id),) = stored(
+        zone, "SELECT fid, raw_id FROM raw_labels ORDER BY fid DESC LIMIT 1"
+    )
+    flag = last_flag(panel)
+    # The lines as migrate-zones and check-zones print them, and typed ones.
+    panel.paste.setPlainText(
+        f"Not ready {zone.name}: label fid {label}: deleted row with reason "
+        "'gap', which deleted rows do not allow (at 123.4, 567.8)\n"
+        f"    - raw_id {raw_id}: removed raw road: no row left in labels\n"
+        f"flag {flag}\n"
+        "tile fid 3: tile status differs from the rebuild\n"
+    )
+    QTest.mouseClick(panel.load_list, Qt.MouseButton.LeftButton)
+    qgis_app.processEvents()
+    assert panel.fid_place.text() == f"1 of 3: label {label}"
+    assert selected(project, LABELS) == [label]
+
+    QTest.mouseClick(panel.list_buttons["next"], Qt.MouseButton.LeftButton)
+    assert panel.fid_place.text() == f"2 of 3: raw {raw_id}"
+    assert selected(project, RAW_LABELS) == [raw_fid]
+    panel.list_buttons["next"].click()
+    assert panel.fid_place.text() == f"3 of 3: flag {flag}"
+    assert panel.state["item"]["fid"] == flag
+    assert not panel.list_buttons["next"].isEnabled()
+    panel.list_buttons["previous"].click()
+    assert panel.fid_place.text() == f"2 of 3: raw {raw_id}"
+
+    # Kept across queue moves, dropped on clear and on a zone change.
+    panel.refresh()
+    assert panel.fid_place.text() == f"2 of 3: raw {raw_id}"
+    panel.clear_list.click()
+    assert panel.fid_place.text() == "" and panel.paste.toPlainText() == ""
+    assert not panel.list_buttons["next"].isEnabled()
+    panel.paste.setPlainText(f"label {label}")
+    panel.load_list.click()
+    panel.bind(zone)
+    assert panel.fid_place.text() == ""
+
+
+def test_typing_in_the_search_fields_does_not_run_panel_keys(window, panel, qgis_app):
+    fired = window_shortcuts(window, "S")
+    for field in (panel.search, panel.paste):
+        field.setFocus()
+        qgis_app.processEvents()
+        assert panel.focus_bar.text() == "Keys active"
+        QTest.keyClicks(field, "S,.")
+    assert panel.search.text() == "S,." and panel.paste.toPlainText() == "S,."
+    assert not panel.show_s2.isChecked() and fired == []

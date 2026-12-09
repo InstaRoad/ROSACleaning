@@ -38,7 +38,8 @@ The panel has these parts, from top to bottom:
 - **Flags.** The filters, any hidden detectors, the jump list, the item's place in the queue, for example "Item 4 of 37", progress, the buttons that move through the queue, and **Reload queue**.
 - **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and tile **Reviewed** buttons, **Undo fix**, the tile note field and **Mark on map**.
 - **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
-- **Search**, **View** and **Undo.** The Sentinel-2 checkbox works. The search box, the four view buttons and **Undo** and **Redo** are greyed out. They are coming later.
+- **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
+- **View** and **Undo.** The Sentinel-2 checkbox works. The four view buttons and **Undo** and **Redo** are greyed out. They are coming later.
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
 - **Message line.** What the last key did, or why it was refused, in red.
 
@@ -97,6 +98,15 @@ A jump writes nothing. After your next action, the panel goes on to the next ite
 On each item, the panel turns these layers back on: NGI aerial, raw labels, labels, both flag layers and tiles. A layer you hid comes back on the next item. The Sentinel-2 RGB starts off and follows the checkbox and `S`. It lies above the aerial imagery, so while it is on, it hides the aerial imagery.
 
 !!! note "Screenshot: the panel's filters set to one flag type, with the hidden detectors line below them"
+
+## Find a label a report names
+
+`migrate-zones` and `check-zones` name the rows they refuse, for example `label fid 123: illegal reason: 'wrong' is not in the label layer standard (at 512.3, 880.1)` or `raw_id 55: removed raw road`. To go to one of them, use the **Search** section.
+
+- **One feature.** Type `label 123`, `raw 55` or `flag 12` in the search box and press Enter. A bare number, such as `123`, is a label. The map zooms to the feature, with a 50 m margin, and selects it on **Labels**, **Raw labels** or the flag layers. A flag found this way also becomes the panel's selected flag. If no feature has that number, the panel says so, for example "No label 123 in this zone", and the map stays where it is.
+- **A list.** Paste the report's lines into the field below the search box and click **Step through the list**. The panel reads one feature from each report line, the one before the first colon, and goes to the first. **Previous** and **Next** step through the list, and the panel shows your place, for example "3 of 12: label 123". You can also type a list, such as `label 12 14 raw 55` or `flag 3, 4`. A number belongs to the kind before it, and numbers before any kind are labels. Tile lines are skipped.
+
+`raw 55` means the raw label with `raw_id` 55, the number the reports print. The panel keeps the list until you click **Clear**, open another zone or switch the road label base.
 
 ## Mark items on the map
 
@@ -268,7 +278,7 @@ The panel takes its keys only while focus is inside it. The focus bar at the top
 
 A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS, so `S` toggles snapping instead of Sentinel-2. Click the focus bar, or anywhere in the panel, before your next key.
 
-In a text field, such as the jump list or the tile note, letters are typed, not run as keys. The bar stays green there.
+In a text field, such as the jump list, the tile note or the search fields, letters are typed, not run as keys. The bar stays green there.
 
 ## Edit roads from the panel
 
