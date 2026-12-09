@@ -14,13 +14,15 @@ from qgis.core import (
     QgsVectorLayer,
 )
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import Qt, QVariant
+from qgis.PyQt.QtCore import QMetaType, Qt
 from qgis.PyQt.QtWidgets import QLabel
 
 from .client import ServiceError
 from .zone import S2_RGB
 
 GRAPH_PREVIEW = "Graph preview"
+# Service actions that can change the saved roads in the graph.
+ROAD_WRITES = {"apply_fix", "undo_fix", "copy_reference", "undo", "redo"}
 MARKERS = {
     "vertex": ("circle", "1.5"),
     "dead end": ("square", "2.4"),
@@ -55,8 +57,13 @@ class GraphPreview:
         if key is not None and self.key == key:
             return
         rgb = zone.project.mapLayer(S2_RGB) if zone is not None else None
-        if zone is not None and (self.canvas is None or rgb is None or not rgb.isValid()):
-            self.report("Graph preview unavailable. The packaged Sentinel-2 RGB is unavailable.", error=True)
+        if zone is not None and (
+            self.canvas is None or rgb is None or not rgb.isValid()
+        ):
+            self.report(
+                "Graph preview unavailable. The packaged Sentinel-2 RGB is unavailable.",
+                error=True,
+            )
             return
         graph = self._read(zone, chip)
         if graph is None:
@@ -85,11 +92,17 @@ class GraphPreview:
     def invalidate(self):
         self.key = None
 
+    @property
+    def unavailable(self) -> bool:
+        return self._rgb is not None and self.key is None
+
     def close(self):
         if self._rgb is None:
             return
         self.canvas.layersChanged.disconnect(self._keep_layers)
-        self.canvas.setLayers([layer for layer in self._restore if not sip.isdeleted(layer)])
+        self.canvas.setLayers(
+            [layer for layer in self._restore if not sip.isdeleted(layer)]
+        )
         self._rgb = None
         self._layers = []
         self._restore = []
@@ -102,7 +115,9 @@ class GraphPreview:
 
     def _read(self, zone, chip):
         if zone is None or not chip:
-            self.report("Graph preview unavailable. There is no current chip.", error=True)
+            self.report(
+                "Graph preview unavailable. There is no current chip.", error=True
+            )
             return None
         try:
             answer = self.client.ask("graph_preview", zone.gpkg, chip_fid=chip["fid"])
@@ -125,7 +140,7 @@ class GraphPreview:
             self.legend.setText(
                 f"Parent tile {position}\n"
                 "━ Edge   ● Vertex   ■ Dead end   ◆ Junction\n"
-                "Hollow marks are excluded at the tile border"
+                "◇ Tile border, excluded from keypoints"
             )
             self.legend.setToolTip(tile)
             self.legend.adjustSize()
@@ -152,11 +167,13 @@ def _graph_layers(graph, crs):
     edges = _layer("LineString", "Graph preview edges", crs)
     tile = _layer("Polygon", "Graph preview parent tile", crs)
 
-    nodes.dataProvider().addAttributes([
-        QgsField("degree", QVariant.Int),
-        QgsField("marker", QVariant.String),
-        QgsField("keypoint", QVariant.Bool),
-    ])
+    nodes.dataProvider().addAttributes(
+        [
+            QgsField("degree", QMetaType.Type.Int),
+            QgsField("marker", QMetaType.Type.QString),
+            QgsField("keypoint", QMetaType.Type.Bool),
+        ]
+    )
     nodes.updateFields()
     points = []
     features = []
@@ -172,11 +189,16 @@ def _graph_layers(graph, crs):
         feature.setAttributes([degree, marker, degree != 2 and not border])
         features.append(feature)
     nodes.dataProvider().addFeatures(features)
-    nodes.setRenderer(QgsCategorizedSymbolRenderer("marker", [
-        _marker(kind, shape, size, hollow)
-        for kind, (shape, size) in MARKERS.items()
-        for hollow in (False, True)
-    ]))
+    nodes.setRenderer(
+        QgsCategorizedSymbolRenderer(
+            "marker",
+            [
+                _marker(kind, shape, size, hollow)
+                for kind, (shape, size) in MARKERS.items()
+                for hollow in (False, True)
+            ],
+        )
+    )
 
     features = []
     for a, b in graph["edges"]:
@@ -184,17 +206,28 @@ def _graph_layers(graph, crs):
         edge.setGeometry(QgsGeometry.fromPolylineXY([points[a], points[b]]))
         features.append(edge)
     edges.dataProvider().addFeatures(features)
-    edges.renderer().setSymbol(QgsLineSymbol.createSimple({
-        "line_color": "#5cdef5", "line_width": "0.35",
-    }))
+    edges.renderer().setSymbol(
+        QgsLineSymbol.createSimple(
+            {
+                "line_color": "#5cdef5",
+                "line_width": "0.35",
+            }
+        )
+    )
 
     outline = QgsFeature()
     outline.setGeometry(QgsGeometry.fromRect(QgsRectangle(*graph["extent"])))
     tile.dataProvider().addFeatures([outline])
-    tile.renderer().setSymbol(QgsFillSymbol.createSimple({
-        "style": "no", "outline_style": "dash", "outline_color": "#ffffff",
-        "outline_width": "0.48",
-    }))
+    tile.renderer().setSymbol(
+        QgsFillSymbol.createSimple(
+            {
+                "style": "no",
+                "outline_style": "dash",
+                "outline_color": "#ffffff",
+                "outline_width": "0.48",
+            }
+        )
+    )
 
     for layer in (nodes, edges, tile):
         layer.updateExtents()

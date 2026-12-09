@@ -36,6 +36,7 @@ LAYOUTS = {
 RELOAD = "Rebuild the flag list from the zone's GeoPackage."
 UNDO_FIX = "Put back what Apply fix or Reject did on this flag."
 SNAPPING = "Turn the project's snapping on or off. QGIS's S key does the same."
+GRAPH_PREVIEW = "Show the training graph for the current chip's parent tile (5)."
 LOAD_LIST = "Go to the first label, raw label or flag named in the pasted text."
 LIST_STEPS = {
     "previous": "Go to the previous entry of the pasted list.",

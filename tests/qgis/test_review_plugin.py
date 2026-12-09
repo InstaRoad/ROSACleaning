@@ -2975,11 +2975,13 @@ def _reference_pixel(canvas, layers, point: QgsPointXY):
     return img.pixelColor(round(pt.x()), round(pt.y())).getRgb()
 
 
-def _open_preview_panel(built, tmp_path, client, qgis_app, *, legacy_id: bool):
+def _open_preview_panel(
+    built, tmp_path, client, qgis_app, *, legacy_id: bool, zones="zones"
+):
     """Open a copy of the zone in a window with a cached map canvas wired to
     the project's layer tree, as in desktop QGIS."""
     dest = tmp_path / ("legacy_zone" if legacy_id else "zone")
-    shutil.copytree(only_dir(built / "zones"), dest)
+    shutil.copytree(only_dir(built / zones), dest)
     (qgs,) = dest.glob("*.qgs")
     if legacy_id:
         qgs.write_text(
@@ -3008,15 +3010,21 @@ def _open_preview_panel(built, tmp_path, client, qgis_app, *, legacy_id: bool):
     return project, zone, canvas, bridge, window, panel
 
 
+@pytest.mark.parametrize("tile_position", ["r0_c0", "r0_c1"])
 def test_graph_preview_button_and_key_show_the_generators_graph_at_current_extent(
-    built, tmp_path, client, qgis_app
+    built, tmp_path, client, qgis_app, tile_position
 ):
     project, _zone, canvas, bridge, window, panel = _open_preview_panel(
-        built, tmp_path, client, qgis_app, legacy_id=False
+        built, tmp_path, client, qgis_app, legacy_id=False, zones="graph-zones"
     )
     try:
+        for _ in range(17):
+            if panel.state["chip"]["tile_id"].endswith(tile_position):
+                break
+            panel.chip_buttons["]"].click()
         tile_id = panel.state["chip"]["tile_id"]
-        dataset = built / "baseline" / "train"
+        assert tile_id.endswith(tile_position)
+        dataset = built / "graph-baseline" / "train"
         with (dataset / "mask_adj_graphs" / f"{tile_id}.pkl").open("rb") as file:
             adjacency = pickle.load(file)
         mask = QgsRasterLayer(str(dataset / "mask_keypoints" / f"{tile_id}.tif"))
@@ -3028,7 +3036,7 @@ def test_graph_preview_button_and_key_show_the_generators_graph_at_current_exten
         current = QgsRectangle(canvas.extent())
 
         panel.view_buttons["Graph preview"].click()
-        _render_canvas(canvas, qgis_app)
+        image = _render_canvas(canvas, qgis_app)
 
         assert canvas.extent() == current
         nodes, edges, outline, rgb = canvas.layers()
@@ -3046,8 +3054,10 @@ def test_graph_preview_button_and_key_show_the_generators_graph_at_current_exten
         shown_nodes = {pixel(f.geometry().asPoint()): f for f in nodes.getFeatures()}
         assert shown_nodes.keys() == adjacency.keys()
         shown_edges = {
-            frozenset(map(pixel, f.geometry().asPolyline())) for f in edges.getFeatures()
+            frozenset(map(pixel, f.geometry().asPolyline()))
+            for f in edges.getFeatures()
         }
+        assert edges.featureCount() == len(shown_edges)
         assert shown_edges == {
             frozenset((a, b)) for a, neighbours in adjacency.items() for b in neighbours
         }
@@ -3056,11 +3066,26 @@ def test_graph_preview_button_and_key_show_the_generators_graph_at_current_exten
         for (x, y), neighbours in adjacency.items():
             feature = shown_nodes[(x, y)]
             kind = {1: "dead end", 2: "vertex"}.get(len(neighbours), "junction")
-            keypoint = len(neighbours) != 2 and x < size and y < size and block.value(int(y), int(x)) == 255
+            border = min(x, y) <= 1 or max(x, y) >= size - 2
+            keypoint = len(neighbours) != 2 and not border
+            if keypoint:
+                assert block.value(int(y), int(x)) == 255
             assert feature["degree"] == len(neighbours)
             assert feature["keypoint"] == keypoint
-            assert feature["marker"] in (kind, f"border {kind}")
-        assert any(f["marker"] == "border dead end" for f in shown_nodes.values())
+            assert feature["marker"] == (f"border {kind}" if border else kind)
+        if tile_position == "r0_c0":
+            assert shown_nodes[(60, 80)]["marker"] == "junction"
+            assert shown_nodes[(128, 42)]["marker"] == "border dead end"
+            assert shown_nodes[(120, 42)]["marker"] == "vertex"
+            assert frozenset(((12, 45), (25, 45))) in shown_edges
+            marker = shown_nodes[(60, 80)].geometry().asPoint()
+        else:
+            assert (62, 85) not in shown_nodes
+            assert shown_nodes[(0, 42)]["marker"] == "border dead end"
+            marker = shown_nodes[(22, 110)].geometry().asPoint()
+        assert _pixel_at(canvas, image, marker) != _reference_pixel(
+            canvas, [rgb], marker
+        )
 
         panel.view_buttons["Sentinel-2 RGB"].click()
         qgis_app.processEvents()
@@ -3072,6 +3097,135 @@ def test_graph_preview_button_and_key_show_the_generators_graph_at_current_exten
         window.close()
         del bridge
         project.clear()
+
+
+def test_graph_updates_only_when_a_road_edit_is_saved(panel, canvas, labels, qgis_app):
+    tile = panel.zone.project.mapLayer(TILES).getFeature(
+        panel.state["chip"]["tile_fid"]
+    )
+    bounds = tile.geometry().boundingBox()
+    a = QgsPointXY(bounds.xMinimum() + 319.8, bounds.yMaximum() - 432.2)
+    b = QgsPointXY(a.x(), a.y() - 100)
+    assert labels.startEditing()
+    road = QgsFeature(labels.fields())
+    road.setGeometry(QgsGeometry.fromPolylineXY([a, b]))
+    road["status"], road["reason"] = "added", "identified_satellite_road"
+    road["road_class"], road["buffer"] = "Street", 5.0
+    assert labels.addFeature(road)
+
+    panel.view_buttons["Graph preview"].click()
+    qgis_app.processEvents()
+    before = canvas.layers()[0]
+    assert labels.isEditable() and labels.isModified()
+    assert all(f.geometry().asPoint().distance(a) > 0.001 for f in before.getFeatures())
+    extent = QgsRectangle(canvas.extent())
+
+    assert labels.commitChanges()
+    qgis_app.processEvents()
+
+    assert canvas.extent() == extent
+    after = canvas.layers()[0]
+    assert any(f.geometry().asPoint().distance(a) < 0.001 for f in after.getFeatures())
+
+    pick_label_base(panel, qgis_app, "overture")
+    assert all(
+        f.geometry().asPoint().distance(a) > 0.001
+        for f in canvas.layers()[0].getFeatures()
+    )
+    pick_label_base(panel, qgis_app, "cdngi")
+    assert any(
+        f.geometry().asPoint().distance(a) < 0.001
+        for f in canvas.layers()[0].getFeatures()
+    )
+
+
+def test_graph_reuses_its_tile_and_clears_on_an_unavailable_window(
+    panel, canvas, qgis_app
+):
+    project = panel.zone.project
+    panel.roads_toggle.click()
+    panel.view_buttons["Graph preview"].click()
+    first_tile = panel.state["chip"]["tile_fid"]
+    graph = canvas.layers()[:3]
+    assert len(graph) == 3 and not panel.roads_toggle.isEnabled()
+    canvas.zoomByFactor(0.8)
+    centre = canvas.center()
+    canvas.setCenter(QgsPointXY(centre.x() + 100, centre.y()))
+    qgis_app.processEvents()
+    assert canvas.layers()[:3] == graph
+    panel.chip_buttons["]"].click()
+    assert panel.state["chip"]["tile_fid"] == first_tile
+    assert canvas.layers()[:3] == graph
+
+    for _ in range(16):
+        panel.chip_buttons["]"].click()
+        if panel.state["chip"]["tile_fid"] != first_tile:
+            break
+    assert panel.state["chip"]["tile_fid"] != first_tile
+    assert canvas.layers()[:3] != graph
+
+    imagery = project.mapLayer(S2_RGB)
+    raster = Path(imagery.source())
+    moved = raster.with_suffix(".missing")
+    raster.rename(moved)
+    try:
+        for _ in range(16):
+            panel.chip_buttons["["].click()
+            if panel.state["chip"]["tile_fid"] == first_tile:
+                break
+        assert panel.state["chip"]["tile_fid"] == first_tile
+        assert canvas.layers() == [imagery]
+        assert "Sentinel-2 raster is missing" in panel.status_message.text()
+
+        panel.view_buttons["NGI aerial"].click()
+        assert panel.roads_toggle.isEnabled() and not panel.roads_toggle.isChecked()
+        assert panel.flags_toggle.isEnabled() and panel.flags_toggle.isChecked()
+        shown_before, extent = shown(project), QgsRectangle(canvas.extent())
+        panel.view_buttons["Graph preview"].click()
+        assert "Sentinel-2 raster is missing" in panel.status_message.text()
+        assert shown(project) == shown_before and canvas.extent() == extent
+    finally:
+        moved.rename(raster)
+
+
+def test_graph_preview_without_a_current_chip_reports_why(panel, canvas):
+    panel.bind(None)
+    extent = QgsRectangle(canvas.extent())
+    layers = canvas.layers()
+
+    panel.view_buttons["Graph preview"].click()
+
+    assert "no current chip" in panel.status_message.text()
+    assert canvas.extent() == extent and canvas.layers() == layers
+
+
+def test_graph_refreshes_after_a_review_service_write(panel, canvas, labels):
+    item = panel.state["item"]
+    assert item["type"] == "gap"
+    tile = panel.zone.project.mapLayer(TILES).getFeature(
+        panel.state["chip"]["tile_fid"]
+    )
+    bounds = tile.geometry().boundingBox()
+    connector = frozenset(
+        (
+            (bounds.xMinimum() + 600, bounds.yMaximum() - 300),
+            (bounds.xMinimum() + 620, bounds.yMaximum() - 300),
+        )
+    )
+
+    def shown_edges():
+        return {
+            frozenset((p.x(), p.y()) for p in f.geometry().asPolyline())
+            for f in canvas.layers()[1].getFeatures()
+        }
+
+    panel.view_buttons["Graph preview"].click()
+    assert connector not in shown_edges()
+    panel.buttons["A"].click()
+    assert connector in shown_edges()
+    panel.undo_button.click()
+    assert connector not in shown_edges()
+    assert not labels.isModified()
 
 
 @pytest.mark.parametrize("legacy_id", [False, True])

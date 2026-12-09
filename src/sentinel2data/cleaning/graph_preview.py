@@ -41,7 +41,7 @@ def _training_window(tile, raster) -> Window:
             "The parent tile does not fit the packaged Sentinel-2 grid."
         )
 
-    window = Window(col * size, row * size, size, size)
+    window = Window(col_off=col * size, row_off=row * size, width=size, height=size)
     expected = window_box(window, grid)
     if not footprint.normalize().equals_exact(expected.normalize(), grid.a * 1e-6):
         raise GraphWindowUnavailable(

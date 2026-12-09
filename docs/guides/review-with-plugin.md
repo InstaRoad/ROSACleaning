@@ -117,7 +117,7 @@ When you open the zone again, the panel returns to the chip and the flag you wer
 
 ## Switch the view
 
-Keys `1` to `4` and the **View** buttons switch the map between four views. Each is a map theme saved in the zone project, so you can also pick it from the **Map Themes** button above the **Layers** panel.
+Use keys `1` to `5` or the **View** buttons to switch views. The first four are also available under **Map Themes** above the **Layers** panel.
 
 | Key | View | What shows |
 | --- | --- | --- |
@@ -125,8 +125,13 @@ Keys `1` to `4` and the **View** buttons switch the map between four views. Each
 | `2` | **NGI aerial** | The same layers over the aerial imagery. The project opens in this view |
 | `3` | **Sentinel-2 false colour** | The same layers over the Sentinel-2 image with NIR shown as red |
 | `4` | **Final preview** | Only the roads that will ship, over Sentinel-2 RGB |
+| `5` | **Graph preview** | The current chip's parent tile outline and training road graph over Sentinel-2 RGB |
 
 **Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It draws as soon as you pick it, at the same place on the map. It shows saved edits only. A hand edit shows after you save the Labels layer or after the panel's next action. Your unsaved edits stay unsaved when you open it.
+
+Use **Graph preview** to check where roads join or end in the training graph. The preview keeps the current map extent and names the tile in the legend. A dot marks a vertex with two neighbours, a square marks a dead end, and a diamond marks a junction. Hollow markers identify nodes that the generator excludes from keypoints at the tile border. A crossing with no shared graph node stays disconnected.
+
+Pan, zoom, or step to another chip in the same tile to inspect the same graph. Save a road edit or switch the road label base to see the updated graph. Opening the preview leaves unsaved edits in QGIS. If the package cannot supply the training window, the status bar gives the reason.
 
 ### Show or hide roads and flags
 
@@ -137,14 +142,14 @@ The **Roads** and **Flags** checkboxes under the View buttons hide an overlay so
 
 Turn **Chips**, **Tiles** and the imagery on or off in the **Layers** panel. The **Roads** and **Flags** checkboxes reflect changes you make to their layers in the **Layers** panel.
 
-Your choice stays as you move between chips and flags and switch among views `1`, `2` and `3`. **Final preview** shows its own layers and greys out the checkboxes. Press `1`, `2` or `3` to leave it, and your roads, flags, chips and tiles come back as you left them.
+Your choice stays as you move between chips and flags and switch among views `1`, `2` and `3`. Each preview shows its own layers and greys out the checkboxes. Press `1`, `2` or `3` to return to your review layers.
 
 Hiding a layer keeps what is selected on it. Show the layer, and the selection is there again. While **Flags** is off:
 
 - The flag list and the panel's keys work as usual.
 - The map's right-click menu skips the hidden flags.
 
-While **Roads** is off, or **Final preview** is on, **Cut road** (`C`) and **Pick road** (`P`) do nothing on the map. The panel tells you to turn on **Roads** first. The right-click menu skips the hidden reference roads.
+Use **Cut road** (`C`) and **Pick road** (`P`) in a review view with **Roads** on. The right-click menu skips hidden reference roads.
 
 **Show selection highlight** starts checked when a zone opens. Clear it to hide QGIS's selection colours and custom selection outlines on the map, so selected flags, chips and roads draw in their normal styles. Your selections stay in QGIS, the **Labels** attribute table still lists selected roads, the road tools still act on them, and the cyan fix highlight stays visible while **Labels** is visible in a review view. Check it again to bring the selection styling back at once. The setting stays as you leave it while you step through flags and chips, switch views or switch the road label base in the open zone, and starts checked again when you open another zone.
 
@@ -308,7 +313,7 @@ When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, o
 | `V` | Proposal or flag | Mark reviewed, or unmark a reviewed one. Changes no road |
 | `,` | Any | Previous flag in the flag list |
 | `.` | Any | Next flag in the flag list |
-| `1` `2` `3` `4` | Any | Switch the view. See [Switch the view](#switch-the-view) |
+| `1` `2` `3` `4` `5` | Any | Switch the view. See [Switch the view](#switch-the-view) |
 | `[` | Any | Previous chip in the chip order, zooms to it and outlines it in yellow |
 | `H` | Any | Mark the current chip reviewed (closing its unreviewed flags and rejecting pending proposals), or unmark the chip. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
 | `]` | Any | Next chip in the chip order, zooms to it and outlines it in yellow |

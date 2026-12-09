@@ -44,7 +44,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import docks, hints, roads
 from .client import ReviewClient, ServiceError
-from .graph import GRAPH_PREVIEW, GraphPreview
+from .graph import GRAPH_PREVIEW, ROAD_WRITES, GraphPreview
 from .search import parse as parse_fids
 from .status import (
     FOCUS_IN,
@@ -559,7 +559,9 @@ class ReviewPanel(QDockWidget):
             *(
                 (self.view_buttons[theme], hints.view(theme, key))
                 for key, theme in VIEW_KEYS.items()
+                if theme != GRAPH_PREVIEW
             ),
+            (self.view_buttons[GRAPH_PREVIEW], hints.GRAPH_PREVIEW),
             (self.reload_button, hints.RELOAD),
             (self.undo_fix_button, hints.UNDO_FIX),
             (self.snapping, hints.SNAPPING),
@@ -967,17 +969,21 @@ class ReviewPanel(QDockWidget):
         ):
             return
         try:
-            with self._ignoring_flag_selection():
+            with self._ignoring_flag_selection(), self._ignoring_labels_commit():
                 zone = self.zone.switch_label_base(label_base)
         except HandEditsNotSaved as exc:
             self.label_base.setCurrentIndex(
                 self.label_base.findData(self.zone.label_base)
             )
             self._say(str(exc), error=True)
+            self._refresh_graph()
             return
         self.client.close()
         self.bind(zone)
-        self._say(f"Road label base is now {LABEL_BASE_NAMES[label_base]}.", done=True)
+        if not self._graph.unavailable:
+            self._say(
+                f"Road label base is now {LABEL_BASE_NAMES[label_base]}.", done=True
+            )
 
     def _populate_context_menu(self, menu: QMenu, event):
         """List every visible flag and the nearest reference road within QGIS's
@@ -1091,6 +1097,7 @@ class ReviewPanel(QDockWidget):
         """Send one chip request, update the state, and show the current chip."""
         answer = self._request(op, writes=writes, **args)
         if answer is None:
+            self._refresh_graph()
             return False
         self.state = answer["state"]
         if answer.get("moved") is False:
@@ -1117,6 +1124,7 @@ class ReviewPanel(QDockWidget):
             self._say("")
         self._render()
         self._show_chip(zoom=zoom)
+        self._refresh_graph()
         return True
 
     def _show_chip(self, zoom: bool = True):
@@ -1373,11 +1381,17 @@ class ReviewPanel(QDockWidget):
         )
 
     def _labels_committed(self):
-        """Refresh Final preview and the selected road details after a QGIS save."""
+        """Refresh saved previews and the selected road details after a QGIS save."""
+        self._graph.invalidate()
         if self._saving_hand_edits or self.zone is None:
             return
         self._render_selected_roads()
         self.zone.refresh_final_preview(self.canvas)
+        self._refresh_graph()
+
+    def _refresh_graph(self):
+        chip = self.state.get("chip") if self.state else None
+        self._graph.refresh(self.zone, chip)
 
     def _feature_added(self, fid):
         if self._drawing:
@@ -1501,7 +1515,7 @@ class ReviewPanel(QDockWidget):
         if name is None:
             self._say(f"Nothing to {op}.")
             return
-        if self._send(op, writes=True):
+        if self._send(op, writes=True) and not self._graph.unavailable:
             self._say(f"{'Undid' if op == 'undo' else 'Redid'} {name}.", done=True)
 
     def _act_on_flag(self, op: str, item: dict) -> bool:
@@ -1560,6 +1574,8 @@ class ReviewPanel(QDockWidget):
         if not answer["ok"]:
             self._say(answer["error"], error=True)
             return None
+        if writes and op in ROAD_WRITES:
+            self._graph.invalidate()
         return answer
 
     def _send(
@@ -1574,6 +1590,7 @@ class ReviewPanel(QDockWidget):
         to the current flag unless ``zoom`` is False."""
         answer = self._request(op, writes=writes, **args)
         if answer is None:
+            self._refresh_graph()
             return False
         self.state = answer["state"]
         self._render()
@@ -1608,6 +1625,7 @@ class ReviewPanel(QDockWidget):
         else:
             self._say("")
         self._show(zoom, focus)
+        self._refresh_graph()
         return True
 
     def _filter(self) -> dict:
