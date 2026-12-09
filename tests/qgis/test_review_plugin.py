@@ -1899,51 +1899,96 @@ def trigger_menu(canvas, point: QgsPointXY, label: str, qgis_app):
     qgis_app.processEvents()
 
 
-def test_right_click_uses_the_identify_radius_and_the_nearest_flag(
+def add_test_flag(
+    project,
+    layer_id: str,
+    geometry: QgsGeometry,
+    *,
+    key: str,
+    flag_type: str,
+    reviewed: bool = False,
+    detector: str | None = None,
+    source: str | None = None,
+    raw_ids: str | None = None,
+    proposal_fid: int | None = None,
+) -> int:
+    layer = project.mapLayer(layer_id)
+    feature = QgsFeature(layer.fields())
+    feature.setGeometry(geometry)
+    feature["flag_key"] = key
+    feature["type"] = flag_type
+    feature["detector"] = detector or flag_type
+    feature["source"] = source or (
+        "reference"
+        if flag_type
+        in (
+            "additional_reference_road",
+            "missing_reference_road",
+            "invalid_car_reference_road",
+        )
+        else "labels"
+    )
+    if raw_ids is not None:
+        feature["raw_ids"] = raw_ids
+    if proposal_fid is not None:
+        feature["proposal_fid"] = proposal_fid
+    feature["reviewed"] = reviewed
+    ok, (added,) = layer.dataProvider().addFeatures([feature])
+    assert ok
+    # Two QGIS layers share the flags table, so alternating provider inserts
+    # leaves GDAL's cached feature_count stale unless we reset it.
+    gpkg = layer.source().split("|")[0]
+    with sqlite3.connect(gpkg) as con:
+        con.execute(
+            "UPDATE gpkg_ogr_contents SET feature_count = NULL WHERE table_name = 'flags'"
+        )
+    for lid in FLAG_LAYERS:
+        project.mapLayer(lid).reload()
+    return added.id()
+
+
+def test_right_click_lists_every_flag_within_the_identify_radius(
     project, canvas, panel, qgis_app, monkeypatch
 ):
     center = project.mapLayer(CHIPS).extent().center()
-    center = QgsPointXY(center.x() - 10000, center.y())
-    canvas.setExtent(
-        QgsRectangle(
-            center.x() - 300, center.y() - 300, center.x() + 300, center.y() + 300
-        )
-    )
+    x, y = center.x() - 10000, center.y()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
     qgis_app.processEvents()
 
-    def add_flag(layer_id, geometry, key):
-        layer = project.mapLayer(layer_id)
-        feature = QgsFeature(layer.fields())
-        feature.setGeometry(geometry)
-        feature["flag_key"] = key
-        feature["type"] = "stub"
-        feature["detector"] = "stub"
-        feature["source"] = "labels"
-        feature["reviewed"] = False
-        ok, (added,) = layer.dataProvider().addFeatures([feature])
-        assert ok
-        return added.id()
-
-    x, y = center.x(), center.y()
-    nearest = add_flag(
+    area = add_test_flag(
+        project,
         FLAG_AREAS,
         QgsGeometry.fromRect(QgsRectangle(x - 50, y - 50, x + 50, y + 50)),
-        "test:near-area",
+        key="test:near-area",
+        flag_type="missing_reference_road",
     )
-    point = QgsPointXY(x + 64, y)
-    point_fid = add_flag(FLAG_POINTS, QgsGeometry.fromPointXY(point), "test:far-point")
-    add_flag(
+    point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 64, y)),
+        key="test:far-point",
+        flag_type="stub",
+    )
+    add_test_flag(
+        project,
         FLAG_AREAS,
         QgsGeometry.fromRect(QgsRectangle(x - 80, y + 60, x - 75, y + 65)),
-        "test:far-area",
+        key="test:far-area",
+        flag_type="missing_reference_road",
     )
     panel.refresh()
 
     monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 90.0)
-    assert f"Select flag #{nearest}" in menu_labels(context_menu_at(canvas, center))
-    assert f"Select flag #{point_fid}" in menu_labels(
-        context_menu_at(canvas, QgsPointXY(x + 135, y))
-    )
+    both = [f"Select stub #{point}", f"Select missing_reference_road #{area}"]
+    # The far area's nearest corner is 96 map units from the centre.
+    assert menu_labels(context_menu_at(canvas, QgsPointXY(x, y))) == both
+    # 71 units from the point and 85 from the area's edge.
+    assert menu_labels(context_menu_at(canvas, QgsPointXY(x + 135, y))) == both
+    assert menu_labels(context_menu_at(canvas, QgsPointXY(x + 150, y))) == [
+        f"Select flag #{point}",
+        "Apply fix (A)",
+        "Mark reviewed (V)",
+    ]
     assert menu_labels(context_menu_at(canvas, QgsPointXY(x + 160, y))) == []
 
 
@@ -3011,3 +3056,230 @@ def test_review_service_write_refreshes_final_preview_without_moving_the_map(
         window.close()
         del bridge
         project.clear()
+
+
+def test_right_click_ranks_overlapping_flags_and_selects_without_moving_or_writing(
+    project, zone, canvas, panel, qgis_app, monkeypatch
+):
+    center = project.mapLayer(CHIPS).extent().center()
+    click = QgsPointXY(center.x() - 10_000, center.y())
+    x, y = click.x(), click.y()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+
+    # Create overlapping flags in reverse of their expected rank order so the
+    # test cannot pass by insertion/fid order alone.
+    far_outside = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 95, y)),
+        key="test:outside",
+        flag_type="stub",
+    )
+    nearby_area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x + 30, y - 10, x + 50, y + 10)),
+        key="test:nearby-area",
+        flag_type="invalid_car_reference_road",
+    )
+    large_area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 100, y - 100, x + 100, y + 100)),
+        key="test:large-area",
+        flag_type="missing_reference_road",
+        reviewed=True,
+    )
+    small_area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 20, y - 20, x + 20, y + 20)),
+        key="test:small-area",
+        flag_type="additional_reference_road",
+    )
+    far_point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 12, y)),
+        key="test:far-point",
+        flag_type="crossing",
+        reviewed=True,
+    )
+    near_point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(QgsPointXY(x + 4, y)),
+        key="test:near-point",
+        flag_type="stub",
+    )
+    panel.refresh()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+    view = canvas.extent()
+    before_flags = stored(
+        zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid"
+    )
+    before_filters = (
+        panel.filters["scope"].currentData(),
+        panel.filters["flag_type"].currentData(),
+        panel.hide_reviewed.isChecked(),
+    )
+
+    monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 60.0)
+    labels_shown = menu_labels(context_menu_at(canvas, click))
+    assert labels_shown == [
+        f"Select stub #{near_point}",
+        f"Select crossing #{far_point} (Reviewed)",
+        f"Select additional_reference_road #{small_area}",
+        f"Select missing_reference_road #{large_area} (Reviewed)",
+        f"Select invalid_car_reference_road #{nearby_area}",
+    ]
+    assert str(far_outside) not in " ".join(labels_shown)
+
+    # Choosing an entry loads it into Selected flag without changing extent,
+    # filters, or review status; applicable actions are enabled there.
+    trigger_menu(
+        canvas,
+        click,
+        f"Select missing_reference_road #{large_area} (Reviewed)",
+        qgis_app,
+    )
+    assert panel.state["item"]["fid"] == large_area
+    assert selected(project, *FLAG_LAYERS) == [large_area]
+    assert canvas.extent() == view
+    assert (
+        panel.filters["scope"].currentData(),
+        panel.filters["flag_type"].currentData(),
+        panel.hide_reviewed.isChecked(),
+    ) == before_filters
+    assert (
+        stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+        == before_flags
+    )
+    assert panel.buttons["V"].text() == "Unmark reviewed (V)"
+    assert panel.buttons["V"].isEnabled()
+    assert panel.buttons["A"].isEnabled()
+    assert not panel.buttons["X"].isEnabled()
+
+    # Choosing an unreviewed point flag inside the areas switches cleanly.
+    trigger_menu(canvas, click, f"Select stub #{near_point}", qgis_app)
+    assert panel.state["item"]["fid"] == near_point
+    assert selected(project, *FLAG_LAYERS) == [near_point]
+    assert canvas.extent() == view
+    assert (
+        stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+        == before_flags
+    )
+    assert panel.buttons["V"].text() == "Mark reviewed (V)"
+
+
+def test_right_click_orders_coincident_flags_by_fid_and_selects_filtered_ones(
+    project, zone, canvas, panel, qgis_app, monkeypatch
+):
+    center = project.mapLayer(CHIPS).extent().center()
+    click = QgsPointXY(center.x() - 10_000, center.y())
+    x, y = click.x(), click.y()
+    square = QgsRectangle(x - 30, y - 30, x + 30, y + 30)
+    first_area, second_area = (
+        add_test_flag(
+            project,
+            FLAG_AREAS,
+            QgsGeometry.fromRect(square),
+            key=f"test:same-area-{n}",
+            flag_type="missing_reference_road",
+        )
+        for n in (1, 2)
+    )
+    first_point, second_point = (
+        add_test_flag(
+            project,
+            FLAG_POINTS,
+            QgsGeometry.fromPointXY(click),
+            key=f"test:same-point-{n}",
+            flag_type="stub",
+            reviewed=n == 2,
+        )
+        for n in (1, 2)
+    )
+    panel.hide_reviewed.setChecked(True)
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+    view = canvas.extent()
+    monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 10.0)
+
+    assert menu_labels(context_menu_at(canvas, click)) == [
+        f"Select stub #{first_point}",
+        f"Select stub #{second_point} (Reviewed)",
+        f"Select missing_reference_road #{first_area}",
+        f"Select missing_reference_road #{second_area}",
+    ]
+
+    # Hide reviewed leaves the reviewed point out of the Flags list, but the
+    # map still shows it, so the menu selects it and keeps the filter on.
+    assert second_point not in [entry[0] for entry in panel._entries]
+    before = stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+    trigger_menu(canvas, click, f"Select stub #{second_point} (Reviewed)", qgis_app)
+    assert panel.state["item"]["fid"] == second_point
+    assert selected(project, *FLAG_LAYERS) == [second_point]
+    assert panel.hide_reviewed.isChecked()
+    assert canvas.extent() == view
+    assert (
+        stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+        == before
+    )
+
+
+def test_right_click_skips_flags_hidden_on_the_map(
+    project, zone, canvas, panel, qgis_app, monkeypatch
+):
+    center = project.mapLayer(CHIPS).extent().center()
+    click = QgsPointXY(center.x() - 10_000, center.y())
+    x, y = click.x(), click.y()
+    point = add_test_flag(
+        project,
+        FLAG_POINTS,
+        QgsGeometry.fromPointXY(click),
+        key="test:point",
+        flag_type="stub",
+    )
+    area = add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 30, y - 30, x + 30, y + 30)),
+        key="test:area",
+        flag_type="missing_reference_road",
+    )
+    add_test_flag(
+        project,
+        FLAG_AREAS,
+        QgsGeometry.fromRect(QgsRectangle(x - 40, y - 40, x + 40, y + 40)),
+        key="test:undrawn-area",
+        flag_type="stub",  # Flags (areas) has no category for it, so it is not drawn
+    )
+    panel.refresh()
+    canvas.setExtent(QgsRectangle(x - 300, y - 300, x + 300, y + 300))
+    qgis_app.processEvents()
+    monkeypatch.setattr(QgsMapTool, "searchRadiusMU", lambda _: 10.0)
+    assert menu_labels(context_menu_at(canvas, click)) == [
+        f"Select stub #{point}",
+        f"Select missing_reference_road #{area}",
+    ]
+
+    # Unticking the Flags (points) layer leaves one hit and its quick actions.
+    project.layerTreeRoot().findLayer(FLAG_POINTS).setItemVisibilityChecked(False)
+    assert menu_labels(context_menu_at(canvas, click)) == [
+        f"Select flag #{area}",
+        "Apply fix (A)",
+        "Mark reviewed (V)",
+    ]
+
+    # Unticking the area's type in its legend hides that category too.
+    areas = project.mapLayer(FLAG_AREAS)
+    key = next(
+        item.ruleKey()
+        for item in areas.renderer().legendSymbolItems()
+        if item.label() == "missing_reference_road"
+    )
+    areas.renderer().checkLegendSymbolItem(key, False)
+    assert menu_labels(context_menu_at(canvas, click)) == []

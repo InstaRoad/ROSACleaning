@@ -166,7 +166,9 @@ Selecting several flags or clearing the selection keeps the current flag. If its
 
 ### Right-click menu
 
-With **Labels** or any other layer active, right-click a flag or a reference road on the map. The menu offers the flag and reference road closest to the cursor within QGIS's Identify search radius. A click inside an area flag has zero distance to it.
+With **Labels** or any other layer active, right-click a flag or a reference road on the map. The menu lists every flag drawn on the map within QGIS's Identify search radius, and the reference road closest to the cursor.
+
+When only one flag is under the cursor, the menu offers that flag's actions:
 
 - **Select flag #N.** Makes that flag the panel's selected flag and selects its roads in **Labels**, without moving the map.
 - **Apply fix (A).** Applies the flag's fix and marks it reviewed.
@@ -174,7 +176,11 @@ With **Labels** or any other layer active, right-click a flag or a reference roa
 - **Mark reviewed (V)** or **Unmark reviewed (V)** toggles the flag's reviewed state without changing a road.
 - **Copy this road.** Copies the reference road under the cursor whole into **Labels** as `added` (`additional_reference_road`), with its mapped class and `data_source`, without moving the map or changing the active layer.
 
-Flag actions from the right-click menu leave the map in place and keep their target selected. A reviewed flag turns grey and faint, so the flags left around it keep their colour. A flag hidden by a filter or a hidden detector does not appear in the menu.
+When several flags overlap under the cursor, for example a point flag inside a large area flag, the menu lists one **Select** entry for each, such as **Select stub #12** or **Select missing_reference_road #40 (Reviewed)**. Point flags come first, nearest first. Areas that contain the cursor come next, smallest first, then other nearby flags. Choosing an entry only selects that flag. The map, the flag list's filters and the flag's reviewed state stay as they were. Its actions are then on the **Selected flag** buttons.
+
+The menu lists flags you can see on the map, even when the flag list's filters or **Hide reviewed** leave them out. A flag is left out when its layer is hidden in the **Layers** panel or its type is unticked in the layer's legend.
+
+Flag actions from the right-click menu leave the map in place and keep their target selected. A reviewed flag turns grey and faint, so the flags left around it keep their colour.
 
 QGIS shows this right-click menu with **Pan Map** and **Select Features by Area or Single Click**. It does not show it with **Identify Features** or **Select Features by Polygon**.
 
@@ -386,7 +392,7 @@ The panel's undo history lasts until you open another zone, switch the road labe
 
 To undo the fix of an older flag, without undoing the actions after it:
 
-1. Pick the flag in the flag list, or press `,` until you reach it. Or select the flag on the map, or right-click it and choose **Select flag #N**.
+1. Pick the flag in the flag list, or press `,` until you reach it. Or select the flag on the map, or right-click it and choose **Select flag #N**, or its **Select** entry when flags overlap.
 2. Click **Undo fix**.
 
 A road the fix deleted comes back, and a connector you accepted turns back into a proposal. A proposal you rejected, either with `X` or by marking its chip reviewed with `H`, comes back too. A road you edited in QGIS after the fix keeps your edit. A road another flag's fix also deleted stays deleted. The flag stays reviewed. Press `V` to unmark it.

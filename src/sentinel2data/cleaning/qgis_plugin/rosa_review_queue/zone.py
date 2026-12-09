@@ -8,11 +8,14 @@ and points the layers at the other version, styles kept.
 """
 
 import os
+from contextlib import contextmanager
+from dataclasses import dataclass
 
 from qgis.core import (
     Qgis,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsExpressionContextUtils,
     QgsFeatureRequest,
     QgsFillSymbol,
     QgsGeometry,
@@ -20,10 +23,13 @@ from qgis.core import (
     QgsPointXY,
     QgsProject,
     QgsRectangle,
+    QgsRenderContext,
     QgsVectorLayer,
 )
 from qgis.gui import QgsHighlight, QgsMapTool
 from qgis.PyQt.QtGui import QColor
+
+from .roads import is_null
 
 # Layer ids the packager writes into every zone project (``qgis_project``).
 LABELS = "rosa_zone_labels"
@@ -84,6 +90,16 @@ MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW_THEME)
 # packager names the version folders (``contract.LABEL_BASES``).
 LABEL_BASES = ("cdngi", "overture")
 LABEL_BASE_FILE = "label_base"
+
+
+@dataclass(frozen=True)
+class FlagHit:
+    """One visible flag found within the map right-click search radius."""
+
+    fid: int
+    type: str
+    reviewed: bool
+    is_proposal: bool
 
 
 class HandEditsNotSaved(Exception):
@@ -545,9 +561,12 @@ class Zone:
         bounds = transform.transformBoundingBox(bounds)
         return transform.transform(point), max(bounds.width(), bounds.height()) / 2
 
-    def flag_at(self, point: QgsPointXY, tolerance: float) -> int | None:
-        """The fid of the nearest flag within the radius in the zone's CRS.
-        Equally near flags are ordered by fid."""
+    def flags_at(self, canvas, point: QgsPointXY, tolerance: float) -> list[FlagHit]:
+        """Every flag drawn on ``canvas`` within ``tolerance`` of ``point``, in
+        the zone's CRS, one per fid, ranked for the right-click menu: point
+        flags by distance, then areas containing the point from smallest to
+        largest, then other nearby flags by distance. Ties go by fid. The
+        Flags list's filters play no part."""
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(
             point.x() - tolerance,
@@ -555,20 +574,40 @@ class Zone:
             point.x() + tolerance,
             point.y() + tolerance,
         )
-        request = QgsFeatureRequest().setFilterRect(near).setNoAttributes()
-        hits = []
+        request = QgsFeatureRequest().setFilterRect(near)
+        ranked: dict[int, tuple[tuple[int, float, int], FlagHit]] = {}
         for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
-            if not isinstance(layer, QgsVectorLayer) or not self.layer_visible(
-                layer_id
-            ):
+            if not isinstance(layer, QgsVectorLayer) or not self.on_map(canvas, layer):
                 continue
-            for feature in layer.getFeatures(request):
-                if feature.hasGeometry():
-                    distance = feature.geometry().distance(here)
-                    if 0 <= distance <= tolerance:
-                        hits.append((distance, feature.id()))
-        return min(hits)[1] if hits else None
+            with _drawn_on(canvas, layer) as drawn:
+                for feature in layer.getFeatures(request):
+                    if not feature.hasGeometry() or not drawn(feature):
+                        continue
+                    geometry = feature.geometry()
+                    distance = geometry.distance(here)
+                    if not 0 <= distance <= tolerance:
+                        continue
+                    fid = feature.id()
+                    if geometry.type() == Qgis.GeometryType.Point:
+                        rank = (0, distance, fid)
+                    elif geometry.type() == Qgis.GeometryType.Polygon and distance == 0:
+                        rank = (1, geometry.area(), fid)
+                    else:
+                        rank = (2, distance, fid)
+                    if fid not in ranked or rank < ranked[fid][0]:
+                        ranked[fid] = (rank, _flag_hit(feature))
+        return [hit for _, hit in sorted(ranked.values(), key=lambda pair: pair[0])]
+
+    def on_map(self, canvas, layer: QgsVectorLayer) -> bool:
+        """Whether ``layer`` is drawn on ``canvas``: ticked in the Layers panel
+        with its groups, and inside its scale range."""
+        node = self.project.layerTreeRoot().findLayer(layer.id())
+        return (
+            node is not None
+            and node.isVisible()
+            and layer.isInScaleRange(canvas.scale())
+        )
 
     def reference_at(self, point: QgsPointXY, tolerance: float) -> int | None:
         """The fid of the reference road nearest ``point``, in the zone's CRS,
@@ -623,3 +662,35 @@ class Zone:
 def _gpkg_of(layer: QgsVectorLayer) -> str:
     """The file an OGR layer reads, without its ``|layername=`` options."""
     return layer.source().split("|")[0]
+
+
+@contextmanager
+def _drawn_on(canvas, layer: QgsVectorLayer):
+    """Yield a test of whether ``layer``'s renderer draws a feature on
+    ``canvas``. A flag whose category is unticked, or whose type has none, is
+    not drawn."""
+    renderer = layer.renderer().clone()
+    context = QgsRenderContext.fromMapSettings(canvas.mapSettings())
+    context.expressionContext().appendScope(QgsExpressionContextUtils.layerScope(layer))
+    renderer.startRender(context, layer.fields())
+
+    def drawn(feature) -> bool:
+        context.expressionContext().setFeature(feature)
+        return renderer.willRenderFeature(feature, context)
+
+    try:
+        yield drawn
+    finally:
+        renderer.stopRender(context)
+
+
+def _flag_hit(feature) -> FlagHit:
+    flag_type, reviewed, proposal_fid = (
+        feature[name] for name in ("type", "reviewed", "proposal_fid")
+    )
+    return FlagHit(
+        fid=feature.id(),
+        type=str(flag_type) if flag_type else "",
+        reviewed=bool(reviewed),
+        is_proposal=not is_null(proposal_fid),
+    )

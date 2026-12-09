@@ -900,35 +900,46 @@ class ReviewPanel(QDockWidget):
         self._say(f"Road label base is now {LABEL_BASE_NAMES[label_base]}.")
 
     def _populate_context_menu(self, menu: QMenu, event):
-        """List the flag and the reference road nearest the cursor within QGIS's
-        search radius and their quick actions in the map canvas's right-click
-        menu, whatever layer is active."""
+        """List every visible flag and the nearest reference road within QGIS's
+        Identify radius in the map canvas's right-click menu, whatever layer is
+        active."""
         if self.zone is None or self.state is None:
             return
         point, tolerance = self.zone.identify_radius(self.canvas, event.mapPoint())
-        fid = self.zone.flag_at(point, tolerance)
-        entry = next((e for e in self._entries if e[0] == fid), None)
-        if fid is not None and entry is not None:
-            kind = "proposal" if fid in self.state["proposal_fids"] else "flag"
-            reviewed = entry[3]
+        hits = self.zone.flags_at(self.canvas, point, tolerance)
+        if len(hits) == 1:
+            hit = hits[0]
+            kind = "proposal" if hit.is_proposal else "flag"
             if menu.actions():
                 menu.addSeparator()
-            select_action = menu.addAction(f"Select flag #{fid}")
+            select_action = menu.addAction(f"Select flag #{hit.fid}")
             select_action.triggered.connect(
-                lambda _=False, f=fid: self._send("select_flag", zoom=False, fid=f)
+                lambda _=False, f=hit.fid: self._send(
+                    "select_found_flag", zoom=False, fid=f
+                )
             )
             for key, (label, kinds, op) in ACTIONS.items():
                 if op in MOVES or kind not in kinds:
                     continue
                 args = {}
                 if op == "mark_reviewed":
-                    if reviewed:
+                    if hit.reviewed:
                         label = "Unmark reviewed"
-                    args = {"reviewed": not reviewed}
+                    args = {"reviewed": not hit.reviewed}
                 action = menu.addAction(f"{label} ({key})")
                 action.triggered.connect(
-                    lambda _=False, f=fid, operation=op, fields=args: self._context_act(
-                        operation, f, **fields
+                    lambda _=False, f=hit.fid, operation=op, fields=args: (
+                        self._context_act(operation, f, **fields)
+                    )
+                )
+        elif len(hits) > 1:
+            if menu.actions():
+                menu.addSeparator()
+            for hit in hits:
+                action = menu.addAction(_context_choice_label(hit))
+                action.triggered.connect(
+                    lambda _=False, f=hit.fid: self._send(
+                        "select_found_flag", zoom=False, fid=f
                     )
                 )
         ref_fid = self.zone.reference_at(point, tolerance)
@@ -1875,3 +1886,10 @@ def _entry_text(n: int, entry: list) -> str:
 
 def _ids(fids) -> str:
     return ", ".join(map(str, fids))
+
+
+def _context_choice_label(hit) -> str:
+    """Selection-only right-click entry for one overlapping flag."""
+    flag_type = hit.type or "flag"
+    suffix = " (Reviewed)" if hit.reviewed else ""
+    return f"Select {flag_type} #{hit.fid}{suffix}"
