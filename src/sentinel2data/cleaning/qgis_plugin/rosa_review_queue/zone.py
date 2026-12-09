@@ -258,14 +258,25 @@ class Zone:
             node.setItemVisibilityChecked(checked)
         return True
 
-    def show(self, canvas, item: dict | None, zoom: bool = True):
+    def show(
+        self,
+        canvas,
+        item: dict | None,
+        zoom: bool = True,
+        roads: list[int] | None = None,
+    ):
         """Zoom ``canvas`` to the item's extent and select its feature,
-        leaving which layers show to the annotator. With ``zoom`` False the
-        map stays where it is, for an item the annotator picked on it."""
+        leaving which layers show to the annotator. When ``roads`` is given,
+        select those fids in Labels so the attribute table and road tools
+        point at them. With ``zoom`` False the map stays where it is."""
         for layer_id in (*FLAG_LAYERS, TILES):
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
                 layer.removeSelection()
+        if roads is not None:
+            labels = self.project.mapLayer(LABELS)
+            if isinstance(labels, QgsVectorLayer):
+                labels.selectByIds(list(roads))
         if item is None:
             return
         selected = (TILES,) if item["kind"] == "tile" else FLAG_LAYERS
@@ -280,11 +291,10 @@ class Zone:
             canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
         canvas.refresh()
 
-    def item_at(self, point: QgsPointXY, tolerance: float) -> tuple[str, int] | None:
-        """The flag or tile under ``point``, in the zone's CRS, as ``("flag",
-        fid)`` or ``("tile", fid)``: the nearest point flag within
-        ``tolerance``, else the smallest area flag within it, else the tile
-        that holds the point. A flag wins over the tile it lies in."""
+    def flag_at(self, point: QgsPointXY, tolerance: float) -> int | None:
+        """The fid of the flag under ``point``, in the zone's CRS: the nearest
+        point flag within ``tolerance``, else the smallest area flag within it.
+        None when no flag lies within ``tolerance``."""
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(
             point.x() - tolerance,
@@ -293,7 +303,7 @@ class Zone:
             point.y() + tolerance,
         )
 
-        def within(layer_id, distance):
+        def within(layer_id):
             layer = self.project.mapLayer(layer_id)
             if not isinstance(layer, QgsVectorLayer):
                 return []
@@ -301,16 +311,13 @@ class Zone:
             return [
                 f
                 for f in layer.getFeatures(request)
-                if f.hasGeometry() and f.geometry().distance(here) <= distance
+                if f.hasGeometry() and f.geometry().distance(here) <= tolerance
             ]
 
-        if points := within(FLAG_POINTS, tolerance):
-            best = min(points, key=lambda f: (f.geometry().distance(here), f.id()))
-            return "flag", best.id()
-        if areas := within(FLAG_AREAS, tolerance):
-            return "flag", min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
-        if tiles := within(TILES, 0):
-            return "tile", min(f.id() for f in tiles)
+        if points := within(FLAG_POINTS):
+            return min(points, key=lambda f: (f.geometry().distance(here), f.id())).id()
+        if areas := within(FLAG_AREAS):
+            return min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
         return None
 
     def zoom(self, canvas, extent: QgsRectangle):

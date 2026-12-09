@@ -4,9 +4,10 @@ shows the state that comes back. Its road tools edit the labels layer in
 QGIS's edit buffer (see ``roads``). Its chip keys step through the chips
 overlay, which stands apart from the review (see ``chips``)."""
 
+from contextlib import contextmanager
+
 from qgis.core import QgsApplication, QgsSettings, QgsTolerance
 from qgis.PyQt.QtCore import QEvent, Qt, QTimer
-from qgis.PyQt.QtGui import QCursor
 from qgis.PyQt.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -34,7 +35,15 @@ from qgis.PyQt.QtWidgets import (
 from . import chips, docks, roads
 from .client import ReviewClient, ServiceError
 from .search import parse as parse_fids
-from .zone import LABEL_BASES, LABELS, MAP_THEMES, TILES, HandEditsNotSaved, Zone
+from .zone import (
+    FLAG_LAYERS,
+    LABEL_BASES,
+    LABELS,
+    MAP_THEMES,
+    TILES,
+    HandEditsNotSaved,
+    Zone,
+)
 
 # Button key -> (label, the item kinds it acts on, what it does).
 # What it does is one of FLAG_OPS, "tile", or one of MOVES.
@@ -59,16 +68,9 @@ FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
 # View key -> the map theme it applies.
 VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate(MAP_THEMES)}
 
-# The map tool that picks the flag or tile clicked on the map and offers its
-# actions at the mouse. An item picked so stays current after an action and
-# the map stays put, for working through a zone tile by tile.
-MARK_KEY = "M"
-
 # Chip key -> button label. The keys sit side by side on the keyboard: back
 # a chip, mark it done and go on, or go on without marking.
 CHIP_KEYS = {"G": "Previous chip", "H": "Chip done", "J": "Next chip"}
-# Mark on map's menu choices for the chip under the click.
-CHIP_DONE, CHIP_NOT_DONE = "chip done", "chip not done"
 
 # Road tool key -> button label. Cut and pick are map tools; keep and delete
 # act on the picked labels rows.
@@ -115,11 +117,10 @@ class ReviewPanel(QDockWidget):
         self._labels = None
         self._drawing = False
         self._draw_tool = None
+        self._flag_watchers: list = []
+        self._syncing_selection = 0
         self.zone: Zone | None = None
         self.state: dict | None = None
-        # The (kind, fid) of the item last picked on the map with Mark on
-        # map, while it is the current item.
-        self._picked: tuple[str, int] | None = None
         # The zone's chips overlay, once its file exists, and the chip the
         # annotator is on.
         self.overlay: chips.Chips | None = None
@@ -233,10 +234,6 @@ class ReviewPanel(QDockWidget):
         )
         self.note.returnPressed.connect(lambda: self.act("T"))
         flag_box.addWidget(self.note)
-        self.mark_button = QPushButton(f"Mark on map ({MARK_KEY})")
-        self.mark_button.setCheckable(True)
-        self.mark_button.clicked.connect(lambda _=False: self.mark())
-        flag_box.addWidget(self.mark_button)
 
         # Selected roads: cut a road with one click, pick a piece, keep or
         # delete it, or draw one.
@@ -267,10 +264,9 @@ class ReviewPanel(QDockWidget):
             self.tools = {
                 "C": roads.ClickTool(canvas, self._cut_at),
                 "P": roads.ClickTool(canvas, self._pick_at),
-                MARK_KEY: roads.ClickTool(canvas, self._mark_at),
             }
             canvas.mapToolSet.connect(self._tool_changed)
-        self.tool_buttons = {**self.road_buttons, MARK_KEY: self.mark_button}
+            canvas.contextMenuAboutToShow.connect(self._populate_context_menu)
 
         # Search: go to one label, raw label or flag by its number, or step
         # through a pasted list of them, such as a report's (see ``search``).
@@ -427,8 +423,6 @@ class ReviewPanel(QDockWidget):
         """What the panel's key ``key`` does, or None if it is not one."""
         if key in VIEW_KEYS:
             return lambda: self.view(VIEW_KEYS[key])
-        if key == MARK_KEY:
-            return self.mark
         if key in CHIP_KEYS:
             return lambda: self.chip_key(key)
         if key in ROAD_KEYS:
@@ -518,6 +512,7 @@ class ReviewPanel(QDockWidget):
             self.zone.clear_highlights()
         self.zone = zone
         self._watch_labels(zone)
+        self._watch_flags(zone)
         self._follow_snapping(zone)
         # A package from before the road label base choice has one version.
         self.label_base.setEnabled(zone is not None and zone.label_base is not None)
@@ -533,7 +528,6 @@ class ReviewPanel(QDockWidget):
                 box.addItem(reason, reason)
             box.blockSignals(False)
         self.state = None
-        self._picked = None
         # A pasted list names fids of the zone it was pasted for.
         self.clear_fid_list()
         self.overlay, self.chip = None, None
@@ -572,7 +566,8 @@ class ReviewPanel(QDockWidget):
         ):
             return
         try:
-            zone = self.zone.switch_label_base(label_base)
+            with self._ignoring_flag_selection():
+                zone = self.zone.switch_label_base(label_base)
         except HandEditsNotSaved as exc:
             self.label_base.setCurrentIndex(
                 self.label_base.findData(self.zone.label_base)
@@ -583,96 +578,60 @@ class ReviewPanel(QDockWidget):
         self.bind(zone)
         self._say(f"Road label base is now {LABEL_BASE_NAMES[label_base]}.")
 
-    def mark(self):
-        """Switch to the Mark on map tool."""
-        if self.zone is None or MARK_KEY not in self.tools:
-            return
-        self.canvas.setMapTool(self.tools[MARK_KEY])
-        self._say(
-            "Click a flag, or a tile away from its flags, then pick an action. "
-            "The map stays where it is."
-        )
-
-    def _mark_at(self, map_point):
-        """Make the flag or tile clicked on the map the current item, without
-        moving the map, and offer its actions at the mouse. Away from flags,
-        the menu also marks the chip under the click, when there are chips."""
+    def _populate_context_menu(self, menu: QMenu, event):
+        """List the flag nearest the cursor within QGIS's search radius and
+        its quick actions in the map canvas's right-click menu, whatever layer
+        is active."""
         if self.zone is None or self.state is None:
             return
         labels = self.zone.project.mapLayer(LABELS)
-        point = self.tools[MARK_KEY].toLayerCoordinates(labels, map_point)
-        tolerance = QgsTolerance.vertexSearchRadius(labels, self.canvas.mapSettings())
-        hit = self.zone.item_at(point, tolerance)
-        chip = None
-        if self.overlay is not None and (hit is None or hit[0] == "tile"):
-            chip = self.overlay.at(point)
-        if hit is None and chip is None:
-            self._say("No flag or tile there.", error=True)
-            return
-        entry = None
-        if hit is not None:
-            layer_kind, fid = hit
-            entry = next(
-                (
-                    e
-                    for e in self._entries
-                    if e[1] == fid and (e[0] == "tile") == (layer_kind == "tile")
-                ),
-                None,
+        if labels is not None:
+            point = self.canvas.mapSettings().mapToLayerCoordinates(
+                labels, event.mapPoint()
             )
-            if entry is None and chip is None:
-                self._say(
-                    f"Flag #{fid} is not in this queue: its detector is hidden, or "
-                    "a filter leaves it out."
-                    if layer_kind == "flag"
-                    else "That tile is not in this queue: only kept tiles are "
-                    "reviewed, and a filter may leave tiles out.",
-                    error=True,
-                )
-                return
-        # The chips stand apart from the queue: a click on a chip moves the
-        # queue to its tile only when a tile action is picked.
-        if entry is not None and chip is None and not self._pick(entry):
+            tolerance = QgsTolerance.vertexSearchRadius(
+                labels, self.canvas.mapSettings()
+            )
+        else:
+            point = event.mapPoint()
+            tolerance = QgsTolerance.vertexSearchRadius(self.canvas.mapSettings())
+        fid = self.zone.flag_at(point, tolerance)
+        if fid is None:
             return
-        choice = self._choose(entry[0] if entry else None, chip)
-        if choice in (CHIP_DONE, CHIP_NOT_DONE):
-            self._mark_chip(chip, choice == CHIP_DONE)
-        elif choice is not None:
-            if chip is not None and not self._pick(entry):
-                return
-            self.act(choice)
+        entry = next((e for e in self._entries if e[0] != "tile" and e[1] == fid), None)
+        if entry is None:
+            return
+        kind, _, _, status = entry
+        reviewed = bool(status)
+        if menu.actions():
+            menu.addSeparator()
+        select_action = menu.addAction(f"Select flag #{fid}")
+        select_action.triggered.connect(
+            lambda _=False, f=fid: self._send("select_flag", zoom=False, fid=f)
+        )
+        apply_action = menu.addAction("Apply fix")
+        apply_action.triggered.connect(
+            lambda _=False, f=fid: self._context_act("apply_fix", f)
+        )
+        if kind == "proposal":
+            reject_action = menu.addAction("Reject")
+            reject_action.triggered.connect(
+                lambda _=False, f=fid: self._context_act("reject", f)
+            )
+        review_action = menu.addAction(
+            "Unmark reviewed" if reviewed else "Mark reviewed"
+        )
+        review_action.triggered.connect(
+            lambda _=False, f=fid, r=not reviewed: self._context_act(
+                "mark_reviewed", f, reviewed=r
+            )
+        )
 
-    def _pick(self, entry: list) -> bool:
-        """Make queue entry ``entry``, clicked on the map, the current item."""
-        kind, fid, name, _ = entry
-        if not self._send("go_to", zoom=False, kind=kind, fid=fid):
-            return False
-        self._picked = (kind, fid)
-        name = f"tile {name}" if kind == "tile" else f"#{fid} {name}"
-        self._say(f"Picked {name}. Pick an action, or press its key.")
-        return True
-
-    def action_menu(self, kind: str | None, chip: int | None = None) -> QMenu:
-        """The actions on an item of ``kind``, each named with its key, after
-        marking ``chip`` done or not, when the click is on one."""
-        menu = QMenu(self)
-        if chip is not None:
-            if self.overlay.is_done(chip):
-                menu.addAction("Chip not done").setData(CHIP_NOT_DONE)
-            else:
-                menu.addAction("Chip done (H)").setData(CHIP_DONE)
-            if kind is not None:
-                menu.addSeparator()
-        for key, (text, kinds, what) in ACTIONS.items():
-            if kind is not None and kind in kinds and what not in MOVES:
-                menu.addAction(f"{text} ({key})").setData(key)
-        return menu
-
-    def _choose(self, kind: str | None, chip: int | None) -> str | None:
-        """Ask at the mouse which action to take on the picked item. None
-        when the annotator closes the menu; the item's keys still work."""
-        chosen = self.action_menu(kind, chip).exec(QCursor.pos())
-        return chosen.data() if chosen is not None else None
+    def _context_act(self, op: str, fid: int, **args):
+        """Run a right-click action on flag ``fid`` with ``stay`` so the panel
+        stays on it and the map does not move."""
+        if self._send(op, writes=True, zoom=False, fid=fid, stay=True, **args):
+            self._say(f"#{fid}: {DONE[op]}. {self.message.text()}".strip())
 
     def chip_key(self, key: str):
         """Run chip key ``key``: step back or on a chip, or mark the chip done
@@ -700,16 +659,6 @@ class ReviewPanel(QDockWidget):
         self.chip = step
         self._show_chip()
         self._say("")
-
-    def _mark_chip(self, chip: int, done: bool):
-        """Mark ``chip``, picked on the map, done or not, without moving the map."""
-        if self._write_chip(chip, done):
-            self.chip = chip
-            self.overlay.select(chip)
-            self._render_chip()
-            self._say(
-                f"Marked {self.overlay.name(chip)} {'done' if done else 'not done'}."
-            )
 
     def _write_chip(self, chip: int, done: bool) -> bool:
         try:
@@ -811,8 +760,16 @@ class ReviewPanel(QDockWidget):
         self._say(f"{text} Saved with your next action; Ctrl+Z undoes it.")
 
     def release_tools(self):
-        """Stop using the road map tools, before the plugin unloads."""
+        """Stop using the road map tools and canvas hooks, before unloading."""
         self._watch_labels(None)
+        self._watch_flags(None)
+        if self.canvas is not None:
+            try:
+                self.canvas.contextMenuAboutToShow.disconnect(
+                    self._populate_context_menu
+                )
+            except (TypeError, RuntimeError):
+                pass
         if not self.tools:
             return
         self.canvas.mapToolSet.disconnect(self._tool_changed)
@@ -821,7 +778,7 @@ class ReviewPanel(QDockWidget):
 
     def _tool_changed(self, tool, *_):
         for key, own in self.tools.items():
-            self.tool_buttons[key].setChecked(tool is own)
+            self.road_buttons[key].setChecked(tool is own)
         if tool is not self._draw_tool or tool is None:
             self._drawing = False
         self.road_buttons["L"].setChecked(self._drawing)
@@ -856,6 +813,69 @@ class ReviewPanel(QDockWidget):
             f"to finish, then OK. It is saved as added, {self.add_reason.currentData()}. "
             "Never trace Overture."
         )
+
+    @contextmanager
+    def _ignoring_flag_selection(self):
+        """Suppress selection-following while the plugin itself updates
+        layer selections or reloads layers."""
+        self._syncing_selection += 1
+        try:
+            yield
+        finally:
+            self._syncing_selection -= 1
+
+    def _watch_flags(self, zone: Zone | None):
+        """Follow single-flag selections on the Flags layers."""
+        for layer, slot in self._flag_watchers:
+            try:
+                layer.selectionChanged.disconnect(slot)
+            except (TypeError, RuntimeError):  # gone with the old project
+                pass
+        self._flag_watchers = []
+        if zone is None:
+            return
+        for layer_id in FLAG_LAYERS:
+            layer = zone.project.mapLayer(layer_id)
+            if layer is None:
+                continue
+
+            def on_change(*_, lyr=layer):
+                self._flag_selection_changed(lyr)
+
+            layer.selectionChanged.connect(on_change)
+            self._flag_watchers.append((layer, on_change))
+
+    def _flag_selection_changed(self, changed_layer):
+        """Make a single flag selected on the Flags layers the panel's
+        selected flag, without moving the map. Selecting several flags or
+        none leaves the selected flag as it was."""
+        if (
+            self._syncing_selection
+            or self.zone is None
+            or self.state is None
+            or not self.isVisible()
+        ):
+            return
+        item = self.state["item"]
+        current_fid = (
+            item["fid"] if item is not None and item["kind"] != "tile" else None
+        )
+        ids = changed_layer.selectedFeatureIds()
+        other_ids = [
+            fid
+            for layer, _ in self._flag_watchers
+            if layer is not changed_layer
+            for fid in layer.selectedFeatureIds()
+        ]
+        if len(ids) == 1 and (not other_ids or other_ids == [current_fid]):
+            target = ids[0]
+        elif not ids and len(other_ids) == 1:
+            target = other_ids[0]
+        else:
+            return
+        if target == current_fid:
+            return
+        self._send("select_flag", zoom=False, focus=False, fid=target)
 
     def _watch_labels(self, zone):
         """Watch the zone's labels layer for roads added while drawing."""
@@ -951,29 +971,15 @@ class ReviewPanel(QDockWidget):
             self._say(f"{key} does not apply to {_kind_name(kind)}.", error=True)
             return
         if what in MOVES:
-            self._picked = None
             self._send(what)
             return
         assert item is not None  # only previous acts with no item
-        # An item picked on the map stays current, and the map stays put.
-        stay = self._picked == (kind, item["fid"])
         if what == "tile":
             note = self.note.text().strip() or None
-            sent = self._send(
-                "review_tile",
-                writes=True,
-                zoom=not stay,
-                fid=item["fid"],
-                note=note,
-                stay=stay,
-            )
-            if sent:
+            if self._send("review_tile", writes=True, fid=item["fid"], note=note):
                 self.note.clear()
         else:
-            sent = self._act_on_flag(what, item, stay)
-        if sent and stay:
-            name = f"Tile {item['tile_id']}" if kind == "tile" else f"#{item['fid']}"
-            self._say(f"{name}: {DONE[what]}. {self.message.text()}".strip())
+            self._act_on_flag(what, item)
 
     def undo_fix(self):
         """Put back what Apply fix or Reject did on the current flag."""
@@ -986,28 +992,28 @@ class ReviewPanel(QDockWidget):
                 error=True,
             )
             return
-        stay = self._picked == (item["kind"], item["fid"])
-        if self._act_on_flag("undo_fix", item, stay) and stay:
-            self._say(
-                f"#{item['fid']}: {DONE['undo_fix']}. {self.message.text()}".strip()
-            )
+        self._act_on_flag("undo_fix", item)
 
-    def _act_on_flag(self, op: str, item: dict, stay: bool) -> bool:
+    def _act_on_flag(self, op: str, item: dict) -> bool:
         """Send flag action ``op`` on ``item``. Mark reviewed toggles it."""
         args = {"reviewed": not item["reviewed"]} if op == "mark_reviewed" else {}
-        return self._send(
-            op, writes=True, zoom=not stay, fid=item["fid"], stay=stay, **args
-        )
+        return self._send(op, writes=True, fid=item["fid"], **args)
 
     def _jump(self, index: int):
         """Go to the item picked in the jump list."""
         if self.zone is None or not 0 <= index < len(self._entries):
             return
         kind, fid, _, _ = self._entries[index]
-        self._picked = None
         self._send("go_to", kind=kind, fid=fid)
 
-    def _send(self, op: str, writes: bool = False, zoom: bool = True, **args) -> bool:
+    def _send(
+        self,
+        op: str,
+        writes: bool = False,
+        zoom: bool = True,
+        focus: bool = True,
+        **args,
+    ) -> bool:
         """Send one request and show the state it answers with, zooming to
         the current item unless ``zoom`` is False. A write saves the
         annotator's open edits first and reloads the layers after."""
@@ -1032,7 +1038,8 @@ class ReviewPanel(QDockWidget):
             return False
         finally:
             if writes:
-                self.zone.reload()
+                with self._ignoring_flag_selection():
+                    self.zone.reload()
         if not answer["ok"]:
             self._say(answer["error"], error=True)
             return False
@@ -1048,7 +1055,7 @@ class ReviewPanel(QDockWidget):
         else:
             self._say("")
         self._render()
-        self._show(zoom)
+        self._show(zoom, focus)
         return True
 
     def _filter(self) -> dict:
@@ -1058,14 +1065,21 @@ class ReviewPanel(QDockWidget):
             if box.currentData() is not None
         }
 
-    def _show(self, zoom: bool = True):
+    def _show(self, zoom: bool = True, focus: bool = True):
         if not self.isVisible():
             return
         if self.zone is not None and self.state is not None:
-            self.zone.show(self.canvas, self.state["item"], zoom)
+            with self._ignoring_flag_selection():
+                self.zone.show(
+                    self.canvas,
+                    self.state["item"],
+                    zoom,
+                    roads=self.state.get("roads", ()),
+                )
             fix = self.state.get("fix")
             self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
-        self.body.setFocus()
+        if focus:
+            self.body.setFocus()
 
     def _render(self):
         state = self.state
@@ -1085,7 +1099,6 @@ class ReviewPanel(QDockWidget):
             bool(item and (item.get("fix_applied") or item.get("rejected")))
         )
         self.note.setEnabled(kind == "tile")
-        self.mark_button.setEnabled(state is not None and MARK_KEY in self.tools)
         self._render_chip()
         self._render_jump(state)
         for key, button in self.road_buttons.items():
@@ -1205,9 +1218,9 @@ class ReviewPanel(QDockWidget):
         found = answer["found"]
         entry = next((e for e in self._entries if e[0] != "tile" and e[1] == fid), None)
         if kind == "flag" and entry is not None:
-            self._picked = None
-            return self._send("go_to", kind=entry[0], fid=fid)
-        self.zone.show_found(self.canvas, kind, found["feature"], found["extent"])
+            return self._send("select_flag", fid=fid)
+        with self._ignoring_flag_selection():
+            self.zone.show_found(self.canvas, kind, found["feature"], found["extent"])
         if kind == "flag":
             self._say(f"Flag {fid} is not in the queue with these filters.")
         else:
@@ -1260,13 +1273,11 @@ def _key_name(event) -> str:
     return f"Shift+{text}" if shifted else text
 
 
-# What each action did, for the message after one on an item picked on the map.
+# What each right-click action did, for the message line after it.
 DONE = {
-    "tile": "marked reviewed",
     "apply_fix": "fix applied, marked reviewed",
     "reject": "rejected, marked reviewed",
     "mark_reviewed": "reviewed toggled",
-    "undo_fix": "fix undone",
 }
 
 

@@ -88,6 +88,8 @@ def _answer(request: dict) -> dict:
             answer["moved"] = moved is not None
         case "go_to":
             review.go_to(gpkg, request["kind"], request["fid"], queue_filter)
+        case "select_flag":
+            review.select_flag(gpkg, request["fid"], queue_filter)
         case op:
             raise ValueError(f"unknown op {op!r}")
     return answer | {"state": _state(gpkg, queue_filter)}
@@ -108,6 +110,9 @@ def _state(gpkg, queue_filter) -> dict:
     return {
         "item": None if item is None else _item(item),
         "fix": _fix(gpkg, item),
+        "roads": list(review.flag_roads(gpkg, item.fid))
+        if isinstance(item, review.FlagItem)
+        else [],
         "index": len(queue) if item is None else queue.index(item),
         "length": len(queue),
         "items": [_entry(i) for i in queue],
