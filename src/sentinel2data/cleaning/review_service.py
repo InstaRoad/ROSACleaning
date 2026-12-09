@@ -19,7 +19,7 @@ import dataclasses
 import json
 import sys
 
-from sentinel2data.cleaning import review, review_history
+from sentinel2data.cleaning import graph_preview, review, review_history
 from sentinel2data.cleaning.contract import FLAG_TYPES
 
 # The values the plugin's lists offer: the ``QueueFilter`` scope and flag
@@ -74,6 +74,9 @@ class Service:
         if op == "find":
             found = review.find(gpkg, request["kind"], request["fid"])
             return {"ok": True, "found": dataclasses.asdict(found)}
+        if op == "graph_preview":
+            graph = graph_preview.training_graph(gpkg, request.get("chip_fid"))
+            return {"ok": True, "graph": graph}
 
         listed = _listed(request)
         if op in ("undo", "redo"):
