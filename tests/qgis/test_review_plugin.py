@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from qgis.core import (
+    Qgis,
     QgsFeature,
     QgsGeometry,
     QgsMapRendererParallelJob,
@@ -19,12 +20,14 @@ from qgis.core import (
 )
 from qgis.gui import QgsDualView, QgsMapCanvas, QgsMapMouseEvent, QgsMapTool
 from qgis.PyQt.QtCore import QPoint, QSize, Qt
-from qgis.PyQt.QtGui import QColor, QMouseEvent
+from qgis.PyQt.QtGui import QColor, QImage, QMouseEvent, QPainter
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import (
     QAction,
     QApplication,
+    QCheckBox,
     QDockWidget,
+    QGroupBox,
     QLineEdit,
     QMainWindow,
     QMenu,
@@ -1821,3 +1824,305 @@ def test_right_click_copy_this_road_works_with_labels_active_without_moving(
     trigger_menu(canvas, mid, "Copy this road", qgis_app)
     assert labels.featureCount() == before_count + 1
     assert "already copied" in panel.message.text()
+
+
+# --- Show selection highlight toggle ----------------------------------------
+
+
+def grab_canvas(canvas, qgis_app) -> QImage:
+    """Wait for ``canvas`` to finish painting and return its current image."""
+    qgis_app.processEvents()
+    canvas.waitWhileRendering()
+    qgis_app.processEvents()
+    image = QImage(canvas.size(), QImage.Format.Format_ARGB32)
+    painter = QPainter(image)
+    canvas.render(painter)
+    painter.end()
+    return image
+
+
+def render_canvas_layer(canvas, layer, extent, qgis_app) -> QImage:
+    """Render ``layer`` on ``canvas`` at ``extent`` as the annotator sees it."""
+    canvas.setLayers([layer])
+    canvas.setExtent(extent)
+    canvas.refresh()
+    return grab_canvas(canvas, qgis_app)
+
+
+def test_show_selection_highlight_hides_and_restores_selection_styling(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    toggle = panel.show_selection_highlight
+    assert isinstance(toggle, QCheckBox)
+    assert toggle.text() == "Show selection highlight"
+    assert toggle.isChecked() and toggle.isEnabled()
+    view_boxes = [b for b in panel.findChildren(QGroupBox) if b.title() == "View"]
+    assert len(view_boxes) == 1 and view_boxes[0].isAncestorOf(toggle)
+    assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    canvas.setFixedSize(140, 140)
+    qgis_app.processEvents()
+    canvas.setCachingEnabled(True)
+    canvas.setCanvasColor(QColor(0, 0, 0))
+    canvas.setSelectionColor(QColor(255, 255, 0))
+
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_areas = project.mapLayer(FLAG_AREAS)
+    chips = project.mapLayer(CHIPS)
+
+    point_feat = next(flag_points.getFeatures())
+    point_extent = point_feat.geometry().boundingBox().buffered(25)
+
+    road_feat = long_kept_road(labels)
+    road_mid = (
+        road_feat.geometry().interpolate(road_feat.geometry().length() / 2).asPoint()
+    )
+    road_extent = QgsRectangle(
+        road_mid.x() - 30, road_mid.y() - 30, road_mid.x() + 30, road_mid.y() + 30
+    )
+
+    area_fid = add_area_flag(project, zone, panel, road_feat)
+    area_feat = flag_areas.getFeature(area_fid)
+    area_extent = area_feat.geometry().boundingBox().buffered(10)
+
+    chip_feat = next(chips.getFeatures())
+    chip_extent = chip_feat.geometry().boundingBox().buffered(20)
+
+    # Check each target layer independently (point flag, area flag with custom
+    # outline, chip with custom outline, road) and confirm toggling immediately
+    # repaints cached canvas output without a manual refresh or extent change.
+    for name, layer, fid, extent in (
+        ("point flag", flag_points, point_feat.id(), point_extent),
+        ("area flag", flag_areas, area_fid, area_extent),
+        ("chip", chips, chip_feat.id(), chip_extent),
+        ("road", labels, road_feat.id(), road_extent),
+    ):
+        layer.removeSelection()
+        zone.clear_highlights()
+        unselected = render_canvas_layer(canvas, layer, extent, qgis_app)
+
+        layer.selectByIds([fid])
+        zone.clear_highlights()
+        selected_on = render_canvas_layer(canvas, layer, extent, qgis_app)
+        assert selected_on.size() == unselected.size()
+        assert selected_on != unselected, f"{name} should show selection styling"
+
+        # Turning off repaints immediately to the normal unselected styling.
+        toggle.click()
+        assert not toggle.isChecked()
+        assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+        assert layer.selectedFeatureIds() == [fid], f"{name} lost selection ID"
+        assert grab_canvas(canvas, qgis_app) == unselected, (
+            f"{name} should immediately render with normal styling when toggle is off"
+        )
+
+        # Turning back on immediately restores selection styling (including custom outlines).
+        toggle.click()
+        assert toggle.isChecked()
+        assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+        assert layer.selectedFeatureIds() == [fid], f"{name} lost selection ID"
+        assert grab_canvas(canvas, qgis_app) == selected_on, (
+            f"{name} should immediately restore selection styling when toggle is on"
+        )
+
+
+def test_hiding_selection_highlight_preserves_selection_table_editing_and_fix_overlay(
+    project, zone, labels, canvas, window, panel, browser, qgis_app
+):
+    # Open Split layout so the docked Labels attribute table (ShowSelected) is live.
+    panel.layout_buttons["split"].click()
+    qgis_app.processEvents()
+    table_view = panel.table_dock.findChild(QgsDualView)
+    assert table_view is not None
+
+    # Ensure we start on a flag that has a proposed fix highlight.
+    panel._jump(first_proposal(panel))
+    qgis_app.processEvents()
+    first_item = panel.state["item"]
+    first_fix = panel.state["fix"]
+    assert first_fix and first_fix["labels"]
+    assert sorted(panel.zone.highlighted) == sorted(first_fix["labels"])
+    assert panel.zone._highlights and all(h.isVisible() for h in panel.zone._highlights)
+
+    before_flags = selected(project, *FLAG_LAYERS)
+    before_chips = selected(project, CHIPS)
+    before_labels = selected(project, LABELS)
+    before_item_text = panel.item_label.text()
+    before_fix_text = panel.fix_label.text()
+    before_chip_text = panel.chip_label.text()
+    assert before_flags and before_chips and before_labels
+    assert table_view.filteredFeatureCount() == len(before_labels)
+
+    # Turn Show selection highlight OFF.
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not panel.show_selection_highlight.isChecked()
+    assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    # Existing selections, attribute table, panel summaries, and cyan fix overlay stay.
+    assert selected(project, *FLAG_LAYERS) == before_flags
+    assert selected(project, CHIPS) == before_chips
+    assert selected(project, LABELS) == before_labels
+    assert table_view.filteredFeatureCount() == len(before_labels)
+    assert panel.item_label.text() == before_item_text
+    assert panel.fix_label.text() == before_fix_text
+    assert panel.chip_label.text() == before_chip_text
+    assert sorted(panel.zone.highlighted) == sorted(first_fix["labels"])
+    assert panel.zone._highlights and all(h.isVisible() for h in panel.zone._highlights)
+
+    # Pick a different road while the toggle is OFF: selection, attribute table,
+    # and road editing tools (D / K) all work normally.
+    road = long_kept_road(labels)
+    mid = road.geometry().interpolate(road.geometry().length() / 2).asPoint()
+    panel.road("P")
+    canvas.setExtent(
+        QgsRectangle(mid.x() - 100, mid.y() - 100, mid.x() + 100, mid.y() + 100)
+    )
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    qgis_app.processEvents()
+    assert labels.selectedFeatureIds() == [road.id()]
+    assert table_view.filteredFeatureCount() == 1
+
+    panel.road("D")
+    qgis_app.processEvents()
+    assert labels.getFeature(road.id())["status"] == "deleted"
+    panel.road("K")
+    qgis_app.processEvents()
+    assert labels.getFeature(road.id())["status"] == "kept"
+
+    # Select another flag (a stub with a fix highlight) while the toggle is OFF.
+    stub_fid = next(
+        e[0]
+        for e in panel.state["items"]
+        if e[2] == "stub" and e[0] != first_item["fid"]
+    )
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_points.selectByIds([stub_fid])
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] == stub_fid
+    assert str(stub_fid) in panel.item_label.text()
+    assert sorted(labels.selectedFeatureIds()) == expected_roads(zone, stub_fid)
+    assert table_view.filteredFeatureCount() == len(labels.selectedFeatureIds())
+    assert panel.zone.highlighted and all(h.isVisible() for h in panel.zone._highlights)
+    assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    # Turn Show selection highlight back ON: selection styling returns for the
+    # selection made while the toggle was off.
+    canvas.setFixedSize(140, 140)
+    qgis_app.processEvents()
+    canvas.setCachingEnabled(True)
+    canvas.setCanvasColor(QColor(0, 0, 0))
+    canvas.setSelectionColor(QColor(255, 255, 0))
+    stub_extent = flag_points.getFeature(stub_fid).geometry().boundingBox().buffered(25)
+    zone.clear_highlights()
+    rendered_off = render_canvas_layer(canvas, flag_points, stub_extent, qgis_app)
+    panel.show_selection_highlight.click()
+    rendered_on = grab_canvas(canvas, qgis_app)
+    assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+    assert flag_points.selectedFeatureIds() == [stub_fid]
+    assert rendered_on != rendered_off
+
+
+def test_show_selection_highlight_persists_in_zone_resets_on_new_zone_and_restores_on_leave_or_unload(
+    built, tmp_path, zone, canvas, client, window, panel, qgis_app
+):
+    draw_sel = Qgis.MapSettingsFlag.DrawSelection
+    other_flag = Qgis.MapSettingsFlag.Antialiasing
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() | other_flag)
+
+    # Turn off within the open zone.
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not panel.show_selection_highlight.isChecked()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    assert canvas.mapSettings().testFlag(other_flag)
+
+    # Persists through flag navigation, chip navigation, and all view/preview switches.
+    panel.act(".")
+    panel.act(",")
+    panel.chip_key("]")
+    panel.chip_key("[")
+    for theme in (
+        "Sentinel-2 RGB",
+        "Final preview",
+        "Sentinel-2 false colour",
+        "NGI aerial",
+    ):
+        panel.view_buttons[theme].click()
+        qgis_app.processEvents()
+        assert not panel.show_selection_highlight.isChecked(), theme
+        assert not canvas.mapSettings().testFlag(draw_sel), theme
+
+    # Resets to on when another zone opens directly.
+    other_project = open_copy(only_dir(built / "zones"), tmp_path / "other_zone")
+    other_zone = Zone.of(other_project)
+    panel.bind(other_zone)
+    qgis_app.processEvents()
+    assert panel.show_selection_highlight.isChecked()
+    assert panel.show_selection_highlight.isEnabled()
+    assert canvas.mapSettings().testFlag(draw_sel)
+
+    # Leaving ROSA review (bind(None)) restores the prior QGIS setting (True).
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    panel.bind(None)
+    qgis_app.processEvents()
+    assert not panel.show_selection_highlight.isEnabled()
+    assert panel.show_selection_highlight.isChecked()
+    assert canvas.mapSettings().testFlag(draw_sel)
+    assert canvas.mapSettings().testFlag(other_flag)
+
+    # When the prior QGIS setting was False, entering ROSA review turns it on
+    # and leaving ROSA review restores False.
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() & ~draw_sel)
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    panel.bind(other_zone)
+    qgis_app.processEvents()
+    assert panel.show_selection_highlight.isChecked()
+    assert canvas.mapSettings().testFlag(draw_sel)
+    panel.bind(None)
+    qgis_app.processEvents()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+
+    # Unloading the plugin (release_tools) restores the prior QGIS setting:
+    # 1) prior True, toggled off while in zone -> restored to True on unload.
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() | draw_sel)
+    second = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, second)
+    second.bind(other_zone)
+    second.show_selection_highlight.click()
+    qgis_app.processEvents()
+    assert not canvas.mapSettings().testFlag(draw_sel)
+    second.release_tools()
+    window.removeDockWidget(second)
+    assert canvas.mapSettings().testFlag(draw_sel)
+
+    # 2) prior False, turned on by entering zone -> restored to False on unload.
+    canvas.setMapSettingsFlags(canvas.mapSettings().flags() & ~draw_sel)
+    third = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, third)
+    third.bind(other_zone)
+    qgis_app.processEvents()
+    assert canvas.mapSettings().testFlag(draw_sel)
+    third.release_tools()
+    window.removeDockWidget(third)
+    assert not canvas.mapSettings().testFlag(draw_sel)
+
+
+def test_show_selection_highlight_stays_off_through_a_road_label_base_switch(
+    zone, canvas, panel, qgis_app
+):
+    panel.show_selection_highlight.click()
+    qgis_app.processEvents()
+
+    pick_label_base(panel, qgis_app, "overture")
+
+    assert panel.zone.label_base == "overture"
+    assert not panel.show_selection_highlight.isChecked()
+    assert not canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)
+
+    # Leaving ROSA review still restores the canvas flag from before the zone.
+    panel.bind(None)
+    assert canvas.mapSettings().testFlag(Qgis.MapSettingsFlag.DrawSelection)

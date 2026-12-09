@@ -6,6 +6,7 @@ QGIS's edit buffer (see ``roads``)."""
 from contextlib import contextmanager
 
 from qgis.core import (
+    Qgis,
     QgsApplication,
     QgsFeatureRequest,
     QgsSettings,
@@ -350,6 +351,11 @@ class ReviewPanel(QDockWidget):
             views.addWidget(button, n // 2, n % 2)
             self.view_buttons[theme] = button
         view_box.addLayout(views)
+        self.show_selection_highlight = QCheckBox("Show selection highlight")
+        self.show_selection_highlight.setChecked(True)
+        self.show_selection_highlight.toggled.connect(self._set_selection_highlight)
+        view_box.addWidget(self.show_selection_highlight)
+        self._prior_draw_selection: bool | None = None
 
         # Snapping: the project's own snapping switch, which QGIS's Snapping
         # toolbar also turns on and off.
@@ -509,6 +515,58 @@ class ReviewPanel(QDockWidget):
                 error=True,
             )
 
+    def _set_selection_highlight(self, show: bool):
+        """Show or hide selection styling on the canvas while keeping QGIS
+        selections, attribute tables and editing tools intact."""
+        if self.zone is None:
+            return
+        self._apply_draw_selection(show)
+
+    def _reset_selection_highlight(self, zone: Zone | None):
+        """Start each newly opened zone with selection highlights on,
+        remembering the canvas's prior setting once and restoring it when
+        leaving ROSA review. A road label base switch keeps the setting."""
+        if zone is None:
+            self._restore_selection_highlight()
+            self.show_selection_highlight.blockSignals(True)
+            self.show_selection_highlight.setChecked(True)
+            self.show_selection_highlight.setEnabled(False)
+            self.show_selection_highlight.blockSignals(False)
+            return
+        if self._prior_draw_selection is None and self.canvas is not None:
+            self._prior_draw_selection = self.canvas.mapSettings().testFlag(
+                Qgis.MapSettingsFlag.DrawSelection
+            )
+        self.show_selection_highlight.blockSignals(True)
+        self.show_selection_highlight.setChecked(True)
+        self.show_selection_highlight.setEnabled(self.canvas is not None)
+        self.show_selection_highlight.blockSignals(False)
+        self._apply_draw_selection(True)
+
+    def _restore_selection_highlight(self):
+        """Put back the canvas's DrawSelection flag from before ROSA review."""
+        if self._prior_draw_selection is None:
+            return
+        prior = self._prior_draw_selection
+        self._prior_draw_selection = None
+        self._apply_draw_selection(prior)
+
+    def _apply_draw_selection(self, show: bool):
+        """Set QGIS's DrawSelection flag on the canvas and redraw cached layers."""
+        if self.canvas is None:
+            return
+        try:
+            flag = Qgis.MapSettingsFlag.DrawSelection
+            if self.canvas.mapSettings().testFlag(flag) == show:
+                return
+            flags = self.canvas.mapSettings().flags()
+            updated = (flags | flag) if show else (flags & ~flag)
+            self.canvas.setMapSettingsFlags(updated)
+            self.canvas.clearCache()
+            self.canvas.refresh()
+        except RuntimeError:  # canvas deleted during shutdown
+            pass
+
     def _follow_snapping(self, zone: Zone | None):
         """Show the snapping switch of ``zone``'s project, and keep showing
         it as QGIS changes it."""
@@ -547,6 +605,9 @@ class ReviewPanel(QDockWidget):
 
     def bind(self, zone: Zone | None):
         """Work on ``zone``, or show that no zone project is open."""
+        same_zone = (
+            self.zone is not None and zone is not None and zone.root == self.zone.root
+        )
         if self.zone is not None:
             self.zone.clear_highlights()
         self.zone = zone
@@ -554,6 +615,8 @@ class ReviewPanel(QDockWidget):
         self._watch_labels(zone)
         self._watch_flags(zone)
         self._follow_snapping(zone)
+        if not same_zone:
+            self._reset_selection_highlight(zone)
         # A package from before the road label base choice has one version.
         self.label_base.setEnabled(zone is not None and zone.label_base is not None)
         if zone is not None and zone.label_base is not None:
@@ -814,6 +877,7 @@ class ReviewPanel(QDockWidget):
 
     def release_tools(self):
         """Stop using the road map tools and canvas hooks, before unloading."""
+        self._restore_selection_highlight()
         self._watch_labels(None)
         self._watch_flags(None)
         if self.canvas is not None:

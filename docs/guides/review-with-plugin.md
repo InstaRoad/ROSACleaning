@@ -39,7 +39,7 @@ The panel has these parts, from top to bottom:
 - **Selected flag.** The current flag, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
 - **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
-- **View.** The four view buttons. See [Switch the view](#switch-the-view).
+- **View.** The four view buttons and the **Show selection highlight** checkbox. See [Switch the view](#switch-the-view).
 - **Snapping.** Shows **Snapping on** or **Snapping off**. Click it to turn the project's snapping on or off.
 - **Undo.** **Undo (`Z`)** and **Redo (`Shift+Z`)** take back the panel's last action and put it in again. See [Saving and undo](#saving-and-undo).
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
@@ -127,6 +127,8 @@ Keys `1` to `4` and the **View** buttons switch the map between four views. Each
 **Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It shows saved edits only, so it shows a hand edit after the next action or after you save the layer.
 
 A view turns on every layer it lists and turns the others off. A layer you turn on or off by hand stays that way until you pick a view again.
+
+**Show selection highlight** starts checked when a zone opens. Clear it to hide QGIS's selection colours and custom selection outlines on the map, so selected flags, chips and roads draw in their normal styles. Your selections stay in QGIS, the **Labels** attribute table still lists selected roads, the road tools still act on them, and the cyan fix highlight stays on the map. Check it again to bring the selection styling back at once. The setting stays as you leave it while you step through flags and chips switch views or switch the road label base in the open zone, and starts checked again when you open another zone.
 
 If the panel says the project has no map theme, the zone was packaged before the themes. Ask kelviy to migrate it, as [Migrate zones](migrate-zones.md) describes.
 
