@@ -2122,7 +2122,7 @@ def test_right_click_lists_every_flag_within_the_identify_radius(
     # The far area's nearest corner is 96 map units from the centre.
     assert menu_labels(context_menu_at(canvas, QgsPointXY(x, y))) == both
     menu = context_menu_at(canvas, QgsPointXY(x, y))
-    panel.view_buttons["Aerial"].click()
+    panel.view_buttons["NGI aerial"].click()
     routine = panel.status.text
     menu.hovered.emit(menu.actions()[0])
     assert (panel.status.kind, panel.status.text) == (
