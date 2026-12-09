@@ -16,7 +16,7 @@ import shapely
 
 from sentinel2data.cleaning import packager, review
 from sentinel2data.cleaning.qgis_plugin.rosa_review_queue.client import ReviewClient
-from sentinel2data.cleaning.review_service import handle
+from sentinel2data.cleaning.review_service import Service
 from tests.sentinel2data.test_detect import gpkg, raw_id_of, run_detect, update_in_place
 from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
 from tests.sentinel2data.test_review import (
@@ -38,18 +38,29 @@ def zone(zones):
     return gpkg(zones)
 
 
-def ask(zone, op, **args):
-    """``handle``'s answer as it arrives over the wire."""
-    response = json.loads(json.dumps(handle({"op": op, "gpkg": str(zone), **args})))
+def handle(request: dict, service: Service | None = None) -> dict:
+    """``request`` answered by ``service``, or by a fresh one, as on a service
+    restart, so a test with no undo or redo needs no session."""
+    return (service or Service()).handle(request)
+
+
+def ask(zone, op, service: Service | None = None, **args):
+    """The answer from ``service``, or a fresh one, as it arrives over the wire."""
+    request = {"op": op, "gpkg": str(zone), **args}
+    response = json.loads(json.dumps(handle(request, service)))
     assert response["ok"], response
     return response
 
 
-def refused(zone, op, **args):
-    """``handle``'s answer to a request it refuses, after checking that the
+def refused(zone, op, service: Service | None = None, **args):
+    """The answer to a request the service refuses, after checking that the
     flags, labels and chips are unchanged."""
-    flags, labels, chips = read(zone, "flags"), read(zone, "labels"), read(zone, "chips")
-    response = handle({"op": op, "gpkg": str(zone), **args})
+    flags, labels, chips = (
+        read(zone, "flags"),
+        read(zone, "labels"),
+        read(zone, "chips"),
+    )
+    response = handle({"op": op, "gpkg": str(zone), **args}, service)
     assert response["ok"] is False, response
     assert response["error"]
     assert_same_rows(read(zone, "flags"), flags)

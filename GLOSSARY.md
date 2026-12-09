@@ -191,6 +191,10 @@ _Avoid_: Review backend, queue engine
 The review core run as a separate process that answers one JSON request per line. It runs in the repo's Python, because QGIS's Python lacks the core's libraries. The QGIS plugin starts it and sends it one request per key.
 _Avoid_: Review server, review API
 
+**Plugin undo**:
+Taking back the review panel's last write through the review service with `Z`, and putting it in again with `Shift+Z` (redo). The service keeps the history for one session on one zone GeoPackage, never in the zone. It is separate from QGIS's Ctrl+Z, which undoes hand edits, and from **Undo fix**, which puts back one flag's fix whenever it was applied.
+_Avoid_: Undo fix (for this), Ctrl+Z
+
 **Review position**:
 The flag and the chip an annotator is on, stored in the zone GeoPackage so that reopening the zone resumes on both. The flag list and the chip sweep each keep their own row. After a flag action the position moves to the next unreviewed flag in the list.
 _Avoid_: Cursor, bookmark
