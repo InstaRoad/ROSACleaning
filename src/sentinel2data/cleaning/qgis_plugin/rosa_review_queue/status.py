@@ -10,15 +10,16 @@ from collections.abc import Callable
 
 from qgis.gui import QgsStatusBar
 from qgis.PyQt.QtCore import QEvent, QObject, QSize, Qt
-from qgis.PyQt.QtGui import QPainter
 from qgis.PyQt.QtWidgets import (
     QLabel,
     QMenu,
     QPushButton,
     QSizePolicy,
     QStyle,
-    QStyleOption,
+    QStyleOptionButton,
+    QStylePainter,
     QWidget,
+    QWidgetAction,
 )
 
 from .hints import MENU_HINT
@@ -60,18 +61,18 @@ _FOCUS_SPECS = {
 }
 
 _MESSAGE_STYLES = {
-    "": "QLabel { background: transparent; border: none; padding: 0px; }",
+    "": "QPushButton { background: transparent; border: none; }",
     KIND_SUCCESS: (
-        "QLabel { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7;"
+        "QPushButton { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7;"
         " border-radius: 3px; padding: 1px 6px; }"
     ),
     KIND_ERROR: (
-        "QLabel { background: #ffebee; color: #b71c1c; border: 1px solid #ef9a9a;"
+        "QPushButton { background: #ffebee; color: #b71c1c; border: 1px solid #ef9a9a;"
         " border-radius: 3px; padding: 1px 6px; font-weight: bold; }"
     ),
-    KIND_INFO: "QLabel { background: transparent; border: none; padding: 1px 6px; }",
+    KIND_INFO: "QPushButton { background: transparent; border: none; padding: 1px 6px; }",
     KIND_HINT: (
-        "QLabel { background: transparent; border: none; padding: 1px 6px;"
+        "QPushButton { background: transparent; border: none; padding: 1px 6px;"
         " font-style: italic; }"
     ),
 }
@@ -100,15 +101,29 @@ class FocusBadge(QPushButton):
         self.setToolTip(tooltip)
 
 
-class StatusMessageLabel(QLabel):
-    """Single-line status label that elides long messages without widening the
-    main window, while keeping ``text()`` exact."""
+class StatusMessageButton(QPushButton):
+    """Elide feedback to fit the status bar and open the full text on demand."""
 
     def __init__(self):
         super().__init__()
         self.setObjectName("RosaStatusMessage")
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.setMinimumWidth(120)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleDescription("Open the full review feedback.")
+        self._details_menu = QMenu(self)
+        self._details = QLabel()
+        self._details.setTextFormat(Qt.TextFormat.PlainText)
+        self._details.setWordWrap(True)
+        self._details.setMaximumWidth(440)
+        self._details.setMargin(8)
+        self._details.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard
+        )
+        details_item = QWidgetAction(self._details_menu)
+        details_item.setDefaultWidget(self._details)
+        self._details_menu.addAction(details_item)
         self.kind = ""
         self.set_message("", "")
 
@@ -117,37 +132,40 @@ class StatusMessageLabel(QLabel):
         effective_kind = kind if flat else ""
         self.kind = effective_kind
         self.setText(flat)
-        self.setToolTip(text.strip())
-        self.setStyleSheet(_MESSAGE_STYLES[effective_kind])
+        details = text.strip()
+        self._details.setText(details)
+        self.setToolTip(details)
+        self.setMenu(self._details_menu if flat else None)
+        self.setEnabled(bool(flat))
+        self.setStyleSheet(
+            _MESSAGE_STYLES[effective_kind]
+            + "QPushButton { text-align: left; }"
+            + "QPushButton:focus { border: 1px solid palette(highlight); }"
+        )
 
     def minimumSizeHint(self) -> QSize:
         hint = super().minimumSizeHint()
         return QSize(min(hint.width(), 120), hint.height())
 
-    def paintEvent(self, a0):
+    def paintEvent(self, _event):
+        if not self.text():
+            return
         style = self.style()
         if style is None:
             return
-        painter = QPainter(self)
-        opt = QStyleOption()
-        opt.initFrom(self)
-        style.drawPrimitive(QStyle.PrimitiveElement.PE_Widget, opt, painter, self)
-        text = self.text()
-        if not text:
-            return
-        rect = self.contentsRect()
-        elided = self.fontMetrics().elidedText(
-            text, Qt.TextElideMode.ElideRight, rect.width()
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        contents = style.subElementRect(
+            QStyle.SubElement.SE_PushButtonContents, option, self
         )
-        style.drawItemText(
-            painter,
-            rect,
-            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-            self.palette(),
-            self.isEnabled(),
-            elided,
-            self.foregroundRole(),
+        menu_width = style.pixelMetric(
+            QStyle.PixelMetric.PM_MenuButtonIndicator, option, self
         )
+        option.text = self.fontMetrics().elidedText(
+            self.text(), Qt.TextElideMode.ElideRight, contents.width() - menu_width
+        )
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
 
 
 class ReviewStatusBar(QObject):
@@ -157,7 +175,7 @@ class ReviewStatusBar(QObject):
     def __init__(self, on_focus_click=None):
         super().__init__()
         self._bar = None
-        self.message_label = StatusMessageLabel()
+        self.message_label = StatusMessageButton()
         self.focus_badge = FocusBadge()
         if on_focus_click is not None:
             self.focus_badge.clicked.connect(lambda _=False: on_focus_click())

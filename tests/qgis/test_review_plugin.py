@@ -1705,7 +1705,7 @@ def test_pick_and_cut_prompt_to_show_roads_when_roads_are_hidden(
         panel.road_buttons[key].click()
         assert canvas.mapTool() is before_tool
         assert not panel.road_buttons[key].isChecked()
-        assert "Roads" in panel.message.text()
+        assert "Roads" in panel.status.text
 
     # If Cut was already armed and Roads is then hidden, clicking on the map
     # prompts instead of cutting.

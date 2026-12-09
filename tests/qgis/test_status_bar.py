@@ -1,7 +1,7 @@
 """Headless Qt/QGIS tests for the review status bar widgets and feedback rules."""
 
 from qgis.gui import QgsStatusBar
-from qgis.PyQt.QtCore import QEvent, Qt
+from qgis.PyQt.QtCore import QEvent, Qt, QTimer
 from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import QApplication, QLabel, QMainWindow, QPushButton
 from rosa_review_queue.status import (
@@ -194,6 +194,42 @@ def test_hover_replaces_routine_feedback_restores_on_leave_and_keeps_errors(qgis
         QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
         assert status.kind == KIND_INFO
         assert status.text == "Flag 3 of 10: #8 gap."
+    finally:
+        status.detach()
+        window.close()
+
+
+def test_clipped_feedback_can_be_opened_with_the_keyboard(qgis_app):
+    window = QMainWindow()
+    status = ReviewStatusBar()
+    status.attach(window.statusBar())
+    feedback = status.message_label
+    feedback.setFixedWidth(120)
+    window.show()
+    qgis_app.processEvents()
+
+    try:
+        message = (
+            "Could not save edits:\nLabel 42 was changed outside the review panel."
+        )
+        status.show_error(message)
+        assert (
+            feedback.fontMetrics().horizontalAdvance(feedback.text()) > feedback.width()
+        )
+        menu = feedback.menu()
+        seen = []
+
+        def inspect_popup():
+            details = menu.findChild(QLabel)
+            seen.append((menu.isVisible(), details.text()))
+            menu.hide()
+
+        feedback.setFocus()
+        QTimer.singleShot(50, inspect_popup)
+        QTest.keyClick(feedback, Qt.Key.Key_Space)
+        QTest.qWait(60)
+        assert seen == [(True, message)]
+        assert status.kind == KIND_ERROR
     finally:
         status.detach()
         window.close()

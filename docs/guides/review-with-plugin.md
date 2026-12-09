@@ -43,7 +43,7 @@ The panel has these parts, from top to bottom:
 - **Undo.** **Undo (`Z`)** and **Redo (`Shift+Z`)** take back the panel's last action and put it in again. See [Saving and undo](#saving-and-undo).
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
 
-The QGIS status bar stays visible as you scroll the panel. A green message reports a completed change. A red message explains why an action failed and stays until your next action. Navigation and tool prompts use the default text colour. Hover over an action button for a hint. Move the pointer away to see the previous result again.
+The QGIS status bar stays visible as you scroll the panel. A green message reports a completed change. A red message explains why an action failed and stays until your next action. Navigation and tool prompts use the default text colour. Click the status message to read its full text. Hover over an action button for a hint. Move the pointer away to see the previous result again.
 
 If a zone or tile ID is shortened, hover over it to read the full ID. Right-click it and choose **Copy full identifier** to copy the ID.
 
