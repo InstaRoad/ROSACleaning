@@ -39,6 +39,7 @@ from rosa_review_queue.zone import (
     FLAG_POINTS,
     LABELS,
     RAW_LABELS,
+    REFERENCE,
     S2_RGB,
     TILES,
     Zone,
@@ -1229,13 +1230,14 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         qgis_app.processEvents()
         return canvas.extent()
 
-    # Point flag: Select flag #N, Apply fix, Mark reviewed (with Labels active).
+    # Point flag on a reference road: lists both the flag actions and Copy this road.
     view = center_on(stub_pt)
     assert canvas.currentLayer() is labels
     assert menu_labels(context_menu_at(canvas, stub_pt)) == [
         f"Select flag #{stub_fid}",
         "Apply fix",
         "Mark reviewed",
+        "Copy this road",
     ]
     trigger_menu(canvas, stub_pt, f"Select flag #{stub_fid}", qgis_app)
     assert panel.state["item"]["fid"] == stub_fid
@@ -1250,6 +1252,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         f"Select flag #{stub_fid}",
         "Apply fix",
         "Unmark reviewed",
+        "Copy this road",
     ]
     trigger_menu(canvas, stub_pt, "Unmark reviewed", qgis_app)
     assert panel.state["item"]["reviewed"] is False
@@ -1279,7 +1282,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
     assert panel.state["item"]["fix_applied"] is True
     assert canvas.extent() == view
 
-    # Proposal: Select flag #N, Apply fix, Reject, Mark reviewed.
+    # Proposal near a reference road: lists flag actions and Copy this road.
     view = center_on(proposal_pt)
     assert canvas.currentLayer() is labels
     assert menu_labels(context_menu_at(canvas, proposal_pt)) == [
@@ -1287,6 +1290,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         "Apply fix",
         "Reject",
         "Mark reviewed",
+        "Copy this road",
     ]
     trigger_menu(canvas, proposal_pt, "Reject", qgis_app)
     assert panel.state["item"]["fid"] == proposal_fid
@@ -1325,3 +1329,122 @@ def test_mark_on_map_and_m_key_are_gone(window, canvas, panel, qgis_app):
     qgis_app.processEvents()
     assert fired == ["M"]
     assert canvas.mapTool() is before_tool
+
+
+
+def test_o_key_and_button_copy_selected_reference_roads_and_refuse_repeat(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    reference = project.mapLayer(REFERENCE)
+    assert isinstance(reference, QgsVectorLayer)
+    assert panel.road_buttons["O"].text() == "Copy to labels (O)"
+
+    before_count = labels.featureCount()
+    before_view = canvas.extent()
+    before_item = panel.state["item"]
+
+    # Pressing O with nothing selected on Reference roads refuses and writes nothing.
+    reference.removeSelection()
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_O)
+    qgis_app.processEvents()
+    assert labels.featureCount() == before_count
+    assert "Reference roads" in panel.message.text()
+
+    # Select two reference roads and leave an unsaved hand edit on Labels.
+    ref_features = list(reference.getFeatures())[:2]
+    ref_fids = [f.id() for f in ref_features]
+    reference.selectByIds(ref_fids)
+
+    edited = next(labels.getFeatures())
+    assert labels.startEditing()
+    assert labels.changeAttributeValue(
+        edited.id(), labels.fields().indexOf("surface"), "paved"
+    )
+    assert labels.isModified()
+
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_O)
+    qgis_app.processEvents()
+
+    assert not labels.isModified()
+    assert stored(zone, "SELECT surface FROM labels WHERE fid = ?", edited.id()) == [
+        ("paved",)
+    ]
+    assert labels.featureCount() == before_count + 2
+    assert canvas.extent() == before_view
+    assert panel.state["item"] == before_item
+
+    copied_rows = stored(
+        zone,
+        "SELECT label_fid, reference_fid, annotator FROM reference_copies ORDER BY fid",
+    )
+    assert [r[1] for r in copied_rows] == sorted(ref_fids)
+    assert all(r[2] == panel.annotator for r in copied_rows)
+    for label_fid, ref_fid, _ in copied_rows:
+        feat = labels.getFeature(label_fid)
+        assert feat.isValid()
+        assert plain(feat["status"]) == "added"
+        assert plain(feat["reason"]) == "additional_reference_road"
+        assert plain(feat["data_source"]) == "overture"
+        assert plain(feat["annotator"]) == panel.annotator
+        assert feat.geometry().equals(reference.getFeature(ref_fid).geometry())
+
+    # Clicking Copy to labels again for an already-copied road is refused.
+    reference.selectByIds([ref_fids[0]])
+    panel.road_buttons["O"].click()
+    qgis_app.processEvents()
+    assert labels.featureCount() == before_count + 2
+    assert "already copied" in panel.message.text()
+
+
+def test_right_click_copy_this_road_works_with_labels_active_without_moving(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    qgis_app.processEvents()
+    canvas.setCurrentLayer(labels)
+
+    reference = project.mapLayer(REFERENCE)
+    assert isinstance(reference, QgsVectorLayer)
+    ref_feat = max(reference.getFeatures(), key=lambda f: f.geometry().length())
+    mid = ref_feat.geometry().interpolate(ref_feat.geometry().length() / 2).asPoint()
+
+    canvas.setExtent(
+        QgsRectangle(mid.x() - 300, mid.y() - 300, mid.x() + 300, mid.y() + 300)
+    )
+    qgis_app.processEvents()
+    view = canvas.extent()
+    before_count = labels.featureCount()
+
+    assert canvas.currentLayer() is labels
+    assert "Copy this road" in menu_labels(context_menu_at(canvas, mid))
+
+    trigger_menu(canvas, mid, "Copy this road", qgis_app)
+
+    assert canvas.currentLayer() is labels
+    assert canvas.extent() == view
+    assert labels.featureCount() == before_count + 1
+    copied = stored(
+        zone,
+        "SELECT label_fid, reference_fid, annotator FROM reference_copies",
+    )
+    assert len(copied) == 1
+    label_fid, ref_fid, annotator = copied[0]
+    assert ref_fid == ref_feat.id()
+    assert annotator == panel.annotator
+    feat = labels.getFeature(label_fid)
+    assert feat.isValid()
+    assert (
+        plain(feat["status"]),
+        plain(feat["reason"]),
+        plain(feat["data_source"]),
+    ) == ("added", "additional_reference_road", "overture")
+    assert feat.geometry().equals(ref_feat.geometry())
+
+    # Repeating on the same road refuses and writes nothing.
+    trigger_menu(canvas, mid, "Copy this road", qgis_app)
+    assert labels.featureCount() == before_count + 1
+    assert "already copied" in panel.message.text()

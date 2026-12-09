@@ -63,6 +63,7 @@ from sentinel2data.cleaning.contract import (
     PACKAGE_VERSION,
     PROPOSAL_ROWS_LAYER,
     RAW_LABELS_LAYER,
+    REFERENCE_COPIES_LAYER,
     TILES_LAYER,
     is_reviewed,
 )
@@ -109,6 +110,8 @@ class OldPackage:
     last_label_fid: int
     # Review log table -> its rows, for the ones the package has.
     logs: dict[str, pd.DataFrame] = field(default_factory=dict)
+    # Copied reference roads log (keyed by label_fid/reference_fid, not flag_fid).
+    reference_copies: pd.DataFrame | None = None
 
     def reviewed_flags(self) -> pd.DataFrame:
         return self.flags.loc[is_reviewed(self.flags)]
@@ -558,6 +561,8 @@ def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionM
     migration.carried_flags = len(carried)
     for table, rows in package.logs.items():
         migration.problems += _write_rows(gpkg, table, rows.loc[rows["flag_fid"].isin(list(carried))])
+    if package.reference_copies is not None:
+        migration.problems += _write_rows(gpkg, REFERENCE_COPIES_LAYER, package.reference_copies)
 
 
 def _raw_mismatch(old_gpkg, new_gpkg) -> list[str]:
@@ -587,6 +592,11 @@ def _read_old(gpkg, version) -> OldPackage:
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         flags = _read_table(con, FLAGS_LAYER) if FLAGS_LAYER in tables else pd.DataFrame()
         logs = {table: _read_table(con, table) for table in REVIEW_LOGS if table in tables}
+        reference_copies = (
+            _read_table(con, REFERENCE_COPIES_LAYER)
+            if REFERENCE_COPIES_LAYER in tables
+            else None
+        )
         # GeoPackage fids only grow: sqlite_sequence holds the largest one ever used.
         sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (LABELS_LAYER,)).fetchone()
     review_column = "decision" if version < 4 else "reviewed"
@@ -595,7 +605,9 @@ def _read_old(gpkg, version) -> OldPackage:
             flags[column] = pd.Series(pd.NA, index=flags.index, dtype="object")
     last_fid = max([int(fid) for fid in labels.index] + [int(sequence[0]) if sequence else 0], default=0)
     tiles = tiles.filter(items=["tile_id", "status", *TILE_WORK_FIELDS])
-    return OldPackage(version, labels, raw.filter(items=["raw_id", GEOMETRY]), tiles, flags, last_fid, logs)
+    return OldPackage(
+        version, labels, raw.filter(items=["raw_id", GEOMETRY]), tiles, flags, last_fid, logs, reference_copies
+    )
 
 
 def _tile_statuses(gpkg) -> dict[str, str | None]:

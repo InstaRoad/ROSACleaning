@@ -42,7 +42,7 @@ The road source a zone's raw labels come from: CDNGI or Overture. Each zone pack
 _Avoid_: Basemap (its old name; in GIS a basemap is background imagery), label source, base layer, reference imagery (that is the aerial image)
 
 **Reference source**:
-The road source that is not a zone version's road label base: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal, with its `data_source`.
+The road source that is not a zone version's road label base: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal or when copied through the review panel (`copy_reference`), always with its `data_source` (see ADR 0003 and ADR 0005).
 _Avoid_: Second source (its old name), alternative labels
 
 **Cleaned label**:

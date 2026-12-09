@@ -28,6 +28,7 @@ from qgis.PyQt.QtGui import QColor
 # Layer ids the packager writes into every zone project (``qgis_project``).
 LABELS = "rosa_zone_labels"
 RAW_LABELS = "rosa_zone_raw_labels"
+REFERENCE = "rosa_zone_reference"
 FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
 TILES = "rosa_zone_tiles"
@@ -319,6 +320,29 @@ class Zone:
         if areas := within(FLAG_AREAS):
             return min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
         return None
+
+    def reference_at(self, point: QgsPointXY, tolerance: float) -> int | None:
+        """The fid of the reference road nearest ``point``, in the zone's CRS,
+        within ``tolerance``. None when no reference road lies within it."""
+        layer = self.project.mapLayer(REFERENCE)
+        if not isinstance(layer, QgsVectorLayer):
+            return None
+        here = QgsGeometry.fromPointXY(point)
+        near = QgsRectangle(
+            point.x() - tolerance,
+            point.y() - tolerance,
+            point.x() + tolerance,
+            point.y() + tolerance,
+        )
+        request = QgsFeatureRequest().setFilterRect(near).setNoAttributes()
+        hits = [
+            f
+            for f in layer.getFeatures(request)
+            if f.hasGeometry() and f.geometry().distance(here) <= tolerance
+        ]
+        if not hits:
+            return None
+        return min(hits, key=lambda f: (f.geometry().distance(here), f.id())).id()
 
     def zoom(self, canvas, extent: QgsRectangle):
         """Zoom ``canvas`` to ``extent``, given in the zone's CRS."""

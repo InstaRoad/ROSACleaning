@@ -76,6 +76,11 @@ def _answer(request: dict) -> dict:
                 note=request.get("note"),
             )
             _after_action(gpkg, review.TILES_LAYER, request, queue_filter)
+        case "copy_reference":
+            copied = review.copy_reference(
+                gpkg, request["reference_fids"], annotator=request["annotator"]
+            )
+            answer["copied"] = list(copied)
         case "previous":
             answer["moved"] = review.go_back(gpkg, queue_filter) is not None
         case "next":

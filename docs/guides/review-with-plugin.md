@@ -141,14 +141,15 @@ Selecting several flags, or clearing the selection, leaves the panel's selected 
 
 ### Right-click menu
 
-With **Labels** or any other layer active, right-click a flag on the map. QGIS adds the flag nearest the cursor within its vertex search radius to the canvas menu. A point flag wins over an area flag, and a smaller area flag wins over a larger one:
+With **Labels** or any other layer active, right-click a flag or a reference road on the map. QGIS adds the flag and the reference road nearest the cursor within its vertex search radius to the canvas menu. For flags, a point flag wins over an area flag, and a smaller area flag wins over a larger one:
 
 - **Select flag #N.** Makes that flag the panel's selected flag and selects its roads in **Labels**, without moving the map.
 - **Apply fix.** Applies the flag's fix and marks it reviewed.
 - **Reject.** On a proposal, removes the proposed road and marks the flag reviewed.
 - **Mark reviewed** or **Unmark reviewed.** Toggles the flag's reviewed state without changing a road.
+- **Copy this road.** Copies the reference road under the cursor whole into **Labels** as `added` (`additional_reference_road`), with its mapped class and `data_source`, without moving the map or changing the active layer.
 
-Every action from the right-click menu leaves the map where it is and keeps the panel on that flag. A reviewed flag turns grey and faint, so the flags left around it keep their colour. A flag hidden by a filter or a hidden detector does not appear in the menu.
+Every action from the right-click menu leaves the map where it is and keeps the panel on the current flag. A reviewed flag turns grey and faint, so the flags left around it keep their colour. A flag hidden by a filter or a hidden detector does not appear in the menu.
 
 QGIS shows this right-click menu with **Pan Map** and **Select Features by Area or Single Click**. It does not show it with **Identify Features** or **Select Features by Polygon**.
 
@@ -233,7 +234,7 @@ A red area where the reference source has a road and the labels have none within
 
 Most of these flags are proposals: see [Proposals](#proposals). A flag placed before the detector proposed roads has no dashed line:
 
-- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_reference_road`, from the **Add reason** list. Then press `A`. Never copy or trace the reference geometry by hand.
+- **The aerial imagery shows a road.** If the line in **Reference roads** matches the imagery, copy it through the panel (select it on **Reference roads** and press `O`, or right-click it and choose **Copy this road**). Otherwise press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form, which starts on `reason = additional_reference_road`. Then press `A`. Never copy-paste or trace the reference geometry by hand outside the panel.
 
     `A` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `V`.
@@ -315,6 +316,7 @@ The buttons in the **Selected roads** section cut a road and delete or keep a pi
 | `D` | Delete piece | Set the picked piece to `deleted`, with the reason in the **Delete reason** list |
 | `K` | Keep piece | Make a deleted piece a road again |
 | `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The form starts on the reason in the **Add reason** list, and you can pick another `added` reason in it |
+| `O` | Copy to labels | Copy every road selected on **Reference roads** whole into **Labels** as `added` (`additional_reference_road`), mapping its class and recording `data_source` |
 
 To delete part of a road:
 
@@ -330,6 +332,14 @@ To cut out a middle part, cut the road twice, once at each end of the part.
 After you click on the map, focus goes back to the panel, so `K` and `D` work straight away. The edits go into QGIS's edit buffer. ++ctrl+z++ undoes each cut, delete or keep, and the panel saves them before your next action. To stop cutting or picking, choose another map tool, such as **Pan Map**.
 
 A cut works only on a road, not on a deleted or proposed row. A click on a road's end cuts nothing, and the panel says so.
+
+To copy one or more reference roads into **Labels**:
+
+1. Either select the roads on **Reference roads** and press `O` (or click **Copy to labels**), or right-click one reference road on the map with **Labels** active and pick **Copy this road**.
+2. Each road is copied whole as an `added` row with `reason = additional_reference_road`, `data_source` set to the reference source (`overture` on CDNGI, `cdngi` on Overture), and its `road_class`, `scale_class` and `buffer` mapped into the zone's road label base. Existing rows in **Labels** are untouched.
+3. Copying a reference road that was already copied into this zone is refused, and the panel shows the error in red without writing anything.
+
+Copying goes straight through the review service, so the panel saves your unsaved hand edits first and reloads **Labels** afterwards without moving the map. Never copy-paste or trace reference roads by hand outside the panel, because that drops the `data_source` attribution and copy log.
 
 !!! note "Screenshot: the Edit roads buttons, and a road cut in two with one piece picked"
 
