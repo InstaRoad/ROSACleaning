@@ -1204,6 +1204,410 @@ def test_a_theme_leaves_a_layer_added_after_packaging_as_it_is(panel, qgis_app):
     assert shown(project) == sorted(MAP_THEMES["Sentinel-2 RGB"])
 
 
+# --- overlay toggles and preview handoff ------------------------------------
+
+
+def test_roads_and_flags_toggles_control_their_layers_and_fix_highlight_independently(
+    project, panel, qgis_app
+):
+    panel._jump(first_proposal(panel))
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+    assert sorted(panel.zone.highlighted) == fix_labels
+    assert panel.roads_toggle.isChecked() and panel.flags_toggle.isChecked()
+
+    # Roads hides Labels, Raw labels, Reference roads, and the cyan fix highlight,
+    # leaving Flags, Chips, Tiles, and imagery visible.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    assert not panel.roads_toggle.isChecked()
+    assert shown(project) == sorted(
+        ["Flags (points)", "Flags (areas)", "Tiles", "Chips", "NGI aerial"]
+    )
+    assert panel.zone.highlighted == []
+
+    # Flags hides Flags (points) and Flags (areas), leaving Chips, Tiles, and imagery.
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert not panel.flags_toggle.isChecked()
+    assert shown(project) == sorted(["Tiles", "Chips", "NGI aerial"])
+
+    # Imagery and chip outlines remain independently controllable.
+    root = project.layerTreeRoot()
+    root.findLayer(CHIPS).setItemVisibilityChecked(False)
+    ngi = project.mapLayersByName("NGI aerial")[0]
+    root.findLayer(ngi.id()).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+
+    panel.roads_toggle.click()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert shown(project) == sorted(
+        [
+            "Flags (points)",
+            "Flags (areas)",
+            "Labels",
+            "Raw labels",
+            "Reference roads",
+            "Tiles",
+        ]
+    )
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Hiding all road layers in QGIS's Layers panel updates the Roads toggle and
+    # hides the cyan fix highlight; showing Labels restores both.
+    for lid in (LABELS, RAW_LABELS, REFERENCE):
+        root.findLayer(lid).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    assert not panel.roads_toggle.isChecked()
+    assert panel.zone.highlighted == []
+
+    root.findLayer(LABELS).setItemVisibilityChecked(True)
+    qgis_app.processEvents()
+    assert panel.roads_toggle.isChecked()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+
+def test_overlay_settings_survive_navigation_and_imagery_view_switches(
+    project, panel, qgis_app
+):
+    proposal_idx = first_proposal(panel)
+    panel._jump(proposal_idx)
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+
+    panel.roads_toggle.click()
+    project.layerTreeRoot().findLayer(CHIPS).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    expected_base = ["Flags (points)", "Flags (areas)", "Tiles"]
+    assert shown(project) == sorted([*expected_base, "NGI aerial"])
+    assert panel.zone.highlighted == []
+
+    # Chip and flag navigation leave overlay visibility and hidden highlights alone.
+    press_in(panel, qgis_app, Qt.Key.Key_Period)
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+    press_in(panel, qgis_app, Qt.Key.Key_BracketLeft)
+    assert shown(project) == sorted([*expected_base, "NGI aerial"])
+    assert panel.zone.highlighted == []
+
+    # Switching among the three imagery views keeps Roads and Chips off and Flags on.
+    for key, imagery in (
+        (Qt.Key.Key_1, "Sentinel-2 RGB"),
+        (Qt.Key.Key_3, "Sentinel-2 false colour"),
+        (Qt.Key.Key_2, "NGI aerial"),
+    ):
+        press_in(panel, qgis_app, key)
+        assert shown(project) == sorted([*expected_base, imagery]), imagery
+        assert not panel.roads_toggle.isChecked()
+        assert panel.flags_toggle.isChecked()
+        assert panel.zone.highlighted == []
+
+    # Flip to Roads on, Flags off, and switch imagery views again.
+    panel.roads_toggle.click()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert sorted(panel.zone.highlighted) == fix_labels
+    roads_base = ["Labels", "Raw labels", "Reference roads", "Tiles"]
+    for key, imagery in (
+        (Qt.Key.Key_1, "Sentinel-2 RGB"),
+        (Qt.Key.Key_3, "Sentinel-2 false colour"),
+        (Qt.Key.Key_2, "NGI aerial"),
+    ):
+        press_in(panel, qgis_app, key)
+        assert shown(project) == sorted([*roads_base, imagery]), imagery
+        assert panel.roads_toggle.isChecked()
+        assert not panel.flags_toggle.isChecked()
+        assert sorted(panel.zone.highlighted) == fix_labels
+
+
+def test_final_preview_controls_its_own_layers_and_leaving_it_restores_review_overlays(
+    project, panel, qgis_app
+):
+    proposal_idx = first_proposal(panel)
+    panel._jump(proposal_idx)
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+
+    # Configure review overlays: Roads on, Flags off, Chips off.
+    panel.flags_toggle.click()
+    project.layerTreeRoot().findLayer(CHIPS).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Entering Final preview shows only Final preview + Sentinel-2 RGB and hides
+    # the cyan fix highlight while preserving stored toggle states.
+    press_in(panel, qgis_app, Qt.Key.Key_4)
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+    assert panel.zone.highlighted == []
+    assert not panel.roads_toggle.isEnabled() and not panel.flags_toggle.isEnabled()
+    assert panel.roads_toggle.isChecked() and not panel.flags_toggle.isChecked()
+
+    # Navigating flags while in Final preview keeps the preview layers and hides
+    # the new flag's cyan fix highlight too.
+    press_in(panel, qgis_app, Qt.Key.Key_Period)
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+    assert panel.zone.highlighted == []
+
+    # Leaving Final preview restores the stored review overlays and cyan highlight.
+    press_in(panel, qgis_app, Qt.Key.Key_3)
+    assert shown(project) == sorted(
+        ["Labels", "Raw labels", "Reference roads", "Tiles", "Sentinel-2 false colour"]
+    )
+    assert panel.roads_toggle.isEnabled() and panel.flags_toggle.isEnabled()
+    assert panel.roads_toggle.isChecked() and not panel.flags_toggle.isChecked()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Now flip to Roads off, Flags on; enter Final preview twice and leave to RGB.
+    panel.roads_toggle.click()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    assert panel.zone.highlighted == []
+
+    panel.view_buttons["Final preview"].click()
+    panel.view_buttons["Final preview"].click()
+    qgis_app.processEvents()
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+
+    panel.view_buttons["Sentinel-2 RGB"].click()
+    qgis_app.processEvents()
+    assert shown(project) == sorted(
+        ["Flags (points)", "Flags (areas)", "Tiles", "Sentinel-2 RGB"]
+    )
+    assert not panel.roads_toggle.isChecked() and panel.flags_toggle.isChecked()
+    assert panel.zone.highlighted == []
+
+
+def test_custom_preview_handoff_preserves_review_overlays_and_handles_failed_activation(
+    project, panel, qgis_app
+):
+    panel._jump(first_proposal(panel))
+    fix_labels = sorted(panel.state["fix"]["labels"])
+    assert fix_labels
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    before = shown(project)
+
+    # A failed preview activation leaves the current review view intact.
+    assert not panel.enter_preview("Graph preview", lambda: False)
+    assert shown(project) == before
+    assert panel.zone.active_preview is None
+    assert panel.roads_toggle.isEnabled() and panel.flags_toggle.isEnabled()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+    # Successful custom preview activation hides review overlays & highlights.
+    cleaned = []
+    root = project.layerTreeRoot()
+
+    def activate_graph():
+        for node in root.findLayers():
+            node.setItemVisibilityChecked(node.layerId() == S2_RGB)
+        return True
+
+    assert panel.enter_preview(
+        "Graph preview", activate_graph, cleanup=lambda: cleaned.append("graph")
+    )
+    assert panel.zone.active_preview == "Graph preview"
+    assert shown(project) == ["Sentinel-2 RGB"]
+    assert panel.zone.highlighted == []
+    assert not panel.roads_toggle.isEnabled() and not panel.flags_toggle.isEnabled()
+
+    # Switching from custom preview to Final preview cleans up the custom preview
+    # and keeps the original stored review overlay settings intact.
+    panel.view_buttons["Final preview"].click()
+    qgis_app.processEvents()
+    assert cleaned == ["graph"]
+    assert panel.zone.active_preview == "Final preview"
+    assert shown(project) == sorted(MAP_THEMES["Final preview"])
+
+    # Returning to a review view restores the original review overlays.
+    panel.view_buttons["NGI aerial"].click()
+    qgis_app.processEvents()
+    assert panel.zone.active_preview is None
+    assert shown(project) == before
+    assert panel.roads_toggle.isEnabled() and panel.flags_toggle.isEnabled()
+    assert panel.roads_toggle.isChecked() and not panel.flags_toggle.isChecked()
+    assert sorted(panel.zone.highlighted) == fix_labels
+
+
+def test_hiding_overlays_preserves_selections_keeps_flag_list_usable_and_skips_hidden_right_click_hits(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    qgis_app.processEvents()
+    flag_points = project.mapLayer(FLAG_POINTS)
+    flag_areas = project.mapLayer(FLAG_AREAS)
+    reference = project.mapLayer(REFERENCE)
+    chips = project.mapLayer(CHIPS)
+
+    stub_idx = next(n for n, e in enumerate(panel.state["items"]) if e[2] == "stub")
+    panel._jump(stub_idx)
+    stub_fid = panel.state["item"]["fid"]
+    stub_pt = flag_points.getFeature(stub_fid).geometry().asPoint()
+    ref_feat = max(reference.getFeatures(), key=lambda f: f.geometry().length())
+    ref_mid = (
+        ref_feat.geometry().interpolate(ref_feat.geometry().length() / 2).asPoint()
+    )
+    reference.selectByIds([ref_feat.id()])
+
+    selected_labels_before = sorted(labels.selectedFeatureIds())
+    selected_chips_before = list(chips.selectedFeatureIds())
+    assert selected_labels_before and selected_chips_before
+    assert selected(project, *FLAG_LAYERS) == [stub_fid]
+
+    # Hiding Flags and Roads preserves selections on every hidden layer.
+    panel.flags_toggle.click()
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    assert selected(project, *FLAG_LAYERS) == [stub_fid]
+    assert sorted(labels.selectedFeatureIds()) == selected_labels_before
+    assert reference.selectedFeatureIds() == [ref_feat.id()]
+    assert chips.selectedFeatureIds() == selected_chips_before
+
+    # While Roads is off, right-click skips hidden reference roads.
+    canvas.setExtent(
+        QgsRectangle(
+            ref_mid.x() - 300, ref_mid.y() - 300, ref_mid.x() + 300, ref_mid.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert "Copy this road" not in menu_labels(context_menu_at(canvas, ref_mid))
+
+    # Turn Roads back on while keeping Flags off: flag list stays usable.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    assert "Copy this road" in menu_labels(context_menu_at(canvas, ref_mid))
+
+    listed = [e[0] for e in panel.state["items"]]
+    next_idx = (stub_idx + 1) % len(listed)
+    panel._jump(next_idx)
+    assert panel.state["item"]["fid"] == listed[next_idx]
+    assert selected(project, *FLAG_LAYERS) == [listed[next_idx]]
+    assert not panel.flags_toggle.isChecked()
+
+    panel._jump(stub_idx)
+    press_in(panel, qgis_app, Qt.Key.Key_V)
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", stub_fid) == [(1,)]
+    panel._jump(stub_idx)
+    press_in(panel, qgis_app, Qt.Key.Key_V)
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", stub_fid) == [(0,)]
+
+    # Right-click menu skips hidden flags when Flags is off.
+    canvas.setExtent(
+        QgsRectangle(
+            stub_pt.x() - 300, stub_pt.y() - 300, stub_pt.x() + 300, stub_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert not any(
+        text.startswith("Select flag #")
+        for text in menu_labels(context_menu_at(canvas, stub_pt))
+    )
+
+    # Add an area flag; hiding only Flags (points) skips point flags but still
+    # offers visible area flags.
+    area_fid = add_area_flag(project, zone, panel, long_kept_road(labels))
+    area_pt = flag_areas.getFeature(area_fid).geometry().pointOnSurface().asPoint()
+    panel.flags_toggle.click()
+    qgis_app.processEvents()
+    project.layerTreeRoot().findLayer(FLAG_POINTS).setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+
+    canvas.setExtent(
+        QgsRectangle(
+            stub_pt.x() - 300, stub_pt.y() - 300, stub_pt.x() + 300, stub_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert f"Select flag #{stub_fid}" not in menu_labels(
+        context_menu_at(canvas, stub_pt)
+    )
+
+    canvas.setExtent(
+        QgsRectangle(
+            area_pt.x() - 300, area_pt.y() - 300, area_pt.x() + 300, area_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert f"Select flag #{area_fid}" in menu_labels(context_menu_at(canvas, area_pt))
+
+    # Turning Flags on restores point-flag hits and keeps selections intact.
+    project.layerTreeRoot().findLayer(FLAG_POINTS).setItemVisibilityChecked(True)
+    qgis_app.processEvents()
+    canvas.setExtent(
+        QgsRectangle(
+            stub_pt.x() - 300, stub_pt.y() - 300, stub_pt.x() + 300, stub_pt.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    assert f"Select flag #{stub_fid}" in menu_labels(context_menu_at(canvas, stub_pt))
+
+
+def test_pick_and_cut_prompt_to_show_roads_when_roads_are_hidden(
+    labels, canvas, panel, qgis_app
+):
+    road = long_kept_road(labels)
+    line, raw_id = road.geometry(), road["raw_id"]
+    mid = line.interpolate(line.length() / 2).asPoint()
+    canvas.setExtent(line.boundingBox().buffered(50))
+    other_fid = next(f.id() for f in labels.getFeatures() if f.id() != road.id())
+    labels.selectByIds([other_fid])
+
+    # When Roads is off, pressing C or P prompts the annotator to show Roads
+    # and does not arm the map tool.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    before_tool = canvas.mapTool()
+    for key, qt_key in (("C", Qt.Key.Key_C), ("P", Qt.Key.Key_P)):
+        press_in(panel, qgis_app, qt_key)
+        assert canvas.mapTool() is before_tool
+        assert not panel.road_buttons[key].isChecked()
+        assert "Roads" in panel.message.text()
+
+    # If Cut was already armed and Roads is then hidden, clicking on the map
+    # prompts instead of cutting.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel.road("C")
+    assert canvas.mapTool() is panel.tools["C"]
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel._cut_at(mid)
+    assert len(same_raw(labels, raw_id)) == 1
+    assert not labels.isModified()
+    assert canvas.mapTool() is panel.tools["C"]
+    assert "Roads" in panel.message.text()
+
+    # If Pick was armed and Roads is then hidden, clicking prompts and leaves
+    # the existing Labels selection untouched.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel.road("P")
+    assert canvas.mapTool() is panel.tools["P"]
+    labels.selectByIds([other_fid])
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    assert labels.selectedFeatureIds() == [other_fid]
+    assert "Roads" in panel.message.text()
+
+    # In Final preview, Labels is also hidden so Pick and Cut prompt too.
+    panel.roads_toggle.click()
+    qgis_app.processEvents()
+    panel.view_buttons["Final preview"].click()
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    assert labels.selectedFeatureIds() == [other_fid]
+    assert "Roads" in panel.message.text()
+
+    # Leaving Final preview back to a review view with Roads on lets Pick and Cut work.
+    panel.view_buttons["NGI aerial"].click()
+    qgis_app.processEvents()
+    panel._pick_at(mid)
+    assert labels.selectedFeatureIds() == [road.id()]
+
+
 def search(panel, qgis_app, text):
     panel.search.setText(text)
     QTest.keyClick(panel.search, Qt.Key.Key_Return)

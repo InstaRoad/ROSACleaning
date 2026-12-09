@@ -130,7 +130,23 @@ Keys `1` to `4` and the **View** buttons switch the map between four views. Each
 
 **Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It shows saved edits only, so it shows a hand edit after the next action or after you save the layer.
 
-A view turns on every layer it lists and turns the others off. A layer you turn on or off by hand stays that way until you pick a view again.
+### Show or hide roads and flags
+
+The **Roads** and **Flags** checkboxes under the View buttons hide an overlay so you can see the imagery under it.
+
+- **Roads** shows or hides **Labels**, **Raw labels**, **Reference roads** and the cyan highlight of the flag's fix.
+- **Flags** shows or hides **Flags (points)** and **Flags (areas)**.
+
+Turn **Chips**, **Tiles** and the imagery on or off in the **Layers** panel. The checkboxes leave them alone, and they follow a layer you change in the **Layers** panel.
+
+Your choice stays as you move between chips and flags and switch among views `1`, `2` and `3`. **Final preview** shows its own layers and greys out the checkboxes. Press `1`, `2` or `3` to leave it, and your roads, flags, chips and tiles come back as you left them.
+
+Hiding a layer keeps what is selected on it. Show the layer, and the selection is there again. While **Flags** is off:
+
+- The flag list and the panel's keys work as usual.
+- The map's right-click menu skips the hidden flags.
+
+While **Roads** is off, or **Final preview** is on, **Cut road** (`C`) and **Pick road** (`P`) do nothing on the map. The panel tells you to turn on **Roads** first. The right-click menu skips the hidden reference roads.
 
 **Show selection highlight** starts checked when a zone opens. Clear it to hide QGIS's selection colours and custom selection outlines on the map, so selected flags, chips and roads draw in their normal styles. Your selections stay in QGIS, the **Labels** attribute table still lists selected roads, the road tools still act on them, and the cyan fix highlight stays on the map. Check it again to bring the selection styling back at once. The setting stays as you leave it while you step through flags and chips switch views or switch the road label base in the open zone, and starts checked again when you open another zone.
 

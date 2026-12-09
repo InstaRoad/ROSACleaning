@@ -31,6 +31,7 @@ RAW_LABELS = "rosa_zone_raw_labels"
 REFERENCE = "rosa_zone_reference"
 FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
+LABELS_PREVIEW = "rosa_zone_labels_preview"
 TILES = "rosa_zone_tiles"
 CHIPS = "rosa_zone_chips"
 S2_RGB = "rosa_zone_s2_rgb"
@@ -39,6 +40,18 @@ REASONS = "rosa_zone_label_reasons"
 
 # The two views of the flags table, one per geometry type.
 FLAG_LAYERS = (FLAG_POINTS, FLAG_AREAS)
+
+# The overlay groups controlled by the View section's Roads and Flags toggles,
+# and all review-layer ids whose visibility is preserved across review views
+# and restored when leaving a preview.
+ROAD_OVERLAY_LAYERS = (LABELS, RAW_LABELS, REFERENCE)
+FLAG_OVERLAY_LAYERS = FLAG_LAYERS
+REVIEW_OVERLAY_LAYERS = (
+    *FLAG_OVERLAY_LAYERS,
+    *ROAD_OVERLAY_LAYERS,
+    TILES,
+    CHIPS,
+)
 
 # The layers each kind of fid search selects in.
 FOUND_LAYERS = {"label": (LABELS,), "raw": (RAW_LABELS,), "flag": FLAG_LAYERS}
@@ -56,12 +69,13 @@ FIX_HIGHLIGHT_WIDTH_MM = 1.2
 
 # The map themes the packager writes into every zone project, in the order
 # of the panel's view keys 1 to 4.
-MAP_THEMES = (
+REVIEW_THEMES = (
     "Sentinel-2 RGB",
     "NGI aerial",
     "Sentinel-2 false colour",
-    "Final preview",
 )
+FINAL_PREVIEW = "Final preview"
+MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW)
 
 # The road sources a zone version's raw labels can come from, as the
 # packager names the version folders (``contract.LABEL_BASES``).
@@ -97,6 +111,12 @@ class Zone:
         self._highlights: list[QgsHighlight] = []
         # The labels fids drawn as the current flag's fix.
         self.highlighted: list[int] = []
+        self._fix_canvas = None
+        self._fix_fids: list[int] = []
+        self.active_preview: str | None = None
+        self._preview_cleanup = None
+        self._review_overlays: dict[str, bool] = {}
+        self._init_review_overlays()
 
     @classmethod
     def of(cls, project: QgsProject) -> "Zone | None":
@@ -156,7 +176,12 @@ class Zone:
         self.clear_highlights()
         labels = self.project.mapLayer(LABELS)
         assert isinstance(labels, QgsVectorLayer)
-        return Zone(self.project, labels)
+        switched = Zone(self.project, labels)
+        switched._review_overlays = dict(self._review_overlays)
+        switched.active_preview = self.active_preview
+        switched._preview_cleanup = self._preview_cleanup
+        self._preview_cleanup = None
+        return switched
 
     def follow_label_base_file(self) -> "Zone":
         """The zone on the road label base its ``label_base`` file names. A project saved
@@ -211,15 +236,99 @@ class Zone:
                 )
                 layer.triggerRepaint()
 
+    def _init_review_overlays(self):
+        """Capture initial review overlay visibility from the project tree.
+        If the project was saved while Final preview was active, keep review
+        overlays enabled so leaving the preview restores them."""
+        has_visible_review = any(
+            self.layer_visible(lid) for lid in REVIEW_OVERLAY_LAYERS
+        )
+        if self.layer_visible(LABELS_PREVIEW) and not has_visible_review:
+            self.active_preview = FINAL_PREVIEW
+            self._review_overlays = {lid: True for lid in REVIEW_OVERLAY_LAYERS}
+        else:
+            self.active_preview = None
+            self._review_overlays = {
+                lid: self.layer_visible(lid) for lid in REVIEW_OVERLAY_LAYERS
+            }
+
+    def _layer_node(self, layer_id: str):
+        root = self.project.layerTreeRoot()
+        assert root is not None
+        return root.findLayer(layer_id)
+
+    def layer_visible(self, layer_id: str) -> bool:
+        """Whether ``layer_id`` is currently visible in the project layer tree."""
+        node = self._layer_node(layer_id)
+        return bool(node is not None and node.isVisible())
+
+    def _set_layer_visible(self, layer_id: str, visible: bool):
+        node = self._layer_node(layer_id)
+        if node is not None:
+            node.setItemVisibilityChecked(visible)
+
+    def review_roads_on(self) -> bool:
+        """Whether the Roads overlay is enabled in the stored review state."""
+        return any(self._review_overlays.get(lid, False) for lid in ROAD_OVERLAY_LAYERS)
+
+    def review_flags_on(self) -> bool:
+        """Whether the Flags overlay is enabled in the stored review state."""
+        return any(self._review_overlays.get(lid, False) for lid in FLAG_OVERLAY_LAYERS)
+
+    def set_roads_visible(self, visible: bool):
+        """Show or hide the Roads overlay (Labels, Raw labels, Reference roads,
+        and the cyan fix highlight) without changing imagery, Flags, or Chips."""
+        for lid in ROAD_OVERLAY_LAYERS:
+            self._review_overlays[lid] = visible
+        if self.active_preview is None:
+            for lid in ROAD_OVERLAY_LAYERS:
+                self._set_layer_visible(lid, visible)
+            self._sync_fix_highlights()
+
+    def set_flags_visible(self, visible: bool):
+        """Show or hide the Flags overlay (flag points and areas) without
+        changing imagery, Roads, or Chips."""
+        for lid in FLAG_OVERLAY_LAYERS:
+            self._review_overlays[lid] = visible
+        if self.active_preview is None:
+            for lid in FLAG_OVERLAY_LAYERS:
+                self._set_layer_visible(lid, visible)
+
+    def sync_review_overlays_from_tree(self):
+        """Record manual layer-tree visibility changes while in a review view
+        and keep the cyan fix highlight in step with Labels."""
+        if self.active_preview is None:
+            for lid in REVIEW_OVERLAY_LAYERS:
+                self._review_overlays[lid] = self.layer_visible(lid)
+        self._sync_fix_highlights()
+
+    def _fix_highlights_visible(self) -> bool:
+        return self.active_preview is None and self.layer_visible(LABELS)
+
     def highlight_fix(self, canvas, fids):
         """Draw labels rows ``fids``, the rows the current flag's fix changes,
-        over ``canvas``, replacing the last ones drawn."""
-        self.clear_highlights()
-        labels = self.project.mapLayer(LABELS)
-        if not isinstance(labels, QgsVectorLayer) or not fids:
+        over ``canvas``, replacing the last ones drawn. Hides the highlight
+        while Roads are hidden or a preview is active, and restores it when
+        Roads return in a review view."""
+        self._fix_canvas = canvas
+        self._fix_fids = list(fids)
+        self._sync_fix_highlights()
+
+    def _sync_fix_highlights(self):
+        self._remove_highlight_items()
+        if (
+            not self._fix_highlights_visible()
+            or self._fix_canvas is None
+            or not self._fix_fids
+        ):
             return
-        for feature in labels.getFeatures(QgsFeatureRequest().setFilterFids(fids)):
-            highlight = QgsHighlight(canvas, feature.geometry(), labels)
+        labels = self.project.mapLayer(LABELS)
+        if not isinstance(labels, QgsVectorLayer):
+            return
+        for feature in labels.getFeatures(
+            QgsFeatureRequest().setFilterFids(self._fix_fids)
+        ):
+            highlight = QgsHighlight(self._fix_canvas, feature.geometry(), labels)
             highlight.setColor(FIX_HIGHLIGHT)
             highlight.setWidth(0)
             highlight.setBuffer(FIX_HIGHLIGHT_WIDTH_MM)
@@ -227,7 +336,7 @@ class Zone:
             self._highlights.append(highlight)
             self.highlighted.append(feature.id())
 
-    def clear_highlights(self):
+    def _remove_highlight_items(self):
         for highlight in self._highlights:
             highlight.hide()
             scene = highlight.scene()
@@ -236,10 +345,23 @@ class Zone:
         self._highlights.clear()
         self.highlighted.clear()
 
-    def apply_theme(self, name: str) -> bool:
-        """Show the layers map theme ``name`` shows. A layer no theme names,
-        one added after packaging, keeps its visibility. False when the project
-        has no such theme: one written before the themes were."""
+    def clear_highlights(self):
+        self._remove_highlight_items()
+        self._fix_fids = []
+        self._fix_canvas = None
+
+    def _capture_review_overlays(self):
+        if self.active_preview is None:
+            for lid in REVIEW_OVERLAY_LAYERS:
+                self._review_overlays[lid] = self.layer_visible(lid)
+
+    def _restore_review_overlays(self):
+        for lid, visible in self._review_overlays.items():
+            self._set_layer_visible(lid, visible)
+
+    def _apply_map_theme(self, name: str) -> bool:
+        """Apply saved map theme ``name`` while leaving any layer outside the
+        project's saved themes untouched."""
         themes = self.project.mapThemeCollection()
         if not themes.hasMapTheme(name):
             return False
@@ -258,6 +380,59 @@ class Zone:
         for node, checked in others.items():
             node.setItemVisibilityChecked(checked)
         return True
+
+    def enter_preview(self, name: str, activate, cleanup=None) -> bool:
+        """Enter preview ``name`` by calling ``activate()``, which returns
+        whether activation succeeded, and register ``cleanup()`` to run when
+        the annotator leaves it: for a review view, another preview, or another
+        project. Re-entering the same preview replaces its cleanup. Captures the current review overlay state
+        before leaving a review view so returning to a review view restores it.
+        If ``activate()`` returns False, leaves the current view and stored
+        review state untouched."""
+        self._capture_review_overlays()
+        if not activate():
+            return False
+        if (
+            self.active_preview is not None
+            and self.active_preview != name
+            and self._preview_cleanup is not None
+        ):
+            self._preview_cleanup()
+        self.active_preview = name
+        self._preview_cleanup = cleanup
+        self._sync_fix_highlights()
+        return True
+
+    def leave_preview(self):
+        """Run any active preview's cleanup callback and clear preview state."""
+        cleanup = self._preview_cleanup
+        self._preview_cleanup = None
+        self.active_preview = None
+        if cleanup is not None:
+            cleanup()
+
+    def apply_theme(self, name: str) -> bool:
+        """Show map theme ``name``. Review views preserve stored review overlay
+        visibility (Roads, Flags, Chips, Tiles); Final preview controls its own
+        layers while active and leaving it restores the stored review settings.
+        User-added layers outside the saved themes keep their visibility. False
+        when the project has no such theme: one written before the themes were."""
+        if name == FINAL_PREVIEW:
+            return self.enter_preview(
+                FINAL_PREVIEW, lambda: self._apply_map_theme(FINAL_PREVIEW)
+            )
+        if name in REVIEW_THEMES:
+            themes = self.project.mapThemeCollection()
+            if themes is None or not themes.hasMapTheme(name):
+                return False
+            self._capture_review_overlays()
+            if self.active_preview is not None:
+                self.leave_preview()
+            self._apply_map_theme(name)
+            self._restore_review_overlays()
+            self._sync_fix_highlights()
+            return True
+        return self._apply_map_theme(name)
 
     def show(
         self,
@@ -337,7 +512,9 @@ class Zone:
         hits = []
         for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
-            if not isinstance(layer, QgsVectorLayer):
+            if not isinstance(layer, QgsVectorLayer) or not self.layer_visible(
+                layer_id
+            ):
                 continue
             for feature in layer.getFeatures(request):
                 if feature.hasGeometry():
@@ -350,7 +527,7 @@ class Zone:
         """The fid of the reference road nearest ``point``, in the zone's CRS,
         within ``tolerance``. None when no reference road lies within it."""
         layer = self.project.mapLayer(REFERENCE)
-        if not isinstance(layer, QgsVectorLayer):
+        if not isinstance(layer, QgsVectorLayer) or not self.layer_visible(REFERENCE):
             return None
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(

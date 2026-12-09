@@ -217,6 +217,8 @@ class ReviewPanel(QDockWidget):
         self._draw_tool = None
         self._flag_watchers: list = []
         self._syncing_selection = 0
+        self._layer_tree_root = None
+        self._syncing_overlays = 0
         self.zone: Zone | None = None
         self.state: dict | None = None
 
@@ -433,6 +435,15 @@ class ReviewPanel(QDockWidget):
             views.addWidget(button, n // 2, n % 2)
             self.view_buttons[theme] = button
         view_box.addLayout(views)
+        overlays = QHBoxLayout()
+        self.roads_toggle = QCheckBox("Roads")
+        self.roads_toggle.toggled.connect(self._toggle_roads)
+        self.flags_toggle = QCheckBox("Flags")
+        self.flags_toggle.toggled.connect(self._toggle_flags)
+        overlays.addWidget(self.roads_toggle)
+        overlays.addWidget(self.flags_toggle)
+        overlays.addStretch()
+        view_box.addLayout(overlays)
         self.show_selection_highlight = QCheckBox("Show selection highlight")
         self.show_selection_highlight.setChecked(True)
         self.show_selection_highlight.toggled.connect(self._set_selection_highlight)
@@ -627,16 +638,98 @@ class ReviewPanel(QDockWidget):
             )
         docks.split(window, self, self.table_dock)
 
+    @contextmanager
+    def _ignoring_overlay_sync(self):
+        """Suppress layer-tree sync while the plugin updates overlay visibility."""
+        self._syncing_overlays += 1
+        try:
+            yield
+        finally:
+            self._syncing_overlays -= 1
+
+    def _watch_layer_tree(self, zone: Zone | None):
+        """Keep the Roads and Flags toggles and cyan fix highlight in sync with
+        manual visibility changes in QGIS's Layers panel."""
+        root = zone.project.layerTreeRoot() if zone else None
+        if self._layer_tree_root is not None and self._layer_tree_root is not root:
+            try:
+                self._layer_tree_root.visibilityChanged.disconnect(
+                    self._layer_visibility_changed
+                )
+            except (TypeError, RuntimeError):
+                pass
+            self._layer_tree_root = None
+        if root is not None and self._layer_tree_root is None:
+            root.visibilityChanged.connect(self._layer_visibility_changed)
+            self._layer_tree_root = root
+
+    def _layer_visibility_changed(self, *_):
+        if self._syncing_overlays or self.zone is None:
+            return
+        self.zone.sync_review_overlays_from_tree()
+        self._render_overlays()
+
+    def _render_overlays(self):
+        in_review = self.zone is not None and self.zone.active_preview is None
+        roads_on = self.zone.review_roads_on() if self.zone else False
+        flags_on = self.zone.review_flags_on() if self.zone else False
+        for toggle, checked in (
+            (self.roads_toggle, roads_on),
+            (self.flags_toggle, flags_on),
+        ):
+            toggle.blockSignals(True)
+            toggle.setChecked(checked)
+            toggle.setEnabled(in_review)
+            toggle.blockSignals(False)
+
+    def _toggle_roads(self, checked: bool):
+        if self.zone is None:
+            return
+        with self._ignoring_overlay_sync():
+            self.zone.set_roads_visible(checked)
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
+
+    def _toggle_flags(self, checked: bool):
+        if self.zone is None:
+            return
+        with self._ignoring_overlay_sync():
+            self.zone.set_flags_visible(checked)
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
+
+    def enter_preview(self, name: str, activate, cleanup=None) -> bool:
+        """Activate preview ``name`` using ``activate()``, preserving review
+        overlay settings until a review view is chosen again."""
+        if self.zone is None:
+            return False
+        with self._ignoring_overlay_sync():
+            entered = self.zone.enter_preview(name, activate, cleanup=cleanup)
+        if not entered:
+            return False
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
+        return True
+
     def view(self, theme: str):
         """Show the zone project's map theme ``theme``."""
         if self.zone is None:
             return
-        if not self.zone.apply_theme(theme):
+        with self._ignoring_overlay_sync():
+            applied = self.zone.apply_theme(theme)
+        if not applied:
             self._say(
                 f"This project has no {theme} map theme. Migrate the zone, "
                 "or rewrite its project with rewrite-qgis-project.",
                 error=True,
             )
+            return
+        self._render_overlays()
+        if self.canvas is not None:
+            self.canvas.refresh()
 
     def _set_selection_highlight(self, show: bool):
         """Show or hide selection styling on the canvas while keeping QGIS
@@ -733,11 +826,15 @@ class ReviewPanel(QDockWidget):
         )
         if self.zone is not None:
             self.zone.clear_highlights()
+            if zone is None or zone.project is not self.zone.project:
+                self.zone.leave_preview()
         self.zone = zone
         self._shown_flag: int | None = None
         self._watch_labels(zone)
         self._watch_flags(zone)
+        self._watch_layer_tree(zone)
         self._follow_snapping(zone)
+        self._render_overlays()
         if not same_zone:
             self._reset_selection_highlight(zone)
         # A package from before the road label base choice has one version.
@@ -974,7 +1071,7 @@ class ReviewPanel(QDockWidget):
             self._copy_reference(reference.selectedFeatureIds())
             return
         if key in MAP_TOOL_KEYS:
-            if key in self.tools:
+            if key in self.tools and self._roads_shown():
                 self.canvas.setMapTool(self.tools[key])
                 self._say(
                     "Click a road to cut it there."
@@ -1012,6 +1109,7 @@ class ReviewPanel(QDockWidget):
         self.help_popover.hide()
         self._watch_labels(None)
         self._watch_flags(None)
+        self._watch_layer_tree(None)
         if self.canvas is not None:
             try:
                 self.canvas.contextMenuAboutToShow.disconnect(
@@ -1169,12 +1267,25 @@ class ReviewPanel(QDockWidget):
         """The labels layer, the click in its coordinates, the search
         tolerance there, and the road row nearest the click, if any."""
         labels = self.zone.project.mapLayer(LABELS) if self.zone else None
-        if labels is None:
+        if labels is None or not self._roads_shown():
             return None
         point = self.tools[key].toLayerCoordinates(labels, map_point)
         tolerance = QgsTolerance.vertexSearchRadius(labels, self.canvas.mapSettings())
         road = roads.road_at(labels, point, tolerance, statuses)
         return labels, point, tolerance, road
+
+    def _roads_shown(self) -> bool:
+        """Whether Labels is on the map, so Pick and Cut act on roads the
+        annotator can see. If not, say how to show them."""
+        assert self.zone is not None
+        if self.zone.layer_visible(LABELS):
+            return True
+        self._say(
+            "Roads are hidden. Pick a review view and turn on Roads in View "
+            "to pick or cut a road.",
+            error=True,
+        )
+        return False
 
     def _cut_at(self, map_point):
         clicked = self._click_road("C", map_point, roads.ROAD_STATUSES)
