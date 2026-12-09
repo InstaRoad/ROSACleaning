@@ -2,6 +2,8 @@
 
 Work through a zone's chips and its flag list in the docked panel, one key per action.
 
+For a first review on a practice zone, follow [Practice with the QGIS plugin](review-tutorial.md).
+
 Before you start, install the plugin and set your full name, as [Setup](setup.md) describes. Terms such as flag, proposal, chip and kept tile are defined in the [glossary](../glossary.md).
 
 ## Plugin and Defect Detectors

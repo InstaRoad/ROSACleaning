@@ -3,6 +3,7 @@
 These docs show you how to clean the ROSA road labels and how the pipeline behind them works.
 
 - **[Guides](guides/setup.md)** walk you through the work, step by step. Start with [Setup](guides/setup.md).
+- **[Practice with the QGIS plugin](guides/review-tutorial.md)** takes you through your first review on a downloadable practice zone.
 - **[How it works](explainers/README.md)** explains how each part is built and why. Read it when you want to change a part or question a design.
 - The **[Glossary](glossary.md)** defines the terms both sections use, such as zone, tile, flag and proposal.
 
