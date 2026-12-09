@@ -687,6 +687,8 @@ def select_flag(
     snap = snapshot(gpkg, chip_order=chip_order)
     item = next((i for i in snap.items if i.fid == fid), None)
     if item is None:
+        if include_filtered:
+            raise NotInZone(f"No flag {fid} in this zone")
         raise ValueError(f"{gpkg} has no flag with fid {fid}")
     if not include_filtered and item not in snap.queue(queue_filter):
         raise ValueError(

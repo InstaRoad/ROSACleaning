@@ -1223,11 +1223,13 @@ class ReviewPanel(QDockWidget):
             self.hidden_label.setText("")
             return
         self.item_label.setText(_describe(item))
-        self.position_label.setText(
-            f"Flag {state['index'] + 1} of {state['length']}"
-            if item
-            else f"Every one of the {state['length']} flags listed is reviewed."
-        )
+        if item is None:
+            position = f"Every one of the {state['length']} flags listed is reviewed."
+        elif state["index"] < state["length"]:
+            position = f"Flag {state['index'] + 1} of {state['length']}"
+        else:
+            position = "Outside the filtered list."
+        self.position_label.setText(position)
         p = state["progress"]
         self.progress_label.setText(
             f"{p['chips_reviewed']}/{p['chips_total']} chips reviewed, "

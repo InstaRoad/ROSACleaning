@@ -1257,6 +1257,12 @@ def test_a_flag_found_by_search_becomes_the_selected_flag(
     assert panel.state["item"]["fid"] == fid
     assert selected(project, *FLAG_LAYERS) == [fid]
 
+    view = canvas.extent()
+    search(panel, qgis_app, "flag 999999")
+    assert panel.message.text() == "No flag 999999 in this zone"
+    assert panel.state["item"]["fid"] == fid
+    assert canvas.extent() == view
+
 
 def test_search_activates_a_flag_excluded_from_the_list(project, zone, panel, qgis_app):
     fid = last_flag(panel)
@@ -1282,6 +1288,7 @@ def test_search_activates_a_flag_excluded_from_the_list(project, zone, panel, qg
     assert panel.state["item"]["fid"] == fid
     assert selected(project, *FLAG_LAYERS) == [fid]
     assert panel.jump.currentIndex() == -1
+    assert panel.position_label.text() == "Outside the filtered list."
     panel.act("V")
     assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", fid) == [(0,)]
 
