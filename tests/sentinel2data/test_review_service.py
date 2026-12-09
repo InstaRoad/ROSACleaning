@@ -6,11 +6,13 @@ plugin uses."""
 
 import json
 
+import geopandas as gpd
 import pandas as pd
+import pyogrio
 import pytest
 import shapely
 
-from sentinel2data.cleaning import review
+from sentinel2data.cleaning import packager, review
 from sentinel2data.cleaning.review_service import handle
 from tests.sentinel2data.test_detect import gpkg, raw_id_of, run_detect, update_in_place
 from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
@@ -453,34 +455,111 @@ def test_reject_on_a_flag_that_is_not_a_proposal_is_refused(zone):
 # Chips: assignment, navigation, and marking reviewed
 
 
-def test_chip_navigation_steps_in_tile_row_col_chip_order_and_stops_at_ends(zone):
-    ordered = review.chips(zone)
-    assert len(ordered) == 32
-    assert [(c.row, c.col, c.chip) for c in ordered] == [
-        (0, 0, n) for n in range(1, 17)
-    ] + [(0, 1, n) for n in range(1, 17)]
+def keep_tile_r1_c0(zone):
+    """Promote ``r1_c0`` to ``kept`` and add its 16 chips so the synthetic train
+    zone has a 2x2 tile grid with one dropped tile (``r1_c1``)."""
+    tiles = read(zone, "tiles")
+    (tile_fid,) = tiles.index[(tiles["row"] == 1) & (tiles["col"] == 0)]
+    with review._writing(zone) as con:
+        con.execute("UPDATE tiles SET status = 'kept' WHERE fid = ?", (int(tile_fid),))
+    boxes = packager.chip_boxes(tiles.geometry.loc[tile_fid].bounds)
+    added = gpd.GeoDataFrame(
+        {
+            "tile_fid": pd.array([int(tile_fid)] * len(boxes), dtype="int64"),
+            "chip": pd.array(range(1, len(boxes) + 1), dtype="int64"),
+            "reviewed": [False] * len(boxes),
+            "annotator": pd.array([None] * len(boxes), dtype="string"),
+        },
+        geometry=boxes,
+        crs=tiles.crs,
+    )
+    pyogrio.write_dataframe(added, zone, layer="chips", append=True)
 
+
+def walk_chips(zone, **args) -> list[tuple[int, int, int]]:
+    """Step through every chip from start to finish via ``next_chip`` and return
+    ``(tile_row, tile_col, chip)`` for each."""
+    state = ask(zone, "state", **args)["state"]
+    seen = [(state["chip"]["row"], state["chip"]["col"], state["chip"]["chip"])]
+    while True:
+        step = ask(zone, "next_chip", **args)
+        if not step["moved"]:
+            break
+        chip = step["state"]["chip"]
+        seen.append((chip["row"], chip["col"], chip["chip"]))
+    return seen
+
+
+def expected_chip_grid_order(pattern: str) -> list[tuple[int, int, int]]:
+    """Independent worked order over the 3 kept tiles (0,0), (0,1), (1,0) with
+    tile (1,1) dropped."""
+    # Each tile has 4x4 chips numbered 1..16 row by row from north-west.
+    grid = {}
+    for tr, tc in ((0, 0), (0, 1), (1, 0)):
+        for n in range(1, 17):
+            cr, cc = divmod(n - 1, 4)
+            grid[(tr * 4 + cr, tc * 4 + cc)] = (tr, tc, n)
+    if pattern == "rows":
+        return [grid[(r, c)] for r in range(8) for c in range(8) if (r, c) in grid]
+    if pattern == "snake_rows":
+        return [
+            grid[(r, c)]
+            for r in range(8)
+            for c in (range(8) if r % 2 == 0 else range(7, -1, -1))
+            if (r, c) in grid
+        ]
+    if pattern == "columns":
+        return [grid[(r, c)] for c in range(8) for r in range(8) if (r, c) in grid]
+    if pattern == "snake_columns":
+        return [
+            grid[(r, c)]
+            for c in range(8)
+            for r in (range(8) if c % 2 == 0 else range(7, -1, -1))
+            if (r, c) in grid
+        ]
+    raise AssertionError(pattern)
+
+
+@pytest.mark.parametrize("pattern", ["rows", "snake_rows", "columns", "snake_columns"])
+def test_chip_order_patterns_walk_the_whole_grid_skipping_dropped_tiles(zone, pattern):
+    keep_tile_r1_c0(zone)
+    expected = expected_chip_grid_order(pattern)
+    assert len(expected) == 48
+
+    # Walk forward from the first chip in this pattern.
+    forward = walk_chips(zone, chip_order=pattern)
+    assert forward == expected
+
+    # Walk backward from the last chip back to the first.
+    backward = [forward[-1]]
+    while True:
+        step = ask(zone, "previous_chip", chip_order=pattern)
+        if not step["moved"]:
+            break
+        chip = step["state"]["chip"]
+        backward.append((chip["row"], chip["col"], chip["chip"]))
+    assert list(reversed(backward)) == expected
+
+
+def test_chip_navigation_defaults_to_snake_rows_and_stops_at_ends(zone):
+    # On the synthetic zone (r0_c0 and r0_c1 kept, bottom row dropped), default
+    # snake_rows sweeps row 0 west->east, row 1 east->west, row 2 west->east,
+    # row 3 east->west.
+    expected = [
+        (0, 0, 1), (0, 0, 2), (0, 0, 3), (0, 0, 4),
+        (0, 1, 1), (0, 1, 2), (0, 1, 3), (0, 1, 4),
+        (0, 1, 8), (0, 1, 7), (0, 1, 6), (0, 1, 5),
+        (0, 0, 8), (0, 0, 7), (0, 0, 6), (0, 0, 5),
+        (0, 0, 9), (0, 0, 10), (0, 0, 11), (0, 0, 12),
+        (0, 1, 9), (0, 1, 10), (0, 1, 11), (0, 1, 12),
+        (0, 1, 16), (0, 1, 15), (0, 1, 14), (0, 1, 13),
+        (0, 0, 16), (0, 0, 15), (0, 0, 14), (0, 0, 13),
+    ]
     assert ask(zone, "previous_chip")["moved"] is False
-    step = ask(zone, "next_chip")
-    assert (step["moved"], step["state"]["chip"]["fid"], step["state"]["chip_index"]) == (
-        True,
-        ordered[1].fid,
-        1,
-    )
-    back = ask(zone, "previous_chip")
-    assert (back["moved"], back["state"]["chip"]["fid"], back["state"]["chip_index"]) == (
-        True,
-        ordered[0].fid,
-        0,
-    )
-
-    last = ask(zone, "go_to_chip", fid=ordered[-1].fid)
-    assert (last["state"]["chip"]["fid"], last["state"]["chip_index"]) == (
-        ordered[-1].fid,
-        31,
-    )
+    assert walk_chips(zone) == expected
     assert ask(zone, "next_chip")["moved"] is False
     refused(zone, "go_to_chip", fid=9999)
+    refused(zone, "state", chip_order="diagonal")
 
 
 def test_mark_chip_reviewed_reviews_unreviewed_flags_rejects_proposals_and_preserves_reviewed(

@@ -44,6 +44,11 @@ def _answer(request: dict) -> dict:
         found = review.find(gpkg, request["kind"], request["fid"])
         return {"ok": True, "found": dataclasses.asdict(found)}
     queue_filter = review.QueueFilter(**(request.get("filter") or {}))
+    chip_order = (
+        review.DEFAULT_CHIP_ORDER
+        if request.get("chip_order") is None
+        else request["chip_order"]
+    )
     answer: dict = {"ok": True}
     match request["op"]:
         case "state":
@@ -83,11 +88,15 @@ def _answer(request: dict) -> dict:
         case "select_flag":
             review.select_flag(gpkg, request["fid"], queue_filter)
         case "previous_chip":
-            answer["moved"] = review.go_previous_chip(gpkg) is not None
+            answer["moved"] = (
+                review.go_previous_chip(gpkg, chip_order=chip_order) is not None
+            )
         case "next_chip":
-            answer["moved"] = review.go_next_chip(gpkg) is not None
+            answer["moved"] = (
+                review.go_next_chip(gpkg, chip_order=chip_order) is not None
+            )
         case "go_to_chip":
-            review.go_to_chip(gpkg, request["fid"])
+            review.go_to_chip(gpkg, request["fid"], chip_order=chip_order)
         case "set_chip_reviewed":
             done = review.set_chip_reviewed(
                 gpkg,
@@ -98,7 +107,7 @@ def _answer(request: dict) -> dict:
             answer["chip_review"] = dataclasses.asdict(done)
         case op:
             raise ValueError(f"unknown op {op!r}")
-    return answer | {"state": _state(gpkg, queue_filter)}
+    return answer | {"state": _state(gpkg, queue_filter, chip_order)}
 
 
 def _after_action(gpkg, layer, request, queue_filter):
@@ -108,8 +117,8 @@ def _after_action(gpkg, layer, request, queue_filter):
     move(gpkg, layer, request["fid"], queue_filter)
 
 
-def _state(gpkg, queue_filter) -> dict:
-    snap = review.snapshot(gpkg)  # the one read of the zone for this answer
+def _state(gpkg, queue_filter, chip_order=review.DEFAULT_CHIP_ORDER) -> dict:
+    snap = review.snapshot(gpkg, chip_order=chip_order)  # the one read of the zone for this answer
     queue = snap.queue(queue_filter)
     item = snap.current(queue_filter)
     chip = snap.current_chip()

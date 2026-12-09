@@ -18,6 +18,8 @@ import shapely
 
 from sentinel2data.cleaning import gpkg_geometry, proposals
 from sentinel2data.cleaning.contract import (
+    CHIP_COLUMNS,
+    CHIP_ROWS,
     CHIPS_LAYER,
     DETECTOR_RUNS_LAYER,
     FLAG_DELETIONS_LAYER,
@@ -103,6 +105,10 @@ class NoFixToUndo(Exception):
 
 # The kinds of queue item. A proposal is a flag with a ``proposed`` label row.
 ITEM_KINDS = ("proposal", "flag")
+
+# Chip traversal patterns across the zone's whole chip grid (kept tiles only).
+CHIP_ORDERS = ("rows", "snake_rows", "columns", "snake_columns")
+DEFAULT_CHIP_ORDER = "snake_rows"
 
 
 @dataclass(frozen=True)
@@ -257,9 +263,35 @@ class Snapshot:
         )
 
 
-def snapshot(gpkg) -> Snapshot:
+def order_chips(
+    chip_items: list[ChipItem] | tuple[ChipItem, ...],
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> list[ChipItem]:
+    """Order ``chip_items`` across the zone's whole chip grid (tiles by row and
+    column, each with its 4x4 chips), skipping non-kept tiles."""
+    if chip_order not in CHIP_ORDERS:
+        raise ValueError(
+            f"chip order must be one of {CHIP_ORDERS}, got {chip_order!r}"
+        )
+
+    def key(chip: ChipItem) -> tuple[int, int, int]:
+        cr, cc = divmod(chip.chip - 1, CHIP_COLUMNS)
+        gr = chip.row * CHIP_ROWS + cr
+        gc = chip.col * CHIP_COLUMNS + cc
+        if chip_order == "rows":
+            return (gr, gc, chip.fid)
+        if chip_order == "snake_rows":
+            return (gr, gc if gr % 2 == 0 else -gc, chip.fid)
+        if chip_order == "columns":
+            return (gc, gr, chip.fid)
+        return (gc, gr if gc % 2 == 0 else -gr, chip.fid)
+
+    return sorted(chip_items, key=key)
+
+
+def snapshot(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> Snapshot:
     """Read the zone's review state once (see ``Snapshot``)."""
-    flag_items, chip_items = _all_items_and_chips(gpkg)
+    flag_items, chip_items = _all_items_and_chips(gpkg, chip_order=chip_order)
     positions = _read_positions(gpkg)
     flag_fid = positions.get(FLAGS_LAYER)
     return Snapshot(
@@ -271,22 +303,20 @@ def snapshot(gpkg) -> Snapshot:
     )
 
 
-def build_queue(gpkg, queue_filter: QueueFilter | None = None) -> list[FlagItem]:
-    """Every proposal, then every other flag, each in spatial order, keeping
-    only the items ``queue_filter`` keeps.
+def build_queue(
+    gpkg,
+    queue_filter: QueueFilter | None = None,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> list[FlagItem]:
+    """Every queued flag in chip order, then north to south, then west to east,
+    then by fid, keeping only the flags ``queue_filter`` keeps."""
+    return snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
 
-    Tiles go in row then column order, north-west first. A flag goes with the
-    tile nearest its representative point (the first such tile in that order
-    when it lies on a shared edge), and inside a tile flags go north to south,
-    then west to east. Ties go by fid.
-    """
-    return snapshot(gpkg).queue(queue_filter)
 
-
-def chips(gpkg) -> list[ChipItem]:
-    """Every chip in the zone, ordered by tile row, tile column, then chip
-    number."""
-    return list(snapshot(gpkg).chips)
+def chips(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> list[ChipItem]:
+    """Every chip in the zone, ordered by ``chip_order``."""
+    return list(snapshot(gpkg, chip_order=chip_order).chips)
 
 
 def hidden_detectors(gpkg) -> set[str]:
@@ -303,14 +333,21 @@ def hidden_detectors(gpkg) -> set[str]:
     }
 
 
-def _all_items_and_chips(gpkg) -> tuple[list[FlagItem], list[ChipItem]]:
+def _all_items_and_chips(
+    gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER
+) -> tuple[list[FlagItem], list[ChipItem]]:
+    if chip_order not in CHIP_ORDERS:
+        raise ValueError(
+            f"chip order must be one of {CHIP_ORDERS}, got {chip_order!r}"
+        )
     tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, fid_as_index=True)
     chips_df = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, fid_as_index=True)
     flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, fid_as_index=True)
     tiles = tiles.sort_values(["row", "col"], kind="stable")
     fixed, rejected = _logged_fixes(gpkg)
 
-    chip_items, ordered_chips = _ordered_chips(chips_df, tiles)
+    canonical_chips, ordered_chips = _ordered_chips(chips_df, tiles)
+    chip_items = order_chips(canonical_chips, chip_order)
 
     if flags.empty:
         return [], chip_items
@@ -341,8 +378,8 @@ def _all_items_and_chips(gpkg) -> tuple[list[FlagItem], list[ChipItem]]:
     flag_items = []
     for i in order:
         cpos = int(chip_pos[i])
-        if cpos < len(chip_items):
-            chip_fid, chip_num = chip_items[cpos].fid, chip_items[cpos].chip
+        if cpos < len(canonical_chips):
+            chip_fid, chip_num = canonical_chips[cpos].fid, canonical_chips[cpos].chip
         else:
             chip_fid, chip_num = None, None
         flag_items.append(
@@ -417,17 +454,17 @@ def current_item(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | No
     return snapshot(gpkg).current(queue_filter)
 
 
-def current_chip(gpkg) -> ChipItem | None:
+def current_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
     """The chip the annotator is on: the stored chip position when valid, else
     the first unreviewed chip, else the first chip. None when the zone has no
     chips."""
-    return snapshot(gpkg).current_chip()
+    return snapshot(gpkg, chip_order=chip_order).current_chip()
 
 
-def go_previous_chip(gpkg) -> ChipItem | None:
+def go_previous_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
     """Step to the chip before the current one and store it. None, and no move,
     at the first chip or when the zone has no chips."""
-    snap = snapshot(gpkg)
+    snap = snapshot(gpkg, chip_order=chip_order)
     ordered = list(snap.chips)
     current = _current_chip(snap.chip_position, ordered)
     if current is None:
@@ -440,10 +477,10 @@ def go_previous_chip(gpkg) -> ChipItem | None:
     return target
 
 
-def go_next_chip(gpkg) -> ChipItem | None:
+def go_next_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
     """Step to the chip after the current one and store it. None, and no move,
     at the last chip or when the zone has no chips."""
-    snap = snapshot(gpkg)
+    snap = snapshot(gpkg, chip_order=chip_order)
     ordered = list(snap.chips)
     current = _current_chip(snap.chip_position, ordered)
     if current is None or current == ordered[-1]:
@@ -453,10 +490,10 @@ def go_next_chip(gpkg) -> ChipItem | None:
     return target
 
 
-def go_to_chip(gpkg, fid: int) -> ChipItem:
+def go_to_chip(gpkg, fid: int, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem:
     """Jump to chip ``fid`` and store it as the current chip. Refuses an
     unknown fid."""
-    ordered = list(snapshot(gpkg).chips)
+    ordered = list(snapshot(gpkg, chip_order=chip_order).chips)
     target = next((c for c in ordered if c.fid == int(fid)), None)
     if target is None:
         raise ValueError(f"{gpkg} has no chip with fid {fid}")
