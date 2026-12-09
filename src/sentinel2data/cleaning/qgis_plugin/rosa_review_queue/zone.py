@@ -263,7 +263,11 @@ class Zone:
             self.layer_visible(lid) for lid in REVIEW_OVERLAY_LAYERS
         )
         preview = self.final_preview_layer()
-        if preview is not None and self.layer_visible(preview.id()) and not has_visible_review:
+        if (
+            preview is not None
+            and self.layer_visible(preview.id())
+            and not has_visible_review
+        ):
             self.active_preview = FINAL_PREVIEW_THEME
             self._review_overlays = {lid: True for lid in REVIEW_OVERLAY_LAYERS}
         else:
@@ -482,7 +486,8 @@ class Zone:
         when the project has no such theme: one written before the themes were."""
         if name == FINAL_PREVIEW_THEME:
             return self.enter_preview(
-                FINAL_PREVIEW_THEME, lambda: self._apply_map_theme(FINAL_PREVIEW_THEME, canvas)
+                FINAL_PREVIEW_THEME,
+                lambda: self._apply_map_theme(FINAL_PREVIEW_THEME, canvas),
             )
         if name in REVIEW_THEMES:
             themes = self.project.mapThemeCollection()
