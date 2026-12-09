@@ -1,4 +1,5 @@
-"""Review core: the review queue over one zone GeoPackage, with no QGIS import.
+"""Review core: the review queue and chips over one zone GeoPackage, with no
+QGIS import.
 
 Every call reads the GeoPackage afresh and every action is written straight
 into it, so there is no state outside the file. The QGIS plugin and the CLI
@@ -17,6 +18,7 @@ import shapely
 
 from sentinel2data.cleaning import gpkg_geometry, proposals
 from sentinel2data.cleaning.contract import (
+    CHIPS_LAYER,
     DETECTOR_RUNS_LAYER,
     FLAG_DELETIONS_LAYER,
     FLAG_SOURCES,
@@ -100,7 +102,7 @@ class NoFixToUndo(Exception):
 
 
 # The kinds of queue item. A proposal is a flag with a ``proposed`` label row.
-ITEM_KINDS = ("proposal", "flag", "tile")
+ITEM_KINDS = ("proposal", "flag")
 
 
 @dataclass(frozen=True)
@@ -117,6 +119,10 @@ class FlagItem:
     rejected: bool
     location: tuple[float, float]  # a point on the flag
     extent: Extent
+    # The chip containing the flag's representative point (first in chip order
+    # on a shared edge), or None when the point lies in no chip.
+    chip_fid: int | None
+    chip: int | None
 
     @property
     def kind(self) -> str:
@@ -128,26 +134,37 @@ class FlagItem:
 
 
 @dataclass(frozen=True)
-class TileItem:
+class ChipItem:
+    """One chip of a kept tile in the zone's ``chips`` layer."""
+
     fid: int
+    tile_fid: int
     tile_id: str
+    row: int
+    col: int
+    chip: int
     reviewed: bool
     extent: Extent
 
-    kind = "tile"
 
-    @property
-    def done(self) -> bool:
-        return self.reviewed
+@dataclass(frozen=True)
+class ChipReview:
+    """What marking or unmarking one chip changed."""
+
+    chip_fid: int
+    chip: int
+    reviewed: bool
+    flags_reviewed: int
+    proposals_rejected: int
 
 
-QueueItem = FlagItem | TileItem
+QueueItem = FlagItem
 
 
 @dataclass(frozen=True)
 class QueueFilter:
-    """Which items the queue keeps. Every field given must match, so a flag
-    type or source keeps no tiles. None keeps everything."""
+    """Which items the queue keeps. Every field given must match. None keeps
+    everything."""
 
     kind: str | None = None
     flag_type: str | None = None
@@ -171,84 +188,92 @@ class QueueFilter:
         if self.flag_type is None and self.source is None:
             return True
         return (
-            isinstance(item, FlagItem)
-            and self.flag_type in (None, item.type)
+            self.flag_type in (None, item.type)
             and self.source in (None, item.source)
         )
 
 
 @dataclass(frozen=True)
 class Progress:
-    """How far through its queue a zone is: reviewed flags and reviewed kept
-    tiles."""
+    """How far through its review a zone is: reviewed chips out of chips, and
+    reviewed flags out of queued flags."""
 
     flags_reviewed: int
     flags_total: int
-    tiles_reviewed: int
-    tiles_kept: int
+    chips_reviewed: int
+    chips_total: int
 
     @property
     def done(self) -> int:
-        return self.flags_reviewed + self.tiles_reviewed
+        return self.chips_reviewed
 
     @property
     def total(self) -> int:
-        return self.flags_total + self.tiles_kept
+        return self.chips_total
 
     @property
     def remaining(self) -> int:
-        return self.total - self.done
+        return self.chips_total - self.chips_reviewed
 
 
 @dataclass(frozen=True)
 class Snapshot:
-    """One read of a zone's review state: every item, hidden detectors' flags
-    included, the hidden detectors and the stored position. The queue, the
-    current item and progress all come from it, so a caller that needs several
-    of them reads the GeoPackage once."""
+    """One read of a zone's review state: every flag (hidden detectors' flags
+    included), every chip, the hidden detectors and the stored positions. The
+    queue, the current item, the current chip and progress all come from it, so
+    a caller that needs several of them reads the GeoPackage once."""
 
-    items: tuple[QueueItem, ...]
+    items: tuple[FlagItem, ...]
+    chips: tuple[ChipItem, ...]
     hidden: frozenset[str]
     position: tuple[str, int] | None
+    chip_position: int | None = None
 
-    def queue(self, queue_filter: QueueFilter | None = None) -> list[QueueItem]:
+    def queue(self, queue_filter: QueueFilter | None = None) -> list[FlagItem]:
         """See ``build_queue``."""
         return [
             i
             for i in self.items
-            if not (isinstance(i, FlagItem) and i.detector in self.hidden)
+            if i.detector not in self.hidden
             and (queue_filter is None or queue_filter.keeps(i))
         ]
 
-    def current(self, queue_filter: QueueFilter | None = None) -> QueueItem | None:
+    def current(self, queue_filter: QueueFilter | None = None) -> FlagItem | None:
         """See ``current_item``."""
         return _current(self.position, self.queue(queue_filter))
 
+    def current_chip(self) -> ChipItem | None:
+        """See ``current_chip``."""
+        return _current_chip(self.chip_position, list(self.chips))
+
     def progress(self) -> Progress:
         """See ``progress``."""
-        queue = self.queue()
-        flags = [i for i in queue if isinstance(i, FlagItem)]
-        tiles = [i for i in queue if isinstance(i, TileItem)]
+        flags = self.queue()
         return Progress(
             flags_reviewed=sum(i.done for i in flags),
             flags_total=len(flags),
-            tiles_reviewed=sum(i.done for i in tiles),
-            tiles_kept=len(tiles),
+            chips_reviewed=sum(c.reviewed for c in self.chips),
+            chips_total=len(self.chips),
         )
 
 
 def snapshot(gpkg) -> Snapshot:
     """Read the zone's review state once (see ``Snapshot``)."""
+    flag_items, chip_items = _all_items_and_chips(gpkg)
+    positions = _read_positions(gpkg)
+    flag_fid = positions.get(FLAGS_LAYER)
     return Snapshot(
-        items=tuple(_all_items(gpkg)),
+        items=tuple(flag_items),
+        chips=tuple(chip_items),
         hidden=frozenset(hidden_detectors(gpkg)),
-        position=_read_position(gpkg),
+        position=None if flag_fid is None else (FLAGS_LAYER, flag_fid),
+        chip_position=positions.get(CHIPS_LAYER),
     )
 
 
-def build_queue(gpkg, queue_filter: QueueFilter | None = None) -> list[QueueItem]:
-    """Every proposal, then every other flag, then every kept tile, each in
-    spatial order, keeping only the items ``queue_filter`` keeps.
+def build_queue(gpkg, queue_filter: QueueFilter | None = None) -> list[FlagItem]:
+    """Every proposal, then every other flag, each in spatial order, keeping
+    only the items ``queue_filter`` keeps.
 
     Tiles go in row then column order, north-west first. A flag goes with the
     tile nearest its representative point (the first such tile in that order
@@ -256,6 +281,12 @@ def build_queue(gpkg, queue_filter: QueueFilter | None = None) -> list[QueueItem
     then west to east. Ties go by fid.
     """
     return snapshot(gpkg).queue(queue_filter)
+
+
+def chips(gpkg) -> list[ChipItem]:
+    """Every chip in the zone, ordered by tile row, tile column, then chip
+    number."""
+    return list(snapshot(gpkg).chips)
 
 
 def hidden_detectors(gpkg) -> set[str]:
@@ -272,20 +303,31 @@ def hidden_detectors(gpkg) -> set[str]:
     }
 
 
-def _all_items(gpkg) -> list[QueueItem]:
+def _all_items_and_chips(gpkg) -> tuple[list[FlagItem], list[ChipItem]]:
     tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, fid_as_index=True)
+    chips_df = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, fid_as_index=True)
     flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, fid_as_index=True)
     tiles = tiles.sort_values(["row", "col"], kind="stable")
     fixed, rejected = _logged_fixes(gpkg)
 
+    chip_items, ordered_chips = _ordered_chips(chips_df, tiles)
+
+    if flags.empty:
+        return [], chip_items
+
     points = shapely.point_on_surface(flags.geometry.to_numpy())
-    near_point, near_tile = shapely.STRtree(tiles.geometry.to_numpy()).query_nearest(
-        points, all_matches=True
-    )
-    # query_nearest gives every tied tile; tiles are sorted, so the lowest
-    # position is the first in row-column order.
-    tile_pos = np.full(len(points), len(tiles))
-    np.minimum.at(tile_pos, near_point, near_tile)
+    if tiles.empty:
+        tile_pos = np.zeros(len(points), dtype=int)
+    else:
+        near_point, near_tile = shapely.STRtree(tiles.geometry.to_numpy()).query_nearest(
+            points, all_matches=True
+        )
+        # query_nearest gives every tied tile; tiles are sorted, so the lowest
+        # position is the first in row-column order.
+        tile_pos = np.full(len(points), len(tiles), dtype=int)
+        np.minimum.at(tile_pos, near_point, near_tile)
+
+    chip_pos = _assign_chips(points, ordered_chips)
     order = np.lexsort(
         (
             flags.index.to_numpy(),
@@ -295,36 +337,77 @@ def _all_items(gpkg) -> list[QueueItem]:
             flags["proposal_fid"].isna().to_numpy(),  # proposals first
         )
     )
-    flag_items = [
-        FlagItem(
-            fid=int(flags.index[i]),
-            type=str(flags["type"].iloc[i]),
-            detector=str(flags["detector"].iloc[i]),
-            source=str(flags["source"].iloc[i]),
-            is_proposal=bool(pd.notna(flags["proposal_fid"].iloc[i])),
-            reviewed=bool(is_reviewed(flags).iloc[i]),
-            fix_applied=int(flags.index[i]) in fixed,
-            rejected=int(flags.index[i]) in rejected,
-            location=(float(shapely.get_x(points[i])), float(shapely.get_y(points[i]))),
-            extent=_grown(flags.geometry.iloc[i].bounds, FLAG_MARGIN_M),
+    reviewed_flags = is_reviewed(flags)
+    flag_items = []
+    for i in order:
+        cpos = int(chip_pos[i])
+        if cpos < len(chip_items):
+            chip_fid, chip_num = chip_items[cpos].fid, chip_items[cpos].chip
+        else:
+            chip_fid, chip_num = None, None
+        flag_items.append(
+            FlagItem(
+                fid=int(flags.index[i]),
+                type=str(flags["type"].iloc[i]),
+                detector=str(flags["detector"].iloc[i]),
+                source=str(flags["source"].iloc[i]),
+                is_proposal=bool(pd.notna(flags["proposal_fid"].iloc[i])),
+                reviewed=bool(reviewed_flags.iloc[i]),
+                fix_applied=int(flags.index[i]) in fixed,
+                rejected=int(flags.index[i]) in rejected,
+                location=(
+                    float(shapely.get_x(points[i])),
+                    float(shapely.get_y(points[i])),
+                ),
+                extent=_grown(flags.geometry.iloc[i].bounds, FLAG_MARGIN_M),
+                chip_fid=chip_fid,
+                chip=chip_num,
+            )
         )
-        for i in order
-    ]
+    return flag_items, chip_items
 
-    kept = tiles[tiles["status"] == "kept"]
-    tile_items = [
-        TileItem(
+
+def _ordered_chips(chips_df, tiles):
+    """Return ``(ChipItem list, sorted GeoDataFrame)`` in ``(row, col, chip)``
+    order."""
+    if chips_df.empty:
+        return [], chips_df
+    tile_meta = tiles[["tile_id", "row", "col"]]
+    joined = chips_df.join(tile_meta, on="tile_fid")
+    ordered = joined.sort_values(["row", "col", "chip"], kind="stable")
+    reviewed_chips = is_reviewed(ordered)
+    items = [
+        ChipItem(
             fid=int(fid),
-            tile_id=str(tile["tile_id"]),
-            reviewed=bool(pd.notna(tile["reviewed"]) and tile["reviewed"]),
-            extent=tuple(tile.geometry.bounds),
+            tile_fid=int(row["tile_fid"]),
+            tile_id=str(row["tile_id"]),
+            row=int(row["row"]),
+            col=int(row["col"]),
+            chip=int(row["chip"]),
+            reviewed=bool(rev),
+            extent=tuple(float(v) for v in row.geometry.bounds),
         )
-        for fid, tile in kept.iterrows()
+        for (fid, row), rev in zip(ordered.iterrows(), reviewed_chips)
     ]
-    return [*flag_items, *tile_items]
+    return items, ordered
 
 
-def current_item(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
+def _assign_chips(points, ordered_chips) -> np.ndarray:
+    """Index in ``ordered_chips`` of the chip containing each point (first in
+    chip order on a shared edge), or ``len(ordered_chips)`` when a point lies
+    in no chip."""
+    n_chips = len(ordered_chips)
+    chip_pos = np.full(len(points), n_chips, dtype=int)
+    if n_chips == 0 or len(points) == 0:
+        return chip_pos
+    hit_point, hit_chip = shapely.STRtree(ordered_chips.geometry.to_numpy()).query(
+        points, predicate="intersects"
+    )
+    np.minimum.at(chip_pos, hit_point, hit_chip)
+    return chip_pos
+
+
+def current_item(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None:
     """The item the annotator is on: the stored position, when it is in the
     queue, or else the first item that is not done. None when all are done.
 
@@ -334,7 +417,141 @@ def current_item(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | N
     return snapshot(gpkg).current(queue_filter)
 
 
-def go_back(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
+def current_chip(gpkg) -> ChipItem | None:
+    """The chip the annotator is on: the stored chip position when valid, else
+    the first unreviewed chip, else the first chip. None when the zone has no
+    chips."""
+    return snapshot(gpkg).current_chip()
+
+
+def go_previous_chip(gpkg) -> ChipItem | None:
+    """Step to the chip before the current one and store it. None, and no move,
+    at the first chip or when the zone has no chips."""
+    snap = snapshot(gpkg)
+    ordered = list(snap.chips)
+    current = _current_chip(snap.chip_position, ordered)
+    if current is None:
+        return None
+    at = ordered.index(current)
+    if at == 0:
+        return None
+    target = ordered[at - 1]
+    _store_chip_position(gpkg, target.fid)
+    return target
+
+
+def go_next_chip(gpkg) -> ChipItem | None:
+    """Step to the chip after the current one and store it. None, and no move,
+    at the last chip or when the zone has no chips."""
+    snap = snapshot(gpkg)
+    ordered = list(snap.chips)
+    current = _current_chip(snap.chip_position, ordered)
+    if current is None or current == ordered[-1]:
+        return None
+    target = ordered[ordered.index(current) + 1]
+    _store_chip_position(gpkg, target.fid)
+    return target
+
+
+def go_to_chip(gpkg, fid: int) -> ChipItem:
+    """Jump to chip ``fid`` and store it as the current chip. Refuses an
+    unknown fid."""
+    ordered = list(snapshot(gpkg).chips)
+    target = next((c for c in ordered if c.fid == int(fid)), None)
+    if target is None:
+        raise ValueError(f"{gpkg} has no chip with fid {fid}")
+    _store_chip_position(gpkg, target.fid)
+    return target
+
+
+def set_chip_reviewed(
+    gpkg, fid: int, reviewed: bool, *, annotator: str
+) -> ChipReview:
+    """Mark chip ``fid`` reviewed, or unmark it, with ``annotator``.
+
+    Marking a chip reviewed sets ``reviewed`` and ``annotator`` on the chip and
+    on every unreviewed queued flag whose representative point lies in the chip,
+    and rejects every pending proposal among them. Already-reviewed flags and
+    hidden detectors' flags are left untouched.
+
+    Unmarking a chip sets only the chip back to unreviewed, leaving all flags
+    and labels untouched.
+    """
+    annotator = _checked_annotator(annotator)
+    snap = snapshot(gpkg)
+    chip = next((c for c in snap.chips if c.fid == int(fid)), None)
+    if chip is None:
+        raise ValueError(f"{gpkg} has no chip with fid {fid}")
+
+    reviewed = bool(reviewed)
+    if not reviewed:
+        with _writing(gpkg) as con:
+            ensure_review_tables(con)
+            con.execute(
+                f'UPDATE "{CHIPS_LAYER}" SET reviewed = 0, annotator = ? '
+                "WHERE fid = ?",
+                (annotator, chip.fid),
+            )
+            _store_layer_position(con, CHIPS_LAYER, chip.fid)
+        return ChipReview(
+            chip_fid=chip.fid,
+            chip=chip.chip,
+            reviewed=False,
+            flags_reviewed=0,
+            proposals_rejected=0,
+        )
+
+    pending = [
+        item
+        for item in snap.queue()
+        if item.chip_fid == chip.fid and not item.reviewed
+    ]
+    flags_df = (
+        pyogrio.read_dataframe(
+            gpkg,
+            layer=FLAGS_LAYER,
+            read_geometry=False,
+            fid_as_index=True,
+            columns=["proposal_fid"],
+        )
+        if pending
+        else None
+    )
+    fixed, rejected = _logged_fixes(gpkg) if pending else (set(), set())
+    proposals_rejected = 0
+    with _writing(gpkg) as con:
+        ensure_review_tables(con)
+        for item in pending:
+            con.execute(
+                f'UPDATE "{FLAGS_LAYER}" SET reviewed = 1, annotator = ? '
+                "WHERE fid = ?",
+                (annotator, item.fid),
+            )
+            proposal = _proposal_of(flags_df.loc[item.fid])
+            if (
+                proposal is not None
+                and item.fid not in fixed
+                and item.fid not in rejected
+                and proposals.reject(con, item.fid, proposal)
+            ):
+                proposals_rejected += 1
+        con.execute(
+            f'UPDATE "{CHIPS_LAYER}" SET reviewed = 1, annotator = ? WHERE fid = ?',
+            (annotator, chip.fid),
+        )
+        _store_layer_position(con, CHIPS_LAYER, chip.fid)
+        if snap.position is not None and snap.position[1] in {i.fid for i in pending}:
+            _clear_position(con, FLAGS_LAYER)
+    return ChipReview(
+        chip_fid=chip.fid,
+        chip=chip.chip,
+        reviewed=True,
+        flags_reviewed=len(pending),
+        proposals_rejected=proposals_rejected,
+    )
+
+
+def go_back(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None:
     """Step to the item before the current one and store it as the position.
     When every item is done, the last item. None, and no move, at the first."""
     snap = snapshot(gpkg)
@@ -347,7 +564,7 @@ def go_back(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
     return queue[at - 1]
 
 
-def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | None:
+def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> FlagItem | None:
     """Step to the item after the current one and store it as the position.
     None, and no move, at the last item or when every item is done."""
     snap = snapshot(gpkg)
@@ -362,7 +579,7 @@ def go_forward(gpkg, queue_filter: QueueFilter | None = None) -> QueueItem | Non
 
 def go_back_to_undone(
     gpkg, queue_filter: QueueFilter | None = None
-) -> QueueItem | None:
+) -> FlagItem | None:
     """Step to the nearest item before the current one that is not done and
     store it as the position. None, and no move, when there is none."""
     snap = snapshot(gpkg)
@@ -377,7 +594,7 @@ def go_back_to_undone(
 
 def go_forward_to_undone(
     gpkg, queue_filter: QueueFilter | None = None
-) -> QueueItem | None:
+) -> FlagItem | None:
     """Step to the nearest item after the current one that is not done and
     store it as the position. None, and no move, when there is none."""
     snap = snapshot(gpkg)
@@ -394,7 +611,7 @@ def go_forward_to_undone(
 
 def go_past(
     gpkg, layer: str, fid: int, queue_filter: QueueFilter | None = None
-) -> QueueItem | None:
+) -> FlagItem | None:
     """Store the first item not done after the one on ``layer`` with ``fid``
     as the position, so actions walk the queue to the next unreviewed item.
     When none follows, or the item is not in the queue, clear the position
@@ -415,7 +632,7 @@ def go_past(
 
 def stay_on(
     gpkg, layer: str, fid: int, queue_filter: QueueFilter | None = None
-) -> QueueItem | None:
+) -> FlagItem | None:
     """Store the item on ``layer`` with ``fid`` as the position, so an action
     sent with ``stay`` leaves the annotator on it, where ``go_past`` would
     walk on. One not in the queue clears the position instead. Returns the
@@ -432,7 +649,7 @@ def stay_on(
 
 def go_to(
     gpkg, kind: str, fid: int, queue_filter: QueueFilter | None = None
-) -> QueueItem:
+) -> FlagItem:
     """Jump to the queue item of ``kind`` and ``fid`` and store it as the
     position. Refuses an item that is not in the (filtered) queue."""
     queue = snapshot(gpkg).queue(queue_filter)
@@ -484,39 +701,57 @@ def find(gpkg, kind: str, fid: int) -> Found:
 
 
 def _current(
-    position: tuple[str, int] | None, queue: list[QueueItem]
-) -> QueueItem | None:
+    position: tuple[str, int] | None, queue: list[FlagItem]
+) -> FlagItem | None:
     stored = next((i for i in queue if _item_key(i) == position), None)
     return stored or next((i for i in queue if not i.done), None)
 
 
-def _item_key(item: QueueItem) -> tuple[str, int]:
+def _current_chip(position: int | None, ordered: list[ChipItem]) -> ChipItem | None:
+    if not ordered:
+        return None
+    stored = next((c for c in ordered if c.fid == position), None)
+    if stored is not None:
+        return stored
+    return next((c for c in ordered if not c.reviewed), ordered[0])
+
+
+def _item_key(item: FlagItem) -> tuple[str, int]:
     """The layer and fid that name a queue item."""
-    return (TILES_LAYER if isinstance(item, TileItem) else FLAGS_LAYER, item.fid)
+    return (FLAGS_LAYER, item.fid)
 
 
-def _read_position(gpkg) -> tuple[str, int] | None:
+def _read_positions(gpkg) -> dict[str, int]:
     with closing(sqlite3.connect(gpkg)) as con:
         exists = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
             (REVIEW_POSITION_LAYER,),
         ).fetchone()
-        row = (
-            exists
-            and con.execute(
-                f'SELECT layer, item_fid FROM "{REVIEW_POSITION_LAYER}"'
-            ).fetchone()
-        )
-    return (row[0], int(row[1])) if row else None
+        if not exists:
+            return {}
+        rows = con.execute(
+            f'SELECT layer, item_fid FROM "{REVIEW_POSITION_LAYER}"'
+        ).fetchall()
+    return {layer: int(fid) for layer, fid in rows}
 
 
-def _store_position(gpkg, item: QueueItem):
+def _store_position(gpkg, item: FlagItem):
+    layer, fid = _item_key(item)
     with _writing(gpkg) as con:
-        _clear_position(con)
-        con.execute(
-            f'INSERT INTO "{REVIEW_POSITION_LAYER}" (layer, item_fid) VALUES (?, ?)',
-            _item_key(item),
-        )
+        _store_layer_position(con, layer, fid)
+
+
+def _store_chip_position(gpkg, fid: int):
+    with _writing(gpkg) as con:
+        _store_layer_position(con, CHIPS_LAYER, fid)
+
+
+def _store_layer_position(con, layer: str, fid: int):
+    _clear_position(con, layer)
+    con.execute(
+        f'INSERT INTO "{REVIEW_POSITION_LAYER}" (layer, item_fid) VALUES (?, ?)',
+        (layer, int(fid)),
+    )
 
 
 def apply_fix(gpkg, fid: int, *, annotator: str) -> tuple[int, ...]:
@@ -628,7 +863,7 @@ def undo_fix(gpkg, fid: int, *, annotator: str):
 def _mark(con, flag, reviewed: bool, annotator: str):
     """Write ``reviewed`` and the annotator on ``flag``, unless someone
     changed either since it was read (``FlagChangedSinceRead``), and clear
-    the stored position."""
+    the stored flag position."""
     fid = int(flag.name)
     written = con.execute(
         f'UPDATE "{FLAGS_LAYER}" SET reviewed = ?, annotator = ? '
@@ -881,9 +1116,11 @@ def _deleted_raw_ids(con, flag_type, raw_ids, location) -> list[int]:
     return [int(covered)]
 
 
-def _clear_position(con):
+def _clear_position(con, layer: str = FLAGS_LAYER):
     ensure_review_tables(con)
-    con.execute(f'DELETE FROM "{REVIEW_POSITION_LAYER}"')
+    con.execute(
+        f'DELETE FROM "{REVIEW_POSITION_LAYER}" WHERE layer = ?', (layer,)
+    )
 
 
 def ensure_review_tables(con):
@@ -893,7 +1130,7 @@ def ensure_review_tables(con):
         # One row per label row a flag's Apply fix deleted, with what it was.
         FLAG_DELETIONS_LAYER: "flag_fid INTEGER NOT NULL, label_fid INTEGER NOT NULL, "
         "status TEXT, reason TEXT, annotator TEXT",
-        # At most one row: the layer and fid of the item the annotator moved to.
+        # At most one row per layer (flags, chips): the item the annotator moved to.
         REVIEW_POSITION_LAYER: "layer TEXT NOT NULL, item_fid INTEGER NOT NULL",
     }
     for name, columns in (tables | proposals.TABLES).items():
@@ -953,27 +1190,8 @@ def _rows_to_delete(gpkg, flag, *, held: bool = False) -> list[int]:
     return [int(f) for f in named[live].index]
 
 
-def review_tile(gpkg, fid: int, *, annotator: str, note: str | None = None):
-    """Mark kept tile ``fid`` reviewed, with the annotator and an optional note.
-    Reviewing it again replaces the annotator, and the note only when one is
-    given."""
-    annotator = _checked_annotator(annotator)
-    tiles = pyogrio.read_dataframe(
-        gpkg, layer=TILES_LAYER, read_geometry=False, where=f"fid = {int(fid)}"
-    )
-    if tiles.empty or tiles["status"].iloc[0] != "kept":
-        raise ValueError(f"{gpkg}: tile {fid} is not a kept tile")
-    with _writing(gpkg) as con:
-        _clear_position(con)
-        con.execute(
-            f'UPDATE "{TILES_LAYER}" SET reviewed = 1, note = coalesce(?, note), '
-            "annotator = ? WHERE fid = ?",
-            (note, annotator, fid),
-        )
-
-
 def progress(gpkg) -> Progress:
-    """Flags and kept tiles reviewed, out of the zone's queue."""
+    """Reviewed chips out of chips, and reviewed flags out of queued flags."""
     return snapshot(gpkg).progress()
 
 

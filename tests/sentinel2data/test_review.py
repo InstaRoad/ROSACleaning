@@ -58,25 +58,21 @@ def tile_of(tiles, point):
     return min(zip(hits["row"], hits["col"]))
 
 
-def test_the_queue_lists_flags_then_kept_tiles_each_in_spatial_order(zone):
+def test_the_queue_lists_flags_in_spatial_order_with_no_tiles(zone):
     queue = review.build_queue(zone)
 
     flags, tiles = read(zone, "flags"), read(zone, "tiles")
-    kept = tiles.loc[tiles["status"] == "kept"].sort_values(by=["row", "col"])
-    kinds = [type(item) for item in queue]
-    assert kinds == [review.FlagItem] * len(flags) + [review.TileItem] * len(kept)
-    flag_items = queue[: len(flags)]
-    assert sorted(i.fid for i in flag_items) == sorted(flags.index)
-    assert [i.fid for i in queue[len(flags) :]] == kept.index.tolist()
+    assert all(isinstance(item, review.FlagItem) for item in queue)
+    assert sorted(i.fid for i in queue) == sorted(flags.index)
 
     # Proposals come first. Each group sweeps the kept tiles in row then column
     # order, north to south and west to east inside each tile.
     points = shapely.point_on_surface(
-        flags.geometry.loc[[i.fid for i in flag_items]].to_numpy()
+        flags.geometry.loc[[i.fid for i in queue]].to_numpy()
     )
     order = [
         (i.kind != "proposal", *tile_of(tiles, p), -shapely.get_y(p), shapely.get_x(p))
-        for i, p in zip(flag_items, points)
+        for i, p in zip(queue, points)
     ]
     assert order == sorted(order)
     assert {o[1:3] for o in order} == {(0, 0), (0, 1)}
@@ -162,67 +158,41 @@ def missing_road_area(*lines):
     return shapely.box(*shapely.union_all(lines).buffer(15.0).bounds)
 
 
-def kept_tiles(zone):
-    return [i for i in review.build_queue(zone) if isinstance(i, review.TileItem)]
-
-
-def test_marking_a_kept_tile_reviewed_stores_the_note_and_annotator(zone):
-    first, second = kept_tiles(zone)
-    review.review_tile(
-        zone, first.fid, annotator="Thandi", note="Dirt road in NE corner"
-    )
-    review.review_tile(zone, second.fid, annotator="Sipho")
-
-    tiles = read(zone, "tiles")
-    assert tiles.loc[first.fid, ["reviewed", "note", "annotator"]].tolist() == [
-        True,
-        "Dirt road in NE corner",
-        "Thandi",
-    ]
-    assert bool(tiles.loc[second.fid, "reviewed"]) and pd.isna(
-        tiles.loc[second.fid, "note"]
-    )
-    assert tiles.loc[second.fid, "annotator"] == "Sipho"
-    others = tiles.drop(index=[first.fid, second.fid])
-    assert not bool(others["reviewed"].any())
-    assert bool(others["annotator"].isna().all())
-
-
-def test_only_kept_tiles_can_be_reviewed(zone):
-    tiles = read(zone, "tiles")
-    dropped = int(tiles.index[tiles["status"] != "kept"][0])
-    with pytest.raises(ValueError, match="not a kept tile"):
-        review.review_tile(zone, dropped, annotator="Thandi")
-    assert not bool(read(zone, "tiles")["reviewed"].any())
-
-
-def test_progress_counts_reviewed_flags_and_tiles(zone):
-    flags = [i for i in review.build_queue(zone) if isinstance(i, review.FlagItem)]
+def test_progress_counts_reviewed_chips_and_flags(zone):
+    flags = review.build_queue(zone)
+    chips = review.chips(zone)
     assert len(flags) >= 3
+    assert len(chips) == 32
     start = review.progress(zone)
     assert (start.flags_reviewed, start.flags_total) == (0, len(flags))
-    assert (start.tiles_reviewed, start.tiles_kept) == (0, 2)
+    assert (start.chips_reviewed, start.chips_total) == (0, 32)
+    assert (start.done, start.total, start.remaining) == (0, 32, 32)
 
+    empty_chip = next(c for c in chips if not any(f.chip_fid == c.fid for f in flags))
     review.apply_fix(zone, flags[0].fid, annotator="Thandi")
     review.set_reviewed(zone, flags[1].fid, True, annotator="Thandi")
-    review.review_tile(zone, kept_tiles(zone)[1].fid, annotator="Thandi")
+    review.set_chip_reviewed(zone, empty_chip.fid, True, annotator="Thandi")
 
     now = review.progress(zone)
-    assert (now.flags_reviewed, now.tiles_reviewed) == (2, 1)
-    assert (now.done, now.total, now.remaining) == (3, len(flags) + 2, len(flags) - 1)
+    assert (now.flags_reviewed, now.chips_reviewed) == (2, 1)
+    assert (now.done, now.total, now.remaining) == (1, 32, 31)
 
 
 def test_a_copy_of_the_geopackage_shows_the_same_review(zone, tmp_path):
     """Nothing is kept in memory only: a copy of the file, opened fresh, has
-    the same queue."""
+    the same queue and chip position."""
     queue = review.build_queue(zone)
+    chips = review.chips(zone)
     review.set_reviewed(zone, queue[0].fid, True, annotator="Thandi")
-    review.review_tile(zone, kept_tiles(zone)[0].fid, annotator="Thandi", note="ok")
+    review.go_to_chip(zone, chips[5].fid)
+    review.set_chip_reviewed(zone, chips[5].fid, True, annotator="Thandi")
 
     copy = shutil.copy(zone, tmp_path / "copy.gpkg")
     assert review.build_queue(copy) == review.build_queue(zone)
-    assert review.current_item(copy) == queue[1]
-    assert review.progress(copy).done == 2
+    assert review.chips(copy) == review.chips(zone)
+    assert review.current_item(copy) == review.current_item(zone)
+    assert review.current_chip(copy) == review.current_chip(zone)
+    assert review.progress(copy) == review.progress(zone)
 
 
 def test_the_review_core_imports_nothing_from_qgis():
@@ -238,9 +208,12 @@ def test_the_progress_command_prints_each_zones_progress(zones):
     run_detect(zones)
     zone = gpkg(zones)
     queue = review.build_queue(zone)
+    empty_chip = next(
+        c for c in review.chips(zone) if not any(f.chip_fid == c.fid for f in queue)
+    )
     review.apply_fix(zone, queue[0].fid, annotator="Thandi")
-    review.review_tile(zone, kept_tiles(zone)[0].fid, annotator="Thandi")
-    n_flags = sum(isinstance(i, review.FlagItem) for i in queue)
+    review.set_chip_reviewed(zone, empty_chip.fid, True, annotator="Thandi")
+    n_flags = len(queue)
 
     result = CliRunner().invoke(
         app, ["progress", "--zones-dir", str(zones), "--zone", TRAIN_ZONE]
@@ -248,18 +221,10 @@ def test_the_progress_command_prints_each_zones_progress(zones):
 
     assert result.exit_code == 0, result.output
     expected = (
-        f"B/Train/{TRAIN_ZONE}/cdngi: 2/{n_flags + 2} done, {n_flags} remaining "
-        f"(flags 1/{n_flags} reviewed, kept tiles 1/2 reviewed)"
+        f"B/Train/{TRAIN_ZONE}/cdngi: 1/32 chips reviewed, 31 remaining "
+        f"(flags 1/{n_flags} reviewed)"
     )
     assert result.output.splitlines() == [expected]
-
-
-def test_reviewing_a_tile_again_without_a_note_keeps_its_note(zone):
-    tile = kept_tiles(zone)[0]
-    review.review_tile(zone, tile.fid, annotator="Thandi", note="Check the NE track")
-    review.review_tile(zone, tile.fid, annotator="Sipho")
-    stored = read(zone, "tiles").loc[tile.fid]
-    assert (stored["note"], stored["annotator"]) == ("Check the NE track", "Sipho")
 
 
 @pytest.mark.parametrize(
@@ -287,16 +252,12 @@ def test_a_filter_keeps_exactly_its_flags_in_the_default_order(
     filtered = review.build_queue(zone, queue_filter)
 
     everything = review.build_queue(zone)
-    assert filtered == [i for i in everything if i.fid in expected and i.kind != "tile"]
-
-
-def test_the_tile_filter_keeps_only_the_kept_tiles(zone):
-    tiles = review.build_queue(zone, review.QueueFilter(kind="tile"))
-    assert tiles == kept_tiles(zone)
-    assert len(tiles) == 2
+    assert filtered == [i for i in everything if i.fid in expected]
 
 
 def test_an_unknown_kind_flag_type_or_source_is_refused():
+    with pytest.raises(ValueError, match="kind"):
+        review.QueueFilter(kind="tile")
     with pytest.raises(ValueError, match="kind"):
         review.QueueFilter(kind="proposals")
     with pytest.raises(ValueError, match="flag type"):
@@ -321,8 +282,8 @@ def test_a_hidden_detectors_flags_leave_the_queue_and_progress_only(zones):
     stubs = set(flags.index[flags["detector"] == "stub"])
     assert stubs  # still in the GeoPackage
     queue = review.build_queue(zone)
-    assert not stubs & {i.fid for i in queue if i.kind != "tile"}
-    assert len(queue) == len(flags) - len(stubs) + 2
+    assert not stubs & {i.fid for i in queue}
+    assert len(queue) == len(flags) - len(stubs)
     assert review.progress(zone).flags_total == len(flags) - len(stubs)
     assert review.build_queue(zone, review.QueueFilter(flag_type="stub")) == []
 
@@ -371,10 +332,7 @@ def test_going_back_from_the_first_item_or_forward_from_the_last_stays_put(zone)
     assert review.current_item(zone) == queue[0]
 
     for item in queue:
-        if item.kind == "tile":
-            review.review_tile(zone, item.fid, annotator="Thandi")
-        else:
-            review.set_reviewed(zone, item.fid, True, annotator="Thandi")
+        review.set_reviewed(zone, item.fid, True, annotator="Thandi")
     assert review.current_item(zone) is None
     queue = review.build_queue(zone)
     assert review.go_back(zone) == queue[-1]
@@ -389,9 +347,9 @@ def test_going_to_an_item_stores_it_as_the_position_until_an_action(zone):
     assert review.go_back(zone) == queue[3]
     review.set_reviewed(zone, queue[3].fid, True, annotator="Thandi")
     assert review.current_item(zone) == queue[0]
-    tile = next(i for i in queue if i.kind == "tile")
-    with pytest.raises(ValueError, match="no tile"):
-        review.go_to(zone, "tile", tile.fid, review.QueueFilter(kind="flag"))
+    proposal = next(i for i in queue if i.kind == "proposal")
+    with pytest.raises(ValueError, match="no proposal"):
+        review.go_to(zone, "proposal", proposal.fid, review.QueueFilter(kind="flag"))
 
 
 def test_staying_on_a_reviewed_item_keeps_it_current_unless_it_left_the_queue(zone):
@@ -400,25 +358,25 @@ def test_staying_on_a_reviewed_item_keeps_it_current_unless_it_left_the_queue(zo
     stayed = review.stay_on(zone, review.FLAGS_LAYER, queue[2].fid)
     assert (stayed.fid, stayed.reviewed) == (queue[2].fid, True)
     assert review.current_item(zone) == stayed
-    # A tile the filter leaves out clears the position: the first not done.
-    tile = next(i for i in queue if i.kind == "tile")
+    # A flag the filter leaves out clears the position: the first not done.
+    proposal = next(i for i in queue if i.kind == "proposal")
     stubs = review.QueueFilter(flag_type="stub")
-    assert review.stay_on(zone, review.TILES_LAYER, tile.fid, stubs) is None
+    assert review.stay_on(zone, review.FLAGS_LAYER, proposal.fid, stubs) is None
     assert review.current_item(zone) == queue[0]
 
 
 def test_going_back_under_a_filter_steps_through_the_filtered_queue(zone):
-    tiles = review.QueueFilter(kind="tile")
-    first, second = kept_tiles(zone)
-    review.review_tile(zone, first.fid, annotator="Thandi")
-    review.review_tile(zone, second.fid, annotator="Thandi")
-    first, second = kept_tiles(zone)
+    proposals = review.QueueFilter(kind="proposal")
+    items = review.build_queue(zone, proposals)
+    assert len(items) >= 2
+    for item in items:
+        review.set_reviewed(zone, item.fid, True, annotator="Thandi")
+    items = review.build_queue(zone, proposals)
 
-    assert review.go_back(zone, tiles) == second
-    assert review.go_back(zone, tiles) == first
-    # Unfiltered, the queue starts at its first flag, still pending; the
-    # stored tile is in this queue too, so it stays current.
-    assert review.current_item(zone) == first
+    assert review.go_back(zone, proposals) == items[-1]
+    assert review.go_back(zone, proposals) == items[-2]
+    # Unfiltered, the stored proposal is in this queue too, so it stays current.
+    assert review.current_item(zone) == items[-2]
     stubs = review.QueueFilter(flag_type="stub")
     assert review.current_item(zone, stubs) == flag_of_type(zone, "stub")
 
@@ -438,5 +396,3 @@ def test_progress_reports_every_copy_of_a_shared_zone_under_any_folder(tree):
     )
     assert result.exit_code == 0, result.output
     assert zones_in(result.output) == [f"{TEST_ZONE}/cdngi"]
-
-

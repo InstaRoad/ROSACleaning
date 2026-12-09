@@ -21,6 +21,7 @@ from qgis.core import (
     QgsSymbolLayer,
     QgsVectorLayerUtils,
 )
+from qgis.PyQt.QtCore import Qt
 
 from tests.qgis.conftest import only_dir, open_copy
 from tests.sentinel2data.zone_expectations import (
@@ -211,7 +212,11 @@ def test_project_opens_in_qgis_with_every_layer_loading_from_the_moved_folder(
         == layer(project, "Raw labels").featureCount()
         == 14
     )
-    assert layer(project, "Tiles").featureCount() == 9
+    tiles = layer(project, "Tiles")
+    assert tiles.featureCount() == 9
+    kept_tiles = sum(1 for f in tiles.getFeatures() if f["status"] == "kept")
+    assert kept_tiles > 0
+    assert layer(project, "Chips").featureCount() == 16 * kept_tiles
     assert layer(project, "Sentinel-2 RGB").bandCount() == 4
 
 
@@ -225,10 +230,11 @@ def test_reference_imagery_is_an_xyz_layer_of_the_ngi_aerial(project):
     assert project.layerTreeRoot().findLayer(aerial.id()).isVisible()
 
 
-def test_raw_labels_are_read_only_and_labels_are_editable(project):
+def test_raw_labels_and_tiles_are_read_only_and_labels_and_chips_are_editable(project):
     assert layer(project, "Raw labels").readOnly()
+    assert layer(project, "Tiles").readOnly()
     assert not layer(project, "Labels").readOnly()
-    assert not layer(project, "Tiles").readOnly()
+    assert not layer(project, "Chips").readOnly()
 
 
 def test_labels_value_lists_restrict_status_and_road_class(project, labels):
@@ -364,13 +370,45 @@ def test_tile_grid_outlines_kept_hatches_no_road_and_greys_out_the_rest(project)
             and cats[status]["fill_alpha"][0] > 0
         )
     fields = field_info(tiles)
-    assert fields["reviewed"]["widget"] == "CheckBox"
-    assert {f for f, v in fields.items() if v["editable"]} >= {
-        "reviewed",
-        "note",
-        "annotator",
-    }
+    assert set(fields).isdisjoint({"reviewed", "note", "annotator"})
     assert not any(fields[f]["editable"] for f in ("tile_id", "row", "col", "status"))
+
+
+def test_chips_layer_has_dashed_outline_number_labels_and_green_reviewed_fill(project):
+    chips = layer(project, "Chips")
+    assert chips.id() == "rosa_zone_chips"
+    assert chips.geometryType() == Qgis.GeometryType.Polygon
+    assert chips.labelsEnabled()
+    assert chips.labeling().settings().fieldName == '"chip"'
+
+    renderer = chips.renderer()
+    assert renderer.type() == "categorizedSymbol"
+    by_value = {
+        str(c.value()): {
+            "stroke": c.symbol().symbolLayer(0).strokeStyle(),
+            "brush": c.symbol().symbolLayer(0).brushStyle(),
+            "rgba": c.symbol().symbolLayer(0).color().getRgb(),
+        }
+        for c in renderer.categories()
+    }
+    assert sorted(by_value) == ["reviewed", "unreviewed"]
+    reviewed_sl, unreviewed_sl = by_value["reviewed"], by_value["unreviewed"]
+    assert reviewed_sl["stroke"] == Qt.PenStyle.DashLine
+    assert unreviewed_sl["stroke"] == Qt.PenStyle.DashLine
+    assert unreviewed_sl["brush"] == Qt.BrushStyle.NoBrush
+    assert reviewed_sl["brush"] == Qt.BrushStyle.SolidPattern
+    r, g, _b, a = reviewed_sl["rgba"]
+    assert g > r and 0 < a < 255
+
+    fields = field_info(chips)
+    assert (fields["reviewed"]["widget"], fields["reviewed"]["editable"]) == (
+        "CheckBox",
+        True,
+    )
+    reviewed_idx = chips.fields().indexOf("reviewed")
+    assert chips.defaultValueDefinition(reviewed_idx).expression() == "false"
+    assert fields["annotator"]["editable"]
+    assert not any(fields[f]["editable"] for f in ("tile_fid", "chip"))
 
 
 def test_flags_load_as_point_and_area_views_with_a_reviewed_checkbox(project):
@@ -437,7 +475,7 @@ def test_reference_roads_are_a_read_only_line_of_circles(project):
     assert project.layerTreeRoot().findLayer(reference.id()).isVisible()
 
 
-def test_snapping_never_uses_reference_roads(project):
+def test_snapping_never_uses_reference_roads_or_chips(project):
     snapping = project.snappingConfig()
     assert not snapping.enabled()  # off until the annotator turns it on
     assert snapping.mode().name == "AdvancedConfiguration"
@@ -445,6 +483,7 @@ def test_snapping_never_uses_reference_roads(project):
         lyr.name(): s.enabled() for lyr, s in snapping.individualLayerSettings().items()
     }
     assert per_layer["Reference roads"] is False
+    assert per_layer["Chips"] is False
     assert per_layer["Labels"] is True
 
 

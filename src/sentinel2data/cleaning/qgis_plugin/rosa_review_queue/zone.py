@@ -31,6 +31,7 @@ RAW_LABELS = "rosa_zone_raw_labels"
 FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
 TILES = "rosa_zone_tiles"
+CHIPS = "rosa_zone_chips"
 S2_RGB = "rosa_zone_s2_rgb"
 # The allowed (status, reason) pairs of the labels layer.
 REASONS = "rosa_zone_label_reasons"
@@ -43,8 +44,8 @@ FOUND_LAYERS = {"label": (LABELS,), "raw": (RAW_LABELS,), "flag": FLAG_LAYERS}
 
 # Area layers whose selected feature is drawn as an outline. QGIS fills a
 # selected polygon with the project's selection colour, which zone projects
-# leave at opaque white, so the selected flag or tile would hide its imagery.
-OUTLINED_SELECTION = (FLAG_AREAS, TILES)
+# leave at opaque white, so the selected flag or chip would hide its imagery.
+OUTLINED_SELECTION = (FLAG_AREAS, CHIPS)
 SELECTION_OUTLINE = {"outline_color": "255,255,0,255", "outline_width": "0.8"}
 
 # The label rows a flag's fix changes are drawn over the map in this colour,
@@ -194,8 +195,8 @@ class Zone:
             layer.triggerRepaint()
 
     def outline_selection(self):
-        """Draw a selected area flag or tile as a yellow outline with no fill,
-        so the panel's selection of the current item leaves its inside visible."""
+        """Draw a selected area flag or chip as a yellow outline with no fill,
+        so the panel's selection leaves its inside visible."""
         for layer_id in OUTLINED_SELECTION:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
@@ -236,9 +237,8 @@ class Zone:
 
     def apply_theme(self, name: str) -> bool:
         """Show the layers map theme ``name`` shows. A layer no theme names,
-        one added after packaging such as the chips overlay, keeps its
-        visibility. False when the project has no such theme: one written
-        before the themes were."""
+        one added after packaging, keeps its visibility. False when the project
+        has no such theme: one written before the themes were."""
         themes = self.project.mapThemeCollection()
         if not themes.hasMapTheme(name):
             return False
@@ -259,17 +259,16 @@ class Zone:
         return True
 
     def show(self, canvas, item: dict | None, zoom: bool = True):
-        """Zoom ``canvas`` to the item's extent and select its feature,
+        """Zoom ``canvas`` to the flag's extent and select its feature,
         leaving which layers show to the annotator. With ``zoom`` False the
         map stays where it is, for an item the annotator picked on it."""
-        for layer_id in (*FLAG_LAYERS, TILES):
+        for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
                 layer.removeSelection()
         if item is None:
             return
-        selected = (TILES,) if item["kind"] == "tile" else FLAG_LAYERS
-        for layer_id in selected:
+        for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
                 # selectByIds takes any fid, so ask the layer whether it shows
@@ -280,11 +279,25 @@ class Zone:
             canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
         canvas.refresh()
 
+    def show_chip(self, canvas, chip: dict | None, zoom: bool = True):
+        """Outline ``chip`` in yellow on the Chips layer, and zoom ``canvas``
+        to it with a small margin unless ``zoom`` is False."""
+        layer = self.project.mapLayer(CHIPS)
+        if isinstance(layer, QgsVectorLayer):
+            if chip is None:
+                layer.removeSelection()
+            else:
+                layer.selectByIds([chip["fid"]])
+        if zoom and chip is not None:
+            extent = QgsRectangle(*chip["extent"])
+            margin = 0.05 * max(extent.width(), extent.height())
+            canvas.setExtent(self._on_canvas(canvas, extent.buffered(margin)))
+        canvas.refresh()
+
     def item_at(self, point: QgsPointXY, tolerance: float) -> tuple[str, int] | None:
-        """The flag or tile under ``point``, in the zone's CRS, as ``("flag",
-        fid)`` or ``("tile", fid)``: the nearest point flag within
-        ``tolerance``, else the smallest area flag within it, else the tile
-        that holds the point. A flag wins over the tile it lies in."""
+        """The flag under ``point``, in the zone's CRS, as ``("flag", fid)``:
+        the nearest point flag within ``tolerance``, else the smallest area
+        flag within it."""
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(
             point.x() - tolerance,
@@ -309,9 +322,29 @@ class Zone:
             return "flag", best.id()
         if areas := within(FLAG_AREAS, tolerance):
             return "flag", min(areas, key=lambda f: (f.geometry().area(), f.id())).id()
-        if tiles := within(TILES, 0):
-            return "tile", min(f.id() for f in tiles)
         return None
+
+    def chip_at(self, point: QgsPointXY) -> int | None:
+        """The fid of the chip holding ``point`` (in the zone's CRS), or None."""
+        layer = self.project.mapLayer(CHIPS)
+        if not isinstance(layer, QgsVectorLayer):
+            return None
+        here = QgsGeometry.fromPointXY(point)
+        request = QgsFeatureRequest().setFilterRect(here.boundingBox()).setNoAttributes()
+        hits = [
+            f.id()
+            for f in layer.getFeatures(request)
+            if f.hasGeometry() and f.geometry().distance(here) == 0
+        ]
+        return min(hits) if hits else None
+
+    def chip_reviewed(self, fid: int) -> bool:
+        """Whether chip ``fid`` is currently marked reviewed on the Chips layer."""
+        layer = self.project.mapLayer(CHIPS)
+        if not isinstance(layer, QgsVectorLayer):
+            return False
+        feat = layer.getFeature(fid)
+        return feat.isValid() and bool(feat["reviewed"])
 
     def zoom(self, canvas, extent: QgsRectangle):
         """Zoom ``canvas`` to ``extent``, given in the zone's CRS."""

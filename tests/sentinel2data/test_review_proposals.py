@@ -32,11 +32,11 @@ def zone(zones):
     return gpkg(zones)
 
 
-def test_the_queue_lists_proposals_then_flags_then_tiles(zone):
+def test_the_queue_lists_proposals_then_flags_with_no_tiles(zone):
     kinds = [item.kind for item in review.build_queue(zone)]
     assert kinds[0] == "proposal"
-    assert "flag" in kinds and "tile" in kinds
-    assert kinds == sorted(kinds, key=["proposal", "flag", "tile"].index)
+    assert "flag" in kinds and "tile" not in kinds
+    assert kinds == sorted(kinds, key=["proposal", "flag"].index)
 
 
 def gap_proposal(zone, shared_synthetic_zone):
@@ -266,7 +266,7 @@ def overture_proposal(zones, tmp_path, shared_synthetic_zone):
     north = Point(CROSSING_ROAD.coords[0])
     fid = int(flags.index[flags.geometry.covers(north)][0])
     (item,) = [
-        i for i in review.build_queue(gpkg(zones)) if i.kind != "tile" and i.fid == fid
+        i for i in review.build_queue(gpkg(zones)) if i.fid == fid
     ]
     return item, int(flags.loc[fid, "proposal_fid"]), read(gpkg(zones), "labels")
 

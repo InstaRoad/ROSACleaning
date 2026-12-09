@@ -3,6 +3,7 @@ of the train zone after ``detect``, with a real review service behind them."""
 
 import os
 import sqlite3
+from pathlib import Path
 
 import pytest
 from qgis.core import (
@@ -11,7 +12,6 @@ from qgis.core import (
     QgsMapRendererParallelJob,
     QgsMapSettings,
     QgsPointXY,
-    QgsRasterLayer,
     QgsRectangle,
     QgsSettings,
     QgsVectorLayer,
@@ -28,10 +28,10 @@ from qgis.PyQt.QtWidgets import (
     QMainWindow,
     QPushButton,
 )
-from rosa_review_queue import chips as chip_overlay
 from rosa_review_queue.client import ReviewClient
-from rosa_review_queue.panel import CHIP_DONE, LAYOUT_SETTING, ReviewPanel
+from rosa_review_queue.panel import CHIP_REVIEWED, LAYOUT_SETTING, ReviewPanel
 from rosa_review_queue.zone import (
+    CHIPS,
     FLAG_AREAS,
     FLAG_LAYERS,
     FLAG_POINTS,
@@ -158,13 +158,13 @@ def test_qgis_zooms_to_and_selects_the_next_item(project, canvas, accepted):
     assert canvas.extent().contains(QgsPointXY(*following["location"]))
     selected = sorted(
         project.mapLayer(lid).selectedFeatureIds()[0]
-        for lid in (FLAG_POINTS, FLAG_AREAS, TILES)
+        for lid in FLAG_LAYERS
         if project.mapLayer(lid).selectedFeatureIds()
     )
     assert selected == [following["fid"]]
 
 
-def test_a_selected_area_flag_is_outlined_not_filled(project, zone):
+def test_a_selected_area_flag_or_chip_is_outlined_not_filled(project, zone):
     def inside_pixel(extent, *layers):
         """The colour inside the middle of ``extent``, drawn from ``layers``
         over the Sentinel-2 RGB, as an annotator sees it."""
@@ -180,7 +180,7 @@ def test_a_selected_area_flag_is_outlined_not_filled(project, zone):
         return job.renderedImage().pixelColor(50, 75).getRgb()  # below the label
 
     # QGIS fills a selected polygon with the project's selection colour,
-    # opaque white here, which would hide what lies inside the flag.
+    # opaque white here, which would hide what lies inside the flag or chip.
     areas = project.mapLayer(FLAG_AREAS)
     tile = next(project.mapLayer(TILES).getFeatures())
     area = QgsFeature(areas.fields())
@@ -191,8 +191,16 @@ def test_a_selected_area_flag_is_outlined_not_filled(project, zone):
     imagery = inside_pixel(view)
     areas.selectByIds([max(f.id() for f in areas.getFeatures())])
     assert inside_pixel(view, areas) != imagery
+    chips = project.mapLayer(CHIPS)
+    chip = next(chips.getFeatures())
+    chip_view = chip.geometry().boundingBox()
+    chip_imagery = inside_pixel(chip_view)
+    chips.selectByIds([chip.id()])
+    assert inside_pixel(chip_view, chips) != chip_imagery
+
     zone.outline_selection()
     assert inside_pixel(view, areas) == imagery
+    assert inside_pixel(chip_view, chips) == chip_imagery
 
 
 @pytest.fixture
@@ -215,7 +223,7 @@ def panel(zone, canvas, client, window, qgis_app):
     panel.release_tools()
 
 
-def test_the_panel_keys_win_over_qgis_window_shortcuts_but_not_in_the_note(
+def test_the_panel_keys_win_over_qgis_window_shortcuts_but_not_in_text_fields(
     accepted, window, panel, qgis_app
 ):
     # The window binds the panel's keys window-wide, as QGIS binds T and R.
@@ -234,10 +242,9 @@ def test_the_panel_keys_win_over_qgis_window_shortcuts_but_not_in_the_note(
     assert shown(panel.zone.project) == sorted(MAP_THEMES["Sentinel-2 false colour"])
     assert panel.state["index"] == before - 1
     assert fired == []
-    panel.note.setEnabled(True)
-    panel.note.setFocus()
-    QTest.keyClicks(panel.note, "SRTB")
-    assert panel.note.text() == "SRTB"
+    panel.search.setFocus()
+    QTest.keyClicks(panel.search, "SRTB")
+    assert panel.search.text() == "SRTB"
 
 
 def shown(project):
@@ -518,7 +525,7 @@ def test_a_road_drawn_from_the_panel_takes_the_panels_add_reason(
 # --- the Selected flag actions ----------------------------------------------
 
 
-def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_do_nothing(
+def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_t_g_j_do_nothing(
     zone, panel, qgis_app
 ):
     def press(key):
@@ -539,9 +546,18 @@ def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_do_nothing(
         zone, "SELECT proposal_fid FROM flags WHERE fid = ?", proposal["fid"]
     )[0]
     before = flags()
-    for key in (Qt.Key.Key_R, Qt.Key.Key_N, Qt.Key.Key_Q):
+    chip_before = panel.state["chip"]
+    for key in (
+        Qt.Key.Key_R,
+        Qt.Key.Key_N,
+        Qt.Key.Key_Q,
+        Qt.Key.Key_T,
+        Qt.Key.Key_G,
+        Qt.Key.Key_J,
+    ):
         press(key)
     assert flags() == before and panel.state["item"]["fid"] == proposal["fid"]
+    assert panel.state["chip"] == chip_before
     assert not panel.undo_fix_button.isEnabled()
 
     # A accepts the proposal, marks it reviewed and moves on.
@@ -578,7 +594,7 @@ def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_do_nothing(
     assert (fid, 1, panel.annotator) in flags()
 
 
-# --- Mark on map and the chips overlay ----------------------------------
+# --- Mark on map and chips --------------------------------------------------
 
 
 def current(panel):
@@ -591,11 +607,11 @@ def pending_point_flags(panel, project):
     return [f for f in project.mapLayer(FLAG_POINTS).getFeatures() if f.id() in queued]
 
 
-def point_in_tile(zone, tile_fid):
-    """A point inside tile ``tile_fid`` that Mark on map takes for the tile,
+def point_in_chip(zone, chip_fid):
+    """A point inside chip ``chip_fid`` that Mark on map takes for the chip,
     clear of its flags."""
-    box = zone.project.mapLayer(TILES).getFeature(tile_fid).geometry().boundingBox()
-    shares = (0.02, 0.1, 0.3, 0.5, 0.7, 0.9, 0.98)
+    box = zone.project.mapLayer(CHIPS).getFeature(chip_fid).geometry().boundingBox()
+    shares = (0.05, 0.2, 0.4, 0.5, 0.6, 0.8, 0.95)
     return next(
         p
         for p in (
@@ -605,11 +621,11 @@ def point_in_tile(zone, tile_fid):
             for i in shares
             for j in shares
         )
-        if zone.item_at(p, 1.0) == ("tile", tile_fid)
+        if zone.item_at(p, 1.0) is None and zone.chip_at(p) == chip_fid
     )
 
 
-def test_a_flag_or_tile_clicked_on_the_map_is_acted_on_where_it_is(
+def test_a_flag_or_chip_clicked_on_the_map_is_acted_on_where_it_is(
     project, zone, canvas, panel
 ):
     first, second = pending_point_flags(panel, project)[:2]
@@ -622,12 +638,15 @@ def test_a_flag_or_tile_clicked_on_the_map_is_acted_on_where_it_is(
     assert canvas.mapTool() is panel.tools["M"]
     assert {
         k: [a.text() for a in panel.action_menu(k).actions()]
-        for k in ("flag", "proposal", "tile")
+        for k in ("flag", "proposal")
     } == {
         "flag": ["Apply fix (A)", "Mark reviewed (V)"],
         "proposal": ["Apply fix (A)", "Reject (X)", "Mark reviewed (V)"],
-        "tile": ["Reviewed (T)"],
     }
+    first_chip = panel.state["chip"]
+    assert [a.text() for a in panel.action_menu(None, first_chip["fid"]).actions()] == [
+        "Mark chip reviewed (H)"
+    ]
 
     # Picked from the menu: reviewed, still the current item, map unmoved.
     panel._choose = lambda *_: "V"
@@ -657,117 +676,103 @@ def test_a_flag_or_tile_clicked_on_the_map_is_acted_on_where_it_is(
         ]
     )
 
-    # A click inside a tile, away from its flags, reviews the tile.
-    tile = next(e[1] for e in panel.state["items"] if e[0] == "tile" and not e[3])
-    panel._choose = lambda *_: "T"
-    panel._mark_at(point_in_tile(zone, tile))
-    assert current(panel) == ("tile", tile, True)
+    # A click inside a chip, away from its flags, marks the chip reviewed
+    # without moving the map.
+    panel._choose = lambda *_: CHIP_REVIEWED
+    panel._mark_at(point_in_chip(zone, first_chip["fid"]))
+    assert panel.state["chip"]["fid"] == first_chip["fid"]
+    assert panel.state["chip"]["reviewed"] is True
+    assert canvas.extent() == view
     # A move goes back to the queue's own walk.
     panel.act(".")
     assert panel._picked is None
 
 
-def test_the_chips_overlay_steps_through_16_chips_a_tile_on_its_own_file(
-    project, zone, canvas, panel
+def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
+    project, zone, canvas, panel, qgis_app
 ):
-    def zone_state():
-        return (
-            current(panel),
-            stored(zone, "SELECT fid, reviewed, annotator FROM tiles ORDER BY fid"),
-            stored(zone, "SELECT name FROM sqlite_master ORDER BY name"),
-            stored(zone, "SELECT fid, reviewed FROM flags ORDER BY fid"),
-        )
+    def press(key):
+        panel.body.setFocus()
+        qgis_app.processEvents()
+        QTest.keyClick(QApplication.focusWidget(), key)
+        qgis_app.processEvents()
 
-    chips_path = chip_overlay.path_for(zone.gpkg)
     tiles = project.mapLayer(TILES)
+    chips_layer = project.mapLayer(CHIPS)
     kept = sorted(
         (f for f in tiles.getFeatures() if f["status"] == "kept"),
         key=lambda f: (f["row"], f["col"]),
     )
     tile_id = kept[0]["tile_id"]
-    before = zone_state()
-    assert not chips_path.exists()
+    total_chips = 16 * len(kept)
 
-    # The first chip key writes the chips file and shows the first chip,
-    # marking nothing.
-    panel.chip_key("H")
-    overlay = panel.overlay
-    assert chips_path.exists()
-    assert overlay.layer.name() == "Chips"
-    assert overlay.name(panel.chip) == f"chip 1 of 16 in tile {tile_id}"
-    assert canvas.extent().contains(overlay.extent(panel.chip))
-    assert overlay.counts() == (0, 16 * len(kept))
-    # The layer lies over the imagery, under the labels and flags.
-    nodes = [n.layer() for n in project.layerTreeRoot().findLayers()]
-    at = nodes.index(overlay.layer)
-    assert isinstance(nodes[at + 1], QgsRasterLayer)
-    assert not any(isinstance(n, QgsRasterLayer) for n in nodes[:at])
+    # Starts on the first chip in tile (row, col), chip order, outlined on the Chips layer.
+    assert panel.state["chip"]["tile_id"] == tile_id
+    assert panel.state["chip"]["chip"] == 1
+    assert panel.state["progress"]["chips_total"] == total_chips
+    assert panel.state["progress"]["chips_reviewed"] == 0
+    assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
+    assert f"0/{total_chips} chips reviewed" in panel.progress_label.text()
 
-    # 16 chips per tile, numbered from the north-west corner, covering it.
-    box = kept[0].geometry().boundingBox()
-    first_tile = [
-        overlay.extent(fid)
-        for fid in overlay.order
-        if overlay._chips[fid][0] == tile_id
-    ]
-    assert len(first_tile) == 16
-    assert (first_tile[0].xMinimum(), first_tile[0].yMaximum()) == (
-        box.xMinimum(),
-        box.yMaximum(),
+    # ] steps forward and [ steps back through the service, zooming and outlining.
+    press(Qt.Key.Key_BracketRight)
+    assert panel.state["chip"]["chip"] == 2
+    assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
+    assert canvas.extent().contains(QgsRectangle(*panel.state["chip"]["extent"]))
+    press(Qt.Key.Key_BracketLeft)
+    assert panel.state["chip"]["chip"] == 1
+    assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
+    press(Qt.Key.Key_BracketLeft)
+    assert panel.state["chip"]["chip"] == 1
+    assert panel.message.text() == "That is the zone's first chip."
+
+    # Find a chip that holds an unreviewed flag (or proposal) and step to it.
+    target_chip = None
+    for step in range(total_chips):
+        chip = panel.state["chip"]
+        geom = chips_layer.getFeature(chip["fid"]).geometry()
+        in_chip = [
+            f.id()
+            for lid in FLAG_LAYERS
+            for f in project.mapLayer(lid).getFeatures()
+            if not f["reviewed"] and geom.contains(f.geometry().pointOnSurface())
+        ]
+        if in_chip:
+            target_chip = chip
+            break
+        press(Qt.Key.Key_BracketRight)
+    assert target_chip is not None
+
+    # H marks the chip reviewed, marks its unreviewed flags reviewed, rejects
+    # pending proposals, and reports the counts.
+    assert panel.chip_buttons["H"].text() == "Mark chip reviewed (H)"
+    press(Qt.Key.Key_H)
+    assert panel.state["chip"]["reviewed"] is True
+    assert panel.state["progress"]["chips_reviewed"] == 1
+    assert panel.chip_buttons["H"].text() == "Unmark chip (H)"
+    assert panel.message.text().startswith(f"Chip {target_chip['chip']} reviewed: ")
+    assert "flag" in panel.message.text() and "proposal" in panel.message.text()
+    flags_after_mark = stored(
+        zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid"
     )
-    assert (first_tile[-1].xMaximum(), first_tile[-1].yMinimum()) == (
-        box.xMaximum(),
-        box.yMinimum(),
-    )
-    assert abs(sum(r.area() for r in first_tile) - box.area()) < 1e-3
+    assert stored(
+        zone,
+        "SELECT reviewed, annotator FROM chips WHERE fid = ?",
+        target_chip["fid"],
+    ) == [(1, panel.annotator)]
 
-    # H marks the chip done and steps on; J and G step without marking.
-    panel.chip_key("H")
-    assert (overlay.name(panel.chip), overlay.counts()[0]) == (
-        f"chip 2 of 16 in tile {tile_id}",
-        1,
+    # Pressing H again unmarks only the chip; flags stay reviewed.
+    press(Qt.Key.Key_H)
+    assert panel.state["chip"]["reviewed"] is False
+    assert panel.state["progress"]["chips_reviewed"] == 0
+    assert panel.message.text() == f"Chip {target_chip['chip']} unmarked."
+    assert (
+        stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+        == flags_after_mark
     )
-    panel.chip_key("J")
-    assert (overlay.name(panel.chip), overlay.counts()[0]) == (
-        f"chip 3 of 16 in tile {tile_id}",
-        1,
-    )
-    panel.chip_key("G")
-    assert overlay.name(panel.chip) == f"chip 2 of 16 in tile {tile_id}"
-    # Chips done get a see-through green fill (alpha 90 of 255); the rest none.
-    assert {
-        str(c.value()): c.symbol().symbolLayer(0).brushStyle() == Qt.BrushStyle.NoBrush
-        or c.symbol().color().alpha()
-        for c in overlay.layer.renderer().categories()
-    } == {"1": 90, "0": True}
 
-    # Mark on map over a chip offers it before the tile's own action, and
-    # marks it without moving the queue or the map.
-    inside = point_in_tile(zone, kept[0].id())
-    clicked = overlay.at(inside)
-    assert [
-        a.text()
-        for a in panel.action_menu("tile", clicked).actions()
-        if not a.isSeparator()
-    ] == ["Chip done (H)", "Reviewed (T)"]
-    view, queue_at = canvas.extent(), current(panel)
-    panel._choose = lambda *_: CHIP_DONE
-    panel._mark_at(inside)
-    assert overlay.is_done(clicked) and panel.chip == clicked
-    assert current(panel) == queue_at and canvas.extent() == view
-
-    with sqlite3.connect(chips_path) as con:
-        done = con.execute(
-            "SELECT tile_id, chip, done, annotator FROM chips WHERE done = 1 "
-            "ORDER BY seq"
-        ).fetchall()
-    assert len(done) == 2 and done[0] == (tile_id, 1, 1, panel.annotator)
-    reopened = chip_overlay.Chips.open(project, zone.gpkg, tiles, create=False)
-    assert reopened.counts()[0] == 2
-    # The overlay stands apart from the review.
-    assert zone_state() == before
-    assert stored(zone, "SELECT name FROM sqlite_master WHERE name = 'chips'") == []
-    assert panel.chip_label.text().endswith(f"2/{16 * len(kept)} chips done.")
+    # No <zone>_chips.gpkg side file is ever written.
+    assert list(Path(zone.root).rglob("*_chips.gpkg")) == []
 
 
 # --- the road label base switch ----------------------------------------------------
@@ -921,27 +926,18 @@ def test_a_project_saved_on_the_other_version_opens_on_the_one_the_label_base_fi
 def test_the_chips_layer_follows_the_label_base_switch_to_each_versions_own_chips(
     project, panel, qgis_app
 ):
-    def chips_layers():
-        return [
-            lyr
-            for lyr in project.mapLayers().values()
-            if lyr.name() == chip_overlay.NAME
-        ]
-
+    chips_layer = project.mapLayer(CHIPS)
+    assert version_of(chips_layer) == "cdngi"
     panel.chip_key("H")
-    panel.chip_key("H")  # chip 1 of the CDNGI version done
+    assert panel.state["progress"]["chips_reviewed"] == 1
+
     pick_label_base(panel, qgis_app, "overture")
-
-    # The Overture version has no chips file yet, so no chips layer shows.
-    assert chips_layers() == []
-    panel.chip_key("H")
-    (layer,) = chips_layers()
-    assert version_of(layer) == "overture" and panel.overlay.counts()[0] == 0
+    assert version_of(chips_layer) == "overture" and chips_layer.isValid()
+    assert panel.state["progress"]["chips_reviewed"] == 0
 
     pick_label_base(panel, qgis_app, "cdngi")
-    (layer,) = chips_layers()
-    assert version_of(layer) == "cdngi" and layer.isValid()
-    assert panel.overlay.counts()[0] == 1
+    assert version_of(chips_layer) == "cdngi" and chips_layer.isValid()
+    assert panel.state["progress"]["chips_reviewed"] == 1
 
 
 def test_keys_1_to_4_and_the_view_buttons_apply_the_map_themes(panel, qgis_app):
@@ -1013,7 +1009,7 @@ def test_the_snapping_button_and_the_projects_snapping_follow_each_other(
 
 
 def test_a_theme_leaves_a_layer_added_after_packaging_as_it_is(panel, qgis_app):
-    """Such as the chips overlay, which the panel adds to the project."""
+    """A scratch layer added by the annotator keeps its visibility across themes."""
     project = panel.zone.project
     extra = QgsVectorLayer("Polygon?crs=EPSG:32735", "Added later", "memory")
     project.addMapLayer(extra)
@@ -1045,7 +1041,7 @@ def bounds(project, layer_id, fid) -> QgsRectangle:
 
 def last_flag(panel) -> int:
     """The fid of the flag last in the queue, far from the current one."""
-    return next(e[1] for e in reversed(panel.state["items"]) if e[0] != "tile")
+    return panel.state["items"][-1][1]
 
 
 def test_a_search_zooms_to_and_selects_a_label_or_raw_label(

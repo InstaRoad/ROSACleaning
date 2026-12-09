@@ -21,14 +21,16 @@ kept. Layers, top to bottom:
 * Reference roads: the reference source's roads, read-only, drawn as a line
   of circles. Snapping never uses it, so an annotator can't copy its geometry
   into a label by accident.
-* Tiles: kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
+* Tiles: read-only; kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
+* Chips: the 16 review chips of each kept tile, dashed outline, numbered 1 to 16,
+  green fill when reviewed. Snapping never uses it.
 * Sentinel-2 RGB and Sentinel-2 false colour (NIR, red, green), two views of
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
 
 Four map themes switch what the labels are judged against: Sentinel-2 RGB,
 NGI aerial and Sentinel-2 false colour each show the review layers (flags,
-labels, raw labels, reference roads, tiles) over that imagery, and Final
+labels, raw labels, reference roads, tiles, chips) over that imagery, and Final
 preview shows the preview over Sentinel-2 RGB. The project opens as NGI
 aerial. The review plugin applies them on keys 1 to 4.
 
@@ -47,6 +49,7 @@ from rosa_contract import TILE_STATUSES
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
+    CHIPS_LAYER,
     FLAG_FIELDS,
     FLAG_TYPES,
     FLAGS_LAYER,
@@ -100,13 +103,25 @@ FLAG_LABEL = (
     "'#' || $id || ' ' || \"type\" || if(coalesce(\"reviewed\", false), ' · reviewed', '')"
 )
 
+CHIP_STYLE_KEY = "if(coalesce(\"reviewed\", false), 'reviewed', 'unreviewed')"
+CHIP_OUTLINE = "255,255,255,200"
+CHIP_REVIEWED_FILL = "46,160,67,90"
+
 # The Final preview draws a road at its training mask's width, in metres.
 PREVIEW_COLOUR = "255,255,0,150"
 PREVIEW_WIDTH = '2 * "buffer"'
 
 # Map theme -> the layers it shows: the review layers over one imagery, or
 # the Final preview alone over Sentinel-2 RGB.
-REVIEW_LAYERS = ("flags_points", "flags_areas", "labels", "raw_labels", "reference", "tiles")
+REVIEW_LAYERS = (
+    "flags_points",
+    "flags_areas",
+    "labels",
+    "raw_labels",
+    "reference",
+    "tiles",
+    "chips",
+)
 FINAL_PREVIEW = "Final preview"
 MAP_THEMES = {
     "Sentinel-2 RGB": (*REVIEW_LAYERS, "s2_rgb"),
@@ -171,17 +186,26 @@ def _line_symbol(parent, name, colour, width=0.6, style="solid"):
     return sym
 
 
-def _fill_layer(parent, fill, outline, outline_width=0.4, style="solid"):
+def _fill_layer(parent, fill, outline, outline_width=0.4, style="solid", outline_style="solid"):
     layer = _symbol_layer(parent, "SimpleFill")
     _options(layer, {"color": fill, "style": style, "outline_color": outline,
                      "outline_width": outline_width, "outline_width_unit": "MM",
-                     "outline_style": "solid", "joinstyle": "miter"})
+                     "outline_style": outline_style, "joinstyle": "miter"})
     return layer
 
 
-def _fill_symbol(parent, name, fill, outline, outline_width=0.4, hatch=None):
+def _fill_symbol(
+    parent,
+    name,
+    fill,
+    outline,
+    outline_width=0.4,
+    hatch=None,
+    style="solid",
+    outline_style="solid",
+):
     sym = _symbol(parent, "fill", name)
-    _fill_layer(sym, fill, outline, outline_width)
+    _fill_layer(sym, fill, outline, outline_width, style=style, outline_style=outline_style)
     if hatch:
         layer = _symbol_layer(sym, "LinePatternFill")
         _options(layer, {"angle": 45, "distance": 3, "distance_unit": "MM"})
@@ -558,9 +582,9 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     _single(ml, lambda s, n: _circle_line_symbol(s, n, "0,0,0,255"))
     add(ml)
 
-    # Tiles
+    # Tiles: read-only reference grid.
     ml = _vector_layer(layers, layer_id="tiles", name="Tiles", crs=crs, geometry="Polygon",
-                       wkb_type="Polygon", source=f"{gpkg_src}|layername={TILES_LAYER}")
+                       wkb_type="Polygon", source=f"{gpkg_src}|layername={TILES_LAYER}", read_only=True)
     grey = "120,120,120,150"
     tile_symbols = {
         "kept": lambda s, n: _fill_symbol(s, n, "0,0,0,0", "0,255,255,255", 0.8),
@@ -574,8 +598,25 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
         "row": {"readonly": True},
         "col": {"readonly": True},
         "status": {"readonly": True},
-        "reviewed": {"widget": ("CheckBox", None)},
-        "note": {},
+    })
+    add(ml)
+
+    # Chips: 16 review sub-tiles per kept tile, dashed outline, green fill when reviewed.
+    ml = _vector_layer(layers, layer_id="chips", name="Chips", crs=crs, geometry="Polygon",
+                       wkb_type="Polygon", source=f"{gpkg_src}|layername={CHIPS_LAYER}")
+    _categorized(ml, CHIP_STYLE_KEY, [
+        ("reviewed", lambda s, n: _fill_symbol(
+            s, n, CHIP_REVIEWED_FILL, CHIP_OUTLINE, 0.3, style="solid", outline_style="dash"
+        )),
+        ("unreviewed", lambda s, n: _fill_symbol(
+            s, n, "0,0,0,0", CHIP_OUTLINE, 0.3, style="no", outline_style="dash"
+        )),
+    ])
+    _labels(ml, '"chip"', 4)  # horizontal, inside the chip
+    _field_config(ml, {
+        "tile_fid": {"readonly": True},
+        "chip": {"readonly": True},
+        "reviewed": {"widget": ("CheckBox", None), "default": ("false", False)},
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
     })
     add(ml)
@@ -592,7 +633,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     add(_raster_layer(layers, layer_id="ngi_aerial", name="NGI aerial", source=xyz,
                       provider="wms", crs=CRS.from_epsg(3857)))
 
-    _snapping(root, ["labels", "raw_labels"], ["reference", "labels_preview"])
+    _snapping(root, ["labels", "raw_labels"], ["reference", "labels_preview", "chips"])
     _map_themes(root)
 
     lo = _el(root, "layerorder")

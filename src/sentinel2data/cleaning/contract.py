@@ -11,6 +11,7 @@ from sentinel2data.generator.config import (
 RAW_LABELS_LAYER = "raw_labels"
 LABELS_LAYER = "labels"
 TILES_LAYER = "tiles"
+CHIPS_LAYER = "chips"
 FLAGS_LAYER = "flags"
 DETECTOR_RUNS_LAYER = "detector_runs"
 # Tables the review core creates on its first write (see ``review``).
@@ -24,6 +25,17 @@ ADDED_ROAD_CLASSES_LAYER = "added_road_classes"
 PACKAGE_METADATA_LAYER = "package_metadata"
 # The one layer of <zone>_reference.gpkg, a separate file from the zone GeoPackage.
 REFERENCE_LAYER = "reference_roads"
+
+# Each kept tile is split into CHIP_ROWS x CHIP_COLUMNS chips, numbered from 1
+# at the north-west corner, row by row.
+CHIP_COLUMNS = 4
+CHIP_ROWS = 4
+CHIP_FIELDS = {
+    "tile_fid": "int64",
+    "chip": "int64",
+    "reviewed": "boolean",
+    "annotator": "string",
+}
 
 # The road sources a zone's raw labels can come from. Each zone package holds
 # one version of the zone per road label base; the other source is its reference.
@@ -90,9 +102,9 @@ FLAG_TYPES = (
 FLAG_SOURCES = ("labels", "reference")
 
 
-def is_reviewed(flags):
-    """Per flag row, whether it is ``reviewed``, an empty value read as not."""
-    return flags["reviewed"].astype("boolean").fillna(False).astype(bool)
+def is_reviewed(rows):
+    """Per row, whether it is ``reviewed``, an empty value read as not."""
+    return rows["reviewed"].astype("boolean").fillna(False).astype(bool)
 
 
 def is_pending_detector_output(flags):
