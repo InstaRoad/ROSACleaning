@@ -80,10 +80,10 @@ def test_a_near_duplicate_gets_one_duplicate_flag_naming_both_rows(
     assert flag.geometry.geom_type == "Point"
     assert all(flag.geometry.distance(road) <= 1.0 for road in roads)
     assert flag["raw_ids"] == raw_ids_of(zones, roads)
-    assert (flag["detector"], flag["source"], flag["decision"]) == (
+    assert (flag["detector"], flag["source"], bool(flag["reviewed"])) == (
         "duplicate",
         "labels",
-        "pending",
+        False,
     )
     assert flag["flag_key"]
 
@@ -165,10 +165,10 @@ def test_an_unnoded_crossing_gets_one_crossing_flag_at_the_crossing(
     assert flag.geometry.geom_type == "Point"
     assert flag.geometry.distance(a.intersection(b)) < 1e-3
     assert flag["raw_ids"] == raw_ids_of(zones, (a, b))
-    assert (flag["detector"], flag["source"], flag["decision"]) == (
+    assert (flag["detector"], flag["source"], bool(flag["reviewed"])) == (
         "crossing",
         "labels",
-        "pending",
+        False,
     )
     assert pd.isna(flag["proposal_fid"])
 

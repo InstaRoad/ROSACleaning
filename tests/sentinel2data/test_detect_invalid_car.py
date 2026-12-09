@@ -111,10 +111,10 @@ def test_an_other_road_lying_only_on_a_track_gets_one_flag_naming_its_rows(
     ids = crossing_ids(zones, shared_synthetic_zone)
     assert flag["raw_ids"] == ",".join(map(str, ids))
     assert flag["flag_key"].startswith(f"{FLAG}:{FLAG}:")
-    assert (flag["detector"], flag["source"], flag["decision"]) == (
+    assert (flag["detector"], flag["source"], bool(flag["reviewed"])) == (
         FLAG,
         "reference",
-        "pending",
+        False,
     )
 
 

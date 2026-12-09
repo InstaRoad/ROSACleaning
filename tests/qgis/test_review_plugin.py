@@ -81,7 +81,7 @@ def stored(zone, sql, *args):
 @pytest.fixture
 def accepted(project, zone, labels, canvas, client):
     """Accept the first proposal through the service while QGIS holds an
-    unsaved hand edit on another road and an unsaved decision on the flag."""
+    unsaved hand edit on another road and an unsaved edit on the flag."""
     item = client.ask("state", zone.gpkg)["state"]["item"]
     (proposal_fid,) = stored(
         zone, "SELECT proposal_fid FROM flags WHERE fid = ?", item["fid"]
@@ -94,19 +94,17 @@ def accepted(project, zone, labels, canvas, client):
     labels.startEditing()
     labels.changeAttributeValue(kept, labels.fields().indexOf("reason"), "misalignment")
     labels.changeAttributeValue(kept, labels.fields().indexOf("status"), "modified")
-    # Saved only after the accept, this decision would leave the flag
-    # needs_qgis on an accepted proposal.
+    # Saved only after the accept, this edit would write its own annotator
+    # over the accept's.
     flag_points = project.mapLayer(FLAG_POINTS)
     flag_points.startEditing()
     flag_points.changeAttributeValue(
-        item["fid"], flag_points.fields().indexOf("decision"), "needs_qgis"
+        item["fid"], flag_points.fields().indexOf("reviewed"), True
     )
     buffer_modified = labels.isModified() and flag_points.isModified()
 
     zone.save_hand_edits()
-    answer = client.ask(
-        "decide", zone.gpkg, fid=item["fid"], decision="real", annotator="Thandi"
-    )
+    answer = client.ask("apply_fix", zone.gpkg, fid=item["fid"], annotator="Thandi")
     zone.reload()
     zone.show(canvas, answer["state"]["item"], show_s2=True)
     return {
@@ -140,9 +138,9 @@ def test_accepting_in_qgis_shows_the_road_and_keeps_an_unsaved_hand_edit(
     ) == [("modified", "misalignment")]
     assert stored(
         zone,
-        "SELECT decision, annotator FROM flags WHERE fid = ?",
+        "SELECT reviewed, annotator FROM flags WHERE fid = ?",
         accepted["first"]["fid"],
-    ) == [("real", "Thandi")]
+    ) == [(1, "Thandi")]
 
 
 def test_qgis_zooms_to_and_selects_the_next_item_with_sentinel_2_on(
@@ -180,7 +178,7 @@ def test_a_selected_area_flag_is_outlined_not_filled(project, zone):
     tile = next(project.mapLayer(TILES).getFeatures())
     area = QgsFeature(areas.fields())
     area.setGeometry(QgsGeometry.fromRect(tile.geometry().boundingBox().buffered(-100)))
-    area["type"], area["decision"] = "missing_reference_road", "pending"
+    area["type"], area["reviewed"] = "missing_reference_road", False
     areas.dataProvider().addFeatures([area])
     view = tile.geometry().boundingBox()
     imagery = inside_pixel(view)
@@ -500,18 +498,79 @@ def test_a_road_drawn_from_the_panel_takes_the_panels_add_reason(
     labels.rollBack()
 
 
+# --- the Selected flag actions ----------------------------------------------
+
+
+def test_the_selected_flag_keys_and_buttons_act_and_r_n_q_do_nothing(
+    zone, panel, qgis_app
+):
+    def press(key):
+        panel.body.setFocus()
+        qgis_app.processEvents()
+        QTest.keyClick(QApplication.focusWidget(), key)
+        qgis_app.processEvents()
+
+    def flags():
+        return stored(zone, "SELECT fid, reviewed, annotator FROM flags ORDER BY fid")
+
+    def status(row):
+        return stored(zone, "SELECT status FROM labels WHERE fid = ?", row)
+
+    proposal = panel.state["item"]
+    assert proposal["kind"] == "proposal" and panel.state["index"] == 0
+    (row,) = stored(
+        zone, "SELECT proposal_fid FROM flags WHERE fid = ?", proposal["fid"]
+    )[0]
+    before = flags()
+    for key in (Qt.Key.Key_R, Qt.Key.Key_N, Qt.Key.Key_Q):
+        press(key)
+    assert flags() == before and panel.state["item"]["fid"] == proposal["fid"]
+    assert not panel.undo_fix_button.isEnabled()
+
+    # A accepts the proposal, marks it reviewed and moves on.
+    press(Qt.Key.Key_A)
+    assert status(row) == [("added",)]
+    assert (proposal["fid"], 1, panel.annotator) in flags()
+    assert panel.state["index"] == 1
+    # Undo fix makes it a proposal again; X then rejects it.
+    press(Qt.Key.Key_Comma)
+    assert panel.undo_fix_button.isEnabled()
+    panel.undo_fix_button.click()
+    qgis_app.processEvents()
+    assert status(row) == [("proposed",)]
+    press(Qt.Key.Key_Comma)
+    press(Qt.Key.Key_X)
+    assert status(row) == []
+
+    # V toggles a flag reviewed; the button says which way it goes.
+    at = next(n for n, e in enumerate(panel.state["items"]) if e[0] == "flag")
+    fid = panel.state["items"][at][1]
+    panel._jump(at)
+    assert panel.buttons["V"].text() == "Mark reviewed (V)"
+    press(Qt.Key.Key_V)
+    assert (fid, 1, panel.annotator) in flags()
+    panel._jump(at)
+    assert panel.buttons["V"].text() == "Unmark reviewed (V)"
+    panel.buttons["V"].click()
+    qgis_app.processEvents()
+    assert (fid, 0, panel.annotator) in flags()
+    # The Apply fix button acts like A.
+    panel._jump(at)
+    panel.buttons["A"].click()
+    qgis_app.processEvents()
+    assert (fid, 1, panel.annotator) in flags()
+
+
 # --- Mark on map and the chips overlay ----------------------------------
 
 
 def current(panel):
     item = panel.state["item"]
-    return item["kind"], item["fid"], item.get("decision", item.get("reviewed"))
+    return item["kind"], item["fid"], item["reviewed"]
 
 
 def pending_point_flags(panel, project):
-    queued = {
-        e[1] for e in panel.state["items"] if e[0] == "flag" and e[3] == "pending"
-    }
+    queued = {e[1] for e in panel.state["items"] if e[0] == "flag" and not e[3]}
     return [f for f in project.mapLayer(FLAG_POINTS).getFeatures() if f.id() in queued]
 
 
@@ -533,7 +592,7 @@ def point_in_tile(zone, tile_fid):
     )
 
 
-def test_a_flag_or_tile_clicked_on_the_map_is_decided_where_it_is(
+def test_a_flag_or_tile_clicked_on_the_map_is_acted_on_where_it_is(
     project, zone, canvas, panel
 ):
     first, second = pending_point_flags(panel, project)[:2]
@@ -545,39 +604,39 @@ def test_a_flag_or_tile_clicked_on_the_map_is_decided_where_it_is(
     panel.mark()
     assert canvas.mapTool() is panel.tools["M"]
     assert {
-        k: [a.text() for a in panel.decision_menu(k).actions()]
+        k: [a.text() for a in panel.action_menu(k).actions()]
         for k in ("flag", "proposal", "tile")
     } == {
-        "flag": ["Real (R)", "Not a defect (N)", "Needs QGIS (Q)"],
-        "proposal": ["Accept (A)", "Reject (X)", "Needs QGIS (Q)"],
+        "flag": ["Apply fix (A)", "Mark reviewed (V)"],
+        "proposal": ["Apply fix (A)", "Reject (X)", "Mark reviewed (V)"],
         "tile": ["Reviewed (T)"],
     }
 
-    # Picked from the menu: decided, still the current item, map unmoved.
-    panel._choose = lambda *_: "N"
+    # Picked from the menu: reviewed, still the current item, map unmoved.
+    panel._choose = lambda *_: "V"
     panel._mark_at(at)
-    assert current(panel) == ("flag", first.id(), "not_defect")
-    assert panel.message.text().startswith(f"Marked #{first.id()} not_defect")
+    assert current(panel) == ("flag", first.id(), True)
+    assert panel.message.text().startswith(f"#{first.id()}: reviewed toggled")
     assert canvas.extent() == view
 
-    # Menu closed: the flag is picked but undecided, and its key decides it.
+    # Menu closed: the flag is picked but not reviewed, and its key acts.
     panel._choose = lambda *_: None
     panel._mark_at(second.geometry().asPoint())
-    assert current(panel) == ("flag", second.id(), "pending")
-    panel.act("Q")
-    assert current(panel) == ("flag", second.id(), "needs_qgis")
+    assert current(panel) == ("flag", second.id(), False)
+    panel.act("A")
+    assert current(panel) == ("flag", second.id(), True)
     assert canvas.extent() == view
     assert sorted(
         stored(
             zone,
-            "SELECT fid, decision, annotator FROM flags WHERE fid IN (?, ?)",
+            "SELECT fid, reviewed, annotator FROM flags WHERE fid IN (?, ?)",
             first.id(),
             second.id(),
         )
     ) == sorted(
         [
-            (first.id(), "not_defect", panel.annotator),
-            (second.id(), "needs_qgis", panel.annotator),
+            (first.id(), 1, panel.annotator),
+            (second.id(), 1, panel.annotator),
         ]
     )
 
@@ -599,7 +658,7 @@ def test_the_chips_overlay_steps_through_16_chips_a_tile_on_its_own_file(
             current(panel),
             stored(zone, "SELECT fid, reviewed, annotator FROM tiles ORDER BY fid"),
             stored(zone, "SELECT name FROM sqlite_master ORDER BY name"),
-            stored(zone, "SELECT fid, decision FROM flags ORDER BY fid"),
+            stored(zone, "SELECT fid, reviewed FROM flags ORDER BY fid"),
         )
 
     chips_path = chip_overlay.path_for(zone.gpkg)
@@ -665,13 +724,13 @@ def test_the_chips_overlay_steps_through_16_chips_a_tile_on_its_own_file(
         for c in overlay.layer.renderer().categories()
     } == {"1": 90, "0": True}
 
-    # Mark on map over a chip offers it before the tile's own decision, and
+    # Mark on map over a chip offers it before the tile's own action, and
     # marks it without moving the queue or the map.
     inside = point_in_tile(zone, kept[0].id())
     clicked = overlay.at(inside)
     assert [
         a.text()
-        for a in panel.decision_menu("tile", clicked).actions()
+        for a in panel.action_menu("tile", clicked).actions()
         if not a.isSeparator()
     ] == ["Chip done (H)", "Reviewed (T)"]
     view, queue_at = canvas.extent(), current(panel)
@@ -739,10 +798,10 @@ def test_switching_the_label_base_repoints_every_zone_layer_with_its_style_and_r
     # Work in the Overture version only, so its queue differs from CDNGI's.
     item = client.ask("state", overture_gpkg)["state"]["item"]
     client.ask(
-        "decide",
+        "mark_reviewed",
         overture_gpkg,
         fid=item["fid"],
-        decision="not_defect",
+        reviewed=True,
         annotator="Thandi",
     )
     cdngi_state = client.ask("state", zone.gpkg)["state"]

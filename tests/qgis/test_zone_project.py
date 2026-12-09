@@ -147,9 +147,10 @@ def new_road(lyr, road_class=None):
     return out
 
 
-def flag_looks(lyr, types, decisions):
-    """For a flag of each type and decision, the legend class QGIS draws it
-    with, its symbol colour, and its label text."""
+def flag_looks(lyr, types, reviewed_values=(False, True)):
+    """For a flag of each type, not reviewed and reviewed, the legend class
+    QGIS draws it with, its symbol colour and opacity, and its label text.
+    Keyed ``<type>/reviewed`` or ``<type>/not reviewed``."""
     renderer, labeling = lyr.renderer(), lyr.labeling()
     settings = labeling.settings() if labeling else None
     label_expr = QgsExpression(settings.fieldName) if settings else None
@@ -160,20 +161,21 @@ def flag_looks(lyr, types, decisions):
     looks = {}
     fid = 0
     for flag_type in types:
-        for decision in decisions:
+        for reviewed in reviewed_values:
             fid += 1
             feat = QgsFeature(lyr.fields())
             # The label expression reads $id, so a probe needs a feature id.
             feat.setId(fid)
             feat.setAttribute("type", flag_type)
-            feat.setAttribute("decision", decision)
+            feat.setAttribute("reviewed", reviewed)
             context.expressionContext().setFeature(feat)
             symbol = renderer.symbolForFeature(feat, context)
             keys = renderer.legendKeysForFeature(feat, context)
-            looks[f"{flag_type}/{decision}"] = {
+            looks[f"{flag_type}/{'reviewed' if reviewed else 'not reviewed'}"] = {
                 "fid": fid,
                 "class": [legend[k] for k in keys],
                 "colour": symbol.color().name() if symbol else None,
+                "opacity": symbol.color().alpha() if symbol else None,
                 "shape": symbol.symbolLayer(0).shape().name
                 if symbol and hasattr(symbol.symbolLayer(0), "shape")
                 else None,
@@ -186,7 +188,7 @@ def flag_looks(lyr, types, decisions):
 
 
 def all_flag_looks(lyr):
-    return flag_looks(lyr, value_map(lyr, "type"), value_map(lyr, "decision"))
+    return flag_looks(lyr, value_map(lyr, "type"))
 
 
 def test_project_opens_in_qgis_with_every_layer_loading_from_the_moved_folder(
@@ -357,17 +359,19 @@ def test_tile_grid_outlines_kept_hatches_no_road_and_greys_out_the_rest(project)
     assert not any(fields[f]["editable"] for f in ("tile_id", "row", "col", "status"))
 
 
-def test_flags_load_as_point_and_area_views_with_a_decision_list(project):
+def test_flags_load_as_point_and_area_views_with_a_reviewed_checkbox(project):
     assert layer(project, "Flags (points)").geometryType() == Qgis.GeometryType.Point
     assert layer(project, "Flags (areas)").geometryType() == Qgis.GeometryType.Polygon
     for name in FLAG_LAYER_TYPES:
-        fields = field_info(layer(project, name))
-        assert fields["decision"]["values"] == [
-            "pending",
-            "real",
-            "not_defect",
-            "needs_qgis",
-        ]
+        flags = layer(project, name)
+        fields = field_info(flags)
+        assert "decision" not in fields
+        assert (fields["reviewed"]["widget"], fields["reviewed"]["editable"]) == (
+            "CheckBox",
+            True,
+        )
+        reviewed = flags.fields().indexOf("reviewed")
+        assert flags.defaultValueDefinition(reviewed).expression() == "false"
         assert fields["type"]["values"] == [
             "gap",
             "stub",
@@ -388,31 +392,23 @@ def test_each_flag_type_draws_differently_and_says_its_type_on_the_map(project):
         flags = layer(project, name)
         assert flags.labelsEnabled(), name
         looks = all_flag_looks(flags)
-        pending = [looks[f"{t}/pending"] for t in types]
+        pending = [looks[f"{t}/not reviewed"] for t in types]
         assert [p["class"] for p in pending] == [[t] for t in types], name
         assert len({(p["colour"], p["shape"]) for p in pending}) == len(types), name
         for t in types:
-            pending_flag = looks[f"{t}/pending"]
+            pending_flag = looks[f"{t}/not reviewed"]
             assert pending_flag["label"] == f"#{pending_flag['fid']} {t}"
 
 
-def test_decided_flags_go_grey_but_needs_qgis_keeps_its_type_style(project):
+def test_reviewed_flags_go_grey_at_low_opacity_and_say_so_on_the_map(project):
     for name, types in FLAG_LAYER_TYPES.items():
         looks = all_flag_looks(layer(project, name))
         for t in types:
-            pending = looks[f"{t}/pending"]
-            for decision in ("real", "not_defect"):
-                done = looks[f"{t}/{decision}"]
-                assert (
-                    done["class"] == ["decided"] and done["colour"] != pending["colour"]
-                ), (name, t)
-                assert done["label"] == f"#{done['fid']} {t} · {decision}"
-            needs = looks[f"{t}/needs_qgis"]
-            assert (needs["class"], needs["colour"]) == (
-                pending["class"],
-                pending["colour"],
-            )
-            assert needs["label"] == f"#{needs['fid']} {t} · needs_qgis"
+            pending, done = looks[f"{t}/not reviewed"], looks[f"{t}/reviewed"]
+            assert done["class"] == ["reviewed"], (name, t)
+            assert done["colour"] == "#969696" and done["colour"] != pending["colour"]
+            assert done["opacity"] < pending["opacity"] / 2
+            assert done["label"] == f"#{done['fid']} {t} · reviewed"
 
 
 def test_reference_roads_are_a_read_only_line_of_circles(project):

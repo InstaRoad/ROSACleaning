@@ -1,4 +1,4 @@
-"""The docked review queue panel: one key per decision, over the review
+"""The docked review queue panel: one key per action, over the review
 service. It holds no review logic: every key sends one request and the panel
 shows the state that comes back. Its road tools edit the labels layer in
 QGIS's edit buffer (see ``roads``). Its chip keys step through the chips
@@ -37,13 +37,11 @@ from .client import ReviewClient, ServiceError
 from .zone import LABEL_BASES, LABELS, TILES, HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
-# What it does is a decision for a flag, "tile", or one of MOVES.
+# What it does is one of FLAG_OPS, "tile", or one of MOVES.
 ACTIONS = {
-    "A": ("Accept", ("proposal",), "real"),
-    "X": ("Reject", ("proposal",), "not_defect"),
-    "R": ("Real", ("flag",), "real"),
-    "N": ("Not a defect", ("flag",), "not_defect"),
-    "Q": ("Needs QGIS", ("proposal", "flag"), "needs_qgis"),
+    "A": ("Apply fix", ("proposal", "flag"), "apply_fix"),
+    "X": ("Reject", ("proposal",), "reject"),
+    "V": ("Mark reviewed", ("proposal", "flag"), "mark_reviewed"),
     "T": ("Reviewed", ("tile",), "tile"),
     ",": ("Previous item", ("proposal", "flag", "tile", None), "previous"),
     ".": ("Next item", ("proposal", "flag", "tile"), "next"),
@@ -55,12 +53,15 @@ ACTIONS = {
 # step to the nearest item not done.
 MOVES = ("previous", "next", "back", "forward")
 
+# The review service's actions on a flag. Undo fix has a button but no key.
+FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
+
 # Turns the Sentinel-2 RGB on or off.
 S2_KEY = "S"
 
 # The map tool that picks the flag or tile clicked on the map and offers its
-# decisions at the mouse. An item picked so stays current after its decision
-# and the map stays put, for working through a zone tile by tile.
+# actions at the mouse. An item picked so stays current after an action and
+# the map stays put, for working through a zone tile by tile.
 MARK_KEY = "M"
 
 # Chip key -> button label. The keys sit side by side on the keyboard: back
@@ -141,8 +142,8 @@ class ReviewPanel(QDockWidget):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         self.position_label = QLabel()
-        # What real on the current flag does to the labels, so the annotator
-        # checks the fix, highlighted on the map, before pressing R.
+        # What Apply fix on the current flag does to the labels, so the
+        # annotator checks the fix, highlighted on the map, before pressing A.
         self.fix_label = QLabel()
         self.fix_label.setWordWrap(True)
         self.progress_label = QLabel()
@@ -217,7 +218,7 @@ class ReviewPanel(QDockWidget):
         reload_button.clicked.connect(self.refresh)
         list_box.addWidget(reload_button)
 
-        # Selected flag: the current item, its fix, and its decisions.
+        # Selected flag: the current item, its fix, and its actions.
         flag_box = _section(layout, "Selected flag")
         flag_box.addWidget(self.item_label)
         flag_box.addWidget(self.fix_label)
@@ -226,6 +227,9 @@ class ReviewPanel(QDockWidget):
                 tuple(what for _, _, what in ACTIONS.values() if what not in MOVES)
             )
         )
+        self.undo_fix_button = QPushButton("Undo fix")
+        self.undo_fix_button.clicked.connect(lambda _=False: self.undo_fix())
+        flag_box.addWidget(self.undo_fix_button)
         self.note = QLineEdit()
         self.note.setPlaceholderText(
             "Tile note (optional). Enter marks the tile reviewed"
@@ -505,13 +509,13 @@ class ReviewPanel(QDockWidget):
             return
         self.canvas.setMapTool(self.tools[MARK_KEY])
         self._say(
-            "Click a flag, or a tile away from its flags, then pick its decision. "
+            "Click a flag, or a tile away from its flags, then pick an action. "
             "The map stays where it is."
         )
 
     def _mark_at(self, map_point):
         """Make the flag or tile clicked on the map the current item, without
-        moving the map, and offer its decisions at the mouse. Away from flags,
+        moving the map, and offer its actions at the mouse. Away from flags,
         the menu also marks the chip under the click, when there are chips."""
         if self.zone is None or self.state is None:
             return
@@ -547,7 +551,7 @@ class ReviewPanel(QDockWidget):
                 )
                 return
         # The chips stand apart from the queue: a click on a chip moves the
-        # queue to its tile only when a tile decision is picked.
+        # queue to its tile only when a tile action is picked.
         if entry is not None and chip is None and not self._pick(entry):
             return
         choice = self._choose(entry[0] if entry else None, chip)
@@ -565,11 +569,11 @@ class ReviewPanel(QDockWidget):
             return False
         self._picked = (kind, fid)
         name = f"tile {name}" if kind == "tile" else f"#{fid} {name}"
-        self._say(f"Picked {name}. Pick its decision, or press its key.")
+        self._say(f"Picked {name}. Pick an action, or press its key.")
         return True
 
-    def decision_menu(self, kind: str | None, chip: int | None = None) -> QMenu:
-        """The decisions on an item of ``kind``, each named with its key, after
+    def action_menu(self, kind: str | None, chip: int | None = None) -> QMenu:
+        """The actions on an item of ``kind``, each named with its key, after
         marking ``chip`` done or not, when the click is on one."""
         menu = QMenu(self)
         if chip is not None:
@@ -585,9 +589,9 @@ class ReviewPanel(QDockWidget):
         return menu
 
     def _choose(self, kind: str | None, chip: int | None) -> str | None:
-        """Ask at the mouse which decision to make on the picked item. None
+        """Ask at the mouse which action to take on the picked item. None
         when the annotator closes the menu; the item's keys still work."""
-        chosen = self.decision_menu(kind, chip).exec(QCursor.pos())
+        chosen = self.action_menu(kind, chip).exec(QCursor.pos())
         return chosen.data() if chosen is not None else None
 
     def chip_key(self, key: str):
@@ -724,7 +728,7 @@ class ReviewPanel(QDockWidget):
             self._say(str(exc), error=True)
             return
         labels.triggerRepaint()
-        self._say(f"{text} Saved with your next decision; Ctrl+Z undoes it.")
+        self._say(f"{text} Saved with your next action; Ctrl+Z undoes it.")
 
     def release_tools(self):
         """Stop using the road map tools, before the plugin unloads."""
@@ -886,18 +890,34 @@ class ReviewPanel(QDockWidget):
             if sent:
                 self.note.clear()
         else:
-            sent = self._send(
-                "decide",
-                writes=True,
-                zoom=not stay,
-                fid=item["fid"],
-                decision=what,
-                stay=stay,
-            )
+            sent = self._act_on_flag(what, item, stay)
         if sent and stay:
             name = f"Tile {item['tile_id']}" if kind == "tile" else f"#{item['fid']}"
-            done = "reviewed" if what == "tile" else what
-            self._say(f"Marked {name} {done}. {self.message.text()}".strip())
+            self._say(f"{name}: {DONE[what]}. {self.message.text()}".strip())
+
+    def undo_fix(self):
+        """Put back what Apply fix or Reject did on the current flag."""
+        if self.zone is None or self.state is None:
+            return
+        item = self.state["item"]
+        if item is None or item["kind"] == "tile":
+            self._say(
+                f"Undo fix does not apply to {_kind_name(item and item['kind'])}.",
+                error=True,
+            )
+            return
+        stay = self._picked == (item["kind"], item["fid"])
+        if self._act_on_flag("undo_fix", item, stay) and stay:
+            self._say(
+                f"#{item['fid']}: {DONE['undo_fix']}. {self.message.text()}".strip()
+            )
+
+    def _act_on_flag(self, op: str, item: dict, stay: bool) -> bool:
+        """Send flag action ``op`` on ``item``. Mark reviewed toggles it."""
+        args = {"reviewed": not item["reviewed"]} if op == "mark_reviewed" else {}
+        return self._send(
+            op, writes=True, zoom=not stay, fid=item["fid"], stay=stay, **args
+        )
 
     def _jump(self, index: int):
         """Go to the item picked in the jump list."""
@@ -978,6 +998,14 @@ class ReviewPanel(QDockWidget):
         kind = item["kind"] if item else None
         for key, (_, kinds, _) in ACTIONS.items():
             self.buttons[key].setEnabled(state is not None and kind in kinds)
+        self.buttons["V"].setText(
+            "Unmark reviewed (V)"
+            if item and item.get("reviewed")
+            else "Mark reviewed (V)"
+        )
+        self.undo_fix_button.setEnabled(
+            bool(item and (item.get("fix_applied") or item.get("rejected")))
+        )
         self.note.setEnabled(kind == "tile")
         self.mark_button.setEnabled(state is not None and MARK_KEY in self.tools)
         self._render_chip()
@@ -1011,7 +1039,7 @@ class ReviewPanel(QDockWidget):
         p = state["progress"]
         self.progress_label.setText(
             f"{p['done']}/{p['total']} done, {p['remaining']} remaining: "
-            f"flags {p['flags_decided']}/{p['flags_total']} decided, kept tiles "
+            f"flags {p['flags_reviewed']}/{p['flags_total']} reviewed, kept tiles "
             f"{p['tiles_reviewed']}/{p['tiles_kept']} reviewed."
         )
         hidden = ", ".join(state["hidden"])
@@ -1090,6 +1118,16 @@ def _key_name(event) -> str:
     return f"Shift+{text}" if shifted else text
 
 
+# What each action did, for the message after one on an item picked on the map.
+DONE = {
+    "tile": "marked reviewed",
+    "apply_fix": "fix applied, marked reviewed",
+    "reject": "rejected, marked reviewed",
+    "mark_reviewed": "reviewed toggled",
+    "undo_fix": "fix undone",
+}
+
+
 def _kind_name(kind: str | None) -> str:
     return {"proposal": "a proposal", "flag": "a flag", "tile": "a tile"}.get(
         kind or "", "an empty queue"
@@ -1103,21 +1141,26 @@ def _describe(item: dict | None) -> str:
         reviewed = "reviewed" if item["reviewed"] else "not reviewed"
         return f"<b>Kept tile {item['tile_id']}</b> ({reviewed})"
     what = "Proposal" if item["kind"] == "proposal" else "Flag"
+    status = "reviewed" if item["reviewed"] else "not reviewed"
+    if item["fix_applied"]:
+        status += ", fix applied"
+    elif item["rejected"]:
+        status += ", rejected"
     return (
         f"<b>{what}: {item['type']}</b> from {item['detector']} ({item['source']}), "
-        f"flag {item['fid']}, {item['decision']}"
+        f"flag {item['fid']}, {status}"
     )
 
 
 def _entry_text(n: int, entry: list) -> str:
     """A jump list entry, numbered as the panel counts items and named as the
-    map labels flags: "3. #12 not_a_road? · real"."""
+    map labels flags: "3. #12 stub · reviewed"."""
     kind, fid, name, status = entry
     if kind == "tile":
         text = f"{n + 1}. Tile {name}"
     else:
         text = f"{n + 1}. #{fid} {name}" + (" (proposal)" if kind == "proposal" else "")
-    return text + (f" · {status}" if status and status != "pending" else "")
+    return text + (f" · {status}" if status else "")
 
 
 def _ids(fids) -> str:

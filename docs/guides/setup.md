@@ -89,7 +89,7 @@ Run the install command again after each `git pull`, and after you move `<repo>`
 
 ## Set your full name
 
-QGIS records the full name of your computer account as the annotator on every edit and every decision. If your account has no full name, the review queue panel refuses to write and says so. Set it before you clean a zone. Use your real name in the form `Jane Doe`.
+QGIS records the full name of your computer account as the annotator on every edit and every action in the review queue panel. If your account has no full name, the review queue panel refuses to write and says so. Set it before you clean a zone. Use your real name in the form `Jane Doe`.
 
 **Linux.** Check the current full name. An empty line, or one that starts with a comma, means none is set:
 

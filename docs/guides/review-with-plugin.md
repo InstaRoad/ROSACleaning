@@ -1,21 +1,22 @@
 # Review with the plugin
 
-Work through a zone's review queue in the docked panel, one key per decision.
+Work through a zone's review queue in the docked panel, one key per action.
 
 Before you start, install the plugin and set your full name, as [Setup](setup.md) describes. Terms such as flag, proposal and kept tile are defined in the [glossary](../glossary.md).
 
 ## Plugin and Defect Detectors
 
-The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you to each item in turn, and one key decides it:
+The detectors help scan defects. They placed a flag at each suspected defect inside the kept tiles. For gaps, the gap detector also drew the fix, a connector line, so the flag is a proposal. The review queue takes you to each item in turn. A flag carries no verdict. You fix the labels where they need it, and the flag is then **reviewed**:
 
-- **A proposal.** `A` accepts the proposed road, a gap connector or a road the reference source has and the labels lack, and makes it a road. `X` rejects it and removes it.
-- **A `stub`, `missing_reference_road` or `invalid_car_reference_road` flag.** `R` confirms the defect and deletes the roads the flag names.
-- **Any other flag.** `R` or `N` records whether the defect is real.
+- **Apply fix (`A`).** On a proposal, it accepts the proposed road, a gap connector or a road the reference source has and the labels lack, and makes it a road. On a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag, it deletes the roads the flag names. On any other flag, it only marks the flag reviewed.
+- **Reject (`X`).** On a proposal, it removes the proposed road.
+- **Mark reviewed (`V`).** It marks the flag reviewed without changing a road, or unmarks a reviewed flag. Use it when there is no defect, or after you fixed the labels by hand.
+- **Undo fix.** A button, with no key. It puts back what Apply fix or Reject did.
 - **A kept tile.** `T` marks it reviewed after you have looked over the whole tile.
 
-The plugin also can filter based on the kind and type of label. This allows for concurrent semi-automated workflow in QGIS.
+Apply fix and Reject also mark the flag reviewed. The filters narrow the queue to one kind, flag type or source.
 
-Every decision recorded on plugin is recorded into the zone GeoPackage and tagged with an annotator. Just make sure to save in order to not lose work, in the case of a crash. Hopefully, the plugin will do the heavy lifting on the actual road label editing.
+Every action is written into the zone GeoPackage at once, with your name as the annotator, so a crash loses none of them. Hand edits are saved before each action, as [Saving and undo](#saving-and-undo) explains.
 
 ## Open the queue
 
@@ -35,7 +36,7 @@ The panel has these parts, from top to bottom:
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** Where you are in the chip sweep, and the **Previous chip**, **Chip done** and **Next chip** buttons. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The filters, any hidden detectors, the jump list, the item's place in the queue, for example "Item 4 of 37", progress, the buttons that move through the queue, and **Reload queue**.
-- **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, pending", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the decision buttons, the tile note field and **Mark on map**.
+- **Selected flag.** The current item, for example "Flag: stub from stub (labels), flag 12, not reviewed", and its **Fix:** line. That number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Below them are the **Apply fix**, **Reject**, **Mark reviewed** and tile **Reviewed** buttons, **Undo fix**, the tile note field and **Mark on map**.
 - **Selected roads.** The road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search**, **View** and **Undo.** The Sentinel-2 checkbox works. The search box, the four view buttons and **Undo** and **Redo** are greyed out. They are coming later.
 - **Layout.** **Tabs** and **Split**. See [Arrange the panel](#arrange-the-panel).
@@ -87,11 +88,11 @@ Below the filters, the panel lists any hidden detectors. The team lead hides a d
 
 ## Jump to an item
 
-The jump list below the item's place lists the queue in order, named as the map labels flags, for example `3. #12 not_a_road? · real`. A tile shows as `40. Tile r2c3 · reviewed`. Pick an entry, and the panel goes straight to that item. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. The list follows the filters, so it holds only the filtered queue.
+The jump list below the item's place lists the queue in order, named as the map labels flags, for example `3. #12 stub · reviewed`. A tile shows as `40. Tile r2c3 · reviewed`. Pick an entry, and the panel goes straight to that item. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. The list follows the filters, so it holds only the filtered queue.
 
 While you type in the jump list, the panel's keys type letters. Picking an item moves focus back to the panel, and the keys work again.
 
-A jump writes no decision. Your next decision takes you on to the item after the one you decided, so to redo a zone from its 4th item, jump to item 4 and keep pressing decision keys.
+A jump writes nothing. After your next action, the panel goes on to the next item after it that is not reviewed.
 
 On each item, the panel turns these layers back on: NGI aerial, raw labels, labels, both flag layers and tiles. A layer you hid comes back on the next item. The Sentinel-2 RGB starts off and follows the checkbox and `S`. It lies above the aerial imagery, so while it is on, it hides the aerial imagery.
 
@@ -99,32 +100,32 @@ On each item, the panel turns these layers back on: NGI aerial, raw labels, labe
 
 ## Mark items on the map
 
-To work through a zone tile by tile instead of in queue order, decide each item where you see it on the map.
+To work through a zone tile by tile instead of in queue order, act on each item where you see it on the map.
 
 1. Press `M`, or click **Mark on map**.
-2. Click a flag on the map. A menu of its decisions opens at the mouse: **Real**, **Not a defect** and **Needs QGIS** for a flag, or **Accept**, **Reject** and **Needs QGIS** for a proposal.
+2. Click a flag on the map. A menu of its actions opens at the mouse: **Apply fix** and **Mark reviewed** for a flag, or **Apply fix**, **Reject** and **Mark reviewed** for a proposal.
 3. Pick one. It is written exactly as if you had pressed its key.
 
-The map stays where it is. The panel stays on the item you marked and says, for example, "Marked #12 not_defect." A flag decided `real` or `not_defect` turns grey, so the flags left in the tile keep their colour. Click the next flag.
+The map stays where it is. The panel stays on the item you marked and says, for example, "#12: reviewed toggled." A reviewed flag turns grey and faint, so the flags left in the tile keep their colour. Click the next flag.
 
 When the tile's flags are done, click inside the tile away from its flags and pick **Reviewed**. A click inside an area flag picks that flag, not the tile.
 
-Press Esc to close the menu without deciding. The item you clicked stays the current one, and its key still decides it without moving the map. Use this for an `additional_reference_road` flag with no proposal: press `L` to draw the road, then press `R`.
+Press Esc to close the menu without acting. The item you clicked stays the current one, and its keys and buttons still act on it without moving the map. Use this for an `additional_reference_road` flag with no proposal: press `L` to draw the road, then press `A`. **Undo fix** works on it too.
 
 A flag the queue leaves out cannot be marked, and the panel says why: its detector is hidden, or a filter excludes it. To leave the map tool, choose another, such as **Pan Map**.
 
-The queue order still works alongside it. `,`, `.`, `B`, `F` and the jump list return to it, and decisions after that walk on and zoom as usual.
+The queue order still works alongside it. `,`, `.`, `B`, `F` and the jump list return to it, and actions after that move on and zoom as usual.
 
-!!! note "Screenshot: the decision menu open over a flag, with decided flags grey around it"
+!!! note "Screenshot: the action menu open over a flag, with reviewed flags grey around it"
 
 ## Check tiles chip by chip
 
 The **Chips** buttons cut every kept tile into 16 chips, 4 across and 4 down, and step through them one at a time. On a full 1280 m tile, each chip is 320 m square. Use them to sweep a tile without missing a part of it.
 
-The chips are a viewing aid, separate from the review. Marking a chip done does not mark its tile reviewed, decide a flag or move the queue. They are saved in their own file, `<zone>_chips.gpkg`, beside the zone GeoPackage in the version folder, `cdngi/` or `overture/`. It is never in the zone GeoPackage. Each version has its own chips.
+The chips are a viewing aid, separate from the review. Marking a chip done does not mark its tile reviewed, act on a flag or move the queue. They are saved in their own file, `<zone>_chips.gpkg`, beside the zone GeoPackage in the version folder, `cdngi/` or `overture/`. It is never in the zone GeoPackage. Each version has its own chips.
 
 1. Press `H`, or click **Chip done**. The first time, the panel writes the chips file, adds a **Chips** layer to the project, and zooms to the first chip not done. It marks nothing yet.
-2. Check the chip. Fix what you find, and decide its flags with `M`, which leaves the map where it is.
+2. Check the chip. Fix what you find, and act on its flags with `M`, which leaves the map where it is.
 3. Press `H`. The chip is marked done and gets a see-through green fill, and the panel zooms to the next chip.
 
 Chips go in the queue's tile order, row by row from the zone's north-west corner. Inside a tile they are numbered 1 to 16 from its north-west corner, row by row, and each shows its number on the map. `J` goes to the next chip and `G` to the previous one, without marking. The panel shows where you are, for example "On chip 7 of 16 in tile r2c3, not done. 41/640 chips done."
@@ -138,11 +139,11 @@ The chips file is saved the moment you mark a chip. Save the project once to kee
 !!! note "Screenshot: a tile cut into 16 chips, the first few washed green as done"
 
 
-## Check the fix before you press `R`
+## Check the fix before you press `A`
 
-On a flag, the line under the item, starting **Fix:**, says what `R` does to the labels, for example `real deletes 2 road rows as duplicate.` The rows it changes are drawn in cyan on the map. Check them against the aerial imagery before you press `R`. On a flag you already decided `real`, the line says what `R` did.
+On a flag, the line under the item, starting **Fix:**, says what `A` does to the labels, for example `Apply fix deletes 2 road rows as duplicate.` The rows it changes are drawn in cyan on the map. Check them against the aerial imagery before you press `A`. On a flag whose fix you already applied, the line says what the fix did, and **Undo fix** is on.
 
-If the fix is wrong, do not press `R`. Press `N` when there is no defect, or `Q` and fix it in QGIS.
+If the fix is wrong, do not press `A`. Fix the labels by hand, or leave them when there is no defect, and press `V`.
 
 ## Proposals
 
@@ -155,25 +156,25 @@ Look at the aerial imagery under the dashed line. Decide whether the road is the
 
 - **The road is there.** Press `A`. The dashed line becomes a road with `status = added` and the flag type as its reason. A reference road keeps its source as `data_source`, `overture` or `cdngi`, which records where it came from. It takes the road label base's default road class. Where the road ends in the middle of another road, that road gets a new vertex, so the road graph joins there. The other road keeps its status.
 - **No road is there, or it is a faint vehicle track.** Press `X`. The dashed line is removed from the labels layer.
-- **The road is there, but not along the line.** Press `Q` to mark it `needs_qgis`. The line stays as a proposal, and you draw the right road later in QGIS.
+- **The road is there, but not along the line.** Draw the right road by hand with `L`, then press `V`. The dashed line stays as a proposal.
 
 !!! note "Screenshot: the panel on a gap proposal, with the dashed magenta connector selected on the map"
 
 ## Flags
 
-The panel names the flag type. Each type has its own colour and marker on the map. Press `R` when the defect is real, `N` when it is not, and `Q` when the fix needs plain QGIS editing.
+The panel names the flag type. Each type has its own colour and marker on the map. Press `A` to apply the fix the **Fix:** line names. Press `V` when there is no defect, or when you fixed it by hand.
 
-For `R` on a flag that does not delete anything, fix the labels by hand first, then press `R`. The panel saves your edit before it writes the decision. [Clean by hand in QGIS](clean-by-hand.md) shows how to keep, modify, add and delete a road.
+To fix a flag by hand, edit the labels first, then press `V`, or `A` for an `additional_reference_road` flag with no proposal. The panel saves your edit before it writes. [Clean by hand in QGIS](clean-by-hand.md) shows how to keep, modify, add and delete a road.
 
 ### `stub`
 
 A red circle at the dead end of a branch shorter than 30 m.
 
-- **A stub is a defect.** Press `R`. Every row of the branch gets `status = deleted` and `reason = stub`. The panel lists the label rows it deleted.
-- **The road really ends there.** Press `N`.
+- **A stub is a defect.** Press `A`. Every row of the branch gets `status = deleted` and `reason = stub`. The panel lists the label rows it deleted.
+- **The road really ends there.** Press `V`.
 
 !!! warning "A stub can delete the far piece of a split road"
-    `R` deletes every road row whose `raw_id` the flag names. When you split a road in QGIS, both pieces keep the same `raw_id`. If you split this branch's road earlier, check the other piece after you press `R`.
+    `A` deletes every road row whose `raw_id` the flag names. When you split a road in QGIS, both pieces keep the same `raw_id`. If you split this branch's road earlier, check the other piece after you press `A`.
 
 !!! note "Screenshot: the panel on a stub flag, with the red circle selected at the dead end"
 
@@ -181,15 +182,15 @@ A red circle at the dead end of a branch shorter than 30 m.
 
 A purple square at the middle of a road row that lies within 10 m of one other row over most of its length.
 
-- **The two rows are one road.** Press `R`. The row the square sits on, the covered one, gets `status = deleted` and `reason = duplicate`. The other row stays. Check the highlighted row first.
-- **The rows are two carriageways of one dual road.** Press `N`.
+- **The two rows are one road.** Press `A`. The row the square sits on, the covered one, gets `status = deleted` and `reason = duplicate`. The other row stays. Check the highlighted row first.
+- **The rows are two carriageways of one dual road.** Press `V`.
 
 ### `crossing`
 
 A brown triangle where two roads cross at a point that is not a vertex of both.
 
-- **The roads meet at a junction.** Add a shared vertex at the crossing by hand. Set each road you added the vertex to `modified` with `reason = crossing`, then press `R`. The fix is the junction itself, which is why `crossing` is a `modified` reason.
-- **One road is a bridge or an underpass.** Press `N`.
+- **The roads meet at a junction.** Add a shared vertex at the crossing by hand. Set each road you added the vertex to `modified` with `reason = crossing`, then press `V`. The fix is the junction itself, which is why `crossing` is a `modified` reason.
+- **One road is a bridge or an underpass.** Press `V`.
 
 ### `additional_reference_road`
 
@@ -197,20 +198,20 @@ A red area where the reference source has a road and the labels have none within
 
 Most of these flags are proposals: see [Proposals](#proposals). A flag placed before the detector proposed roads has no dashed line:
 
-- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_reference_road`, from the **Add reason** list. Then press `R`. Never copy or trace the reference geometry by hand.
+- **The aerial imagery shows a road.** Press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form. The form starts on `reason = additional_reference_road`, from the **Add reason** list. Then press `A`. Never copy or trace the reference geometry by hand.
 
-    `R` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
-- **No road is there, or it is a faint vehicle track.** Press `N`.
+    `A` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
+- **No road is there, or it is a faint vehicle track.** Press `V`.
 
 ### `missing_reference_road`
 
 A purple area over a stretch of label with no reference road within 15 m.
 
-- **No road is there.** Press `R`. The named rows that lie wholly inside the area get `status = deleted` and `reason = missing_reference_road`. A row that runs outside the area stays. Check what is left.
-- **The road is there, but the label is off to one side.** That is a misalignment. Press `Q`, then move the road in QGIS. Do not press `R`, because it deletes the road.
-- **The label matches the road.** Press `N`.
+- **No road is there.** Press `A`. The named rows that lie wholly inside the area get `status = deleted` and `reason = missing_reference_road`. A row that runs outside the area stays. Check what is left.
+- **The road is there, but the label is off to one side.** That is a misalignment. Move the road by hand, then press `V`. Do not press `A`, because it deletes the road.
+- **The label matches the road.** Press `V`.
 
-If none of the named rows lies wholly inside the area, `R` writes nothing. The panel shows the refusal in red and tells you to mark the flag `needs_qgis`. Press `Q`, then split the road in QGIS and delete the piece with no road under it.
+If none of the named rows lies wholly inside the area, `A` writes nothing. The panel shows the refusal in red and tells you to split the road by hand. Cut the road at the area's edge with `C`, then press `A` again, so the piece inside is deleted.
 
 !!! note "Screenshot: the panel on a missing_reference_road flag, with the purple area outlined in yellow"
 
@@ -218,10 +219,10 @@ If none of the named rows lies wholly inside the area, `R` writes nothing. The p
 
 A brown area over a stretch of label where the only reference roads within 15 m are ones no car drives on, such as a track or a footway. On CDNGI the checked labels are `Other Road`. On Overture they are `unclassified` and `residential`, and the CDNGI roads no car drives on are `Footpath`, `Track` and `Slipway`.
 
-- **It is a faint vehicle track or a footpath, not a road.** Press `R`. The named rows that lie wholly inside the area get `status = deleted` and `reason = invalid_car_reference_road`. A row that runs outside the area stays. Check what is left.
-- **A car can drive it.** Many gravel roads in rural zones are tagged as tracks. Press `N`.
+- **It is a faint vehicle track or a footpath, not a road.** Press `A`. The named rows that lie wholly inside the area get `status = deleted` and `reason = invalid_car_reference_road`. A row that runs outside the area stays. Check what is left.
+- **A car can drive it.** Many gravel roads in rural zones are tagged as tracks. Press `V`.
 
-If none of the named rows lies wholly inside the area, `R` writes nothing. Press `Q`, then split the road in QGIS and delete the piece that is not a road.
+If none of the named rows lies wholly inside the area, `A` writes nothing. Cut the road at the area's edge with `C`, then press `A` again.
 
 ### Temporal mismatch
 
@@ -244,11 +245,9 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 
 | Key | Item | What it does |
 | --- | --- | --- |
-| `A` | Proposal | Accept. The proposed road becomes an added road |
-| `X` | Proposal | Reject. The proposed road is removed |
-| `R` | Flag | Real. On a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag, it also deletes the roads the **Fix:** line names |
-| `N` | Flag | Not a defect |
-| `Q` | Proposal or flag | Needs QGIS. Leaves the fix for plain QGIS editing |
+| `A` | Proposal or flag | Apply fix, and mark reviewed. A proposed road becomes an added road. On a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag, it deletes the roads the **Fix:** line names |
+| `X` | Proposal | Reject, and mark reviewed. The proposed road is removed |
+| `V` | Proposal or flag | Mark reviewed, or unmark a reviewed one. Changes no road |
 | `T` | Kept tile | Reviewed, with the note if you typed one |
 | Enter | Kept tile, in the note field | Reviewed, with the note |
 | `,` | Any | Previous item, one step back in queue order |
@@ -256,16 +255,16 @@ Letters you type in the note field go into the note, not to the panel's keys. If
 | `B` | Any | Back to the nearest earlier item that is not done |
 | `F` | Any | Forward to the nearest later item that is not done |
 | `S` | Any | Sentinel-2 RGB on or off |
-| `M` | Any | Mark on map: click a flag or kept tile, then pick its decision. See [Mark items on the map](#mark-items-on-the-map) |
+| `M` | Any | Mark on map: click a flag or kept tile, then pick an action. See [Mark items on the map](#mark-items-on-the-map) |
 | `H` | Any | Chip done, then on to the next chip. The first press shows the first chip not done. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
 | `J` | Any | Next chip, without marking |
 | `G` | Any | Previous chip, without marking |
 
-Each key also has a button in the panel. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." No key uses Ctrl, Alt or Shift yet, so QGIS gets those.
+Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N` and `Q` do nothing. No key uses Ctrl, Alt or Shift yet, so QGIS gets those.
 
 ### The keys need the panel to have focus
 
-The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. QGIS binds `S` to snapping, `T` to tracing and `R` to stream digitizing.
+The panel takes its keys only while focus is inside it. The focus bar at the top shows which: green **Keys active**, or grey **Click panel for keys**. While the panel has focus, its keys come before QGIS's own shortcuts. QGIS binds `S` to snapping and `T` to tracing.
 
 A click on the map moves focus to the map, and the bar turns grey. The keys then go back to QGIS, so `S` toggles snapping instead of Sentinel-2. Click the focus bar, or anywhere in the panel, before your next key.
 
@@ -294,7 +293,7 @@ To cut out a middle part, cut the road twice, once at each end of the part.
 
 `K` undoes a delete. A piece with no raw road becomes `added`, with the reason in the **Add reason** list. Any other piece becomes `kept` with no reason. If you had reshaped the piece before you deleted it, set it back to `modified` with its reason in the form.
 
-After you click on the map, focus goes back to the panel, so `K` and `D` work straight away. The edits go into QGIS's edit buffer. ++ctrl+z++ undoes each cut, delete or keep, and the panel saves them before your next decision. To stop cutting or picking, choose another map tool, such as **Pan Map**.
+After you click on the map, focus goes back to the panel, so `K` and `D` work straight away. The edits go into QGIS's edit buffer. ++ctrl+z++ undoes each cut, delete or keep, and the panel saves them before your next action. To stop cutting or picking, choose another map tool, such as **Pan Map**.
 
 A cut works only on a road, not on a deleted or proposed row. A click on a road's end cuts nothing, and the panel says so.
 
@@ -302,35 +301,26 @@ A cut works only on a road, not on a deleted or proposed row. A click on a road'
 
 ## Saving and undo
 
-Before it writes each decision or tile review, the panel saves every unsaved edit on the zone's layers. The layers stay in edit mode. After the write, the panel reloads the layers, so an accepted connector shows as a road at once. You can edit between items without pressing **Save Layer Edits**.
+Before it writes each action or tile review, the panel saves every unsaved edit on the zone's layers. The layers stay in edit mode. After the write, the panel reloads the layers, so an accepted connector shows as a road at once. You can edit between items without pressing **Save Layer Edits**.
 
-!!! warning "A decision clears undo history"
-    Saving clears QGIS's undo history for those layers. After a decision, Ctrl+Z cannot undo an edit you made before it.
+!!! warning "An action clears undo history"
+    Saving clears QGIS's undo history for those layers. After an action, Ctrl+Z cannot undo an edit you made before it.
 
 If QGIS cannot save your edits, the panel writes nothing and shows QGIS's errors in red. The panel saves layer by layer, so one layer can be saved before another fails.
 
 Every write records your computer account's full name as the annotator. If the account has no full name, the panel refuses to write and says so. [Setup](setup.md) shows how to set one.
 
-To change a decision:
+To undo a fix:
 
 1. Pick the item in the jump list, or press `,` until you reach it. Or press `M` and click it on the map.
-2. Press the key for the new decision, or pick it from the menu.
+2. Click **Undo fix**.
 
-The panel undoes the old decision first. A road the old `R` deleted comes back, and a connector you accepted turns back into a proposal. A road you edited in QGIS after the old decision keeps your edit.
+A road the fix deleted comes back, and a connector you accepted turns back into a proposal. A proposal you rejected comes back too. A road you edited in QGIS after the fix keeps your edit. A road another flag's fix also deleted stays deleted. The flag stays reviewed. Press `V` to unmark it.
 
-`,`, `.`, `B`, `F` and the jump list write no decision.
+`A` on a rejected proposal accepts it, and `X` on an accepted one rejects it, each undoing the other first.
 
-After a decision, the panel goes to the next item in queue order, even one that is already done. The exception is an item you marked on the map, where the panel stays. So after you change a decision, you carry on through the items after it. Press `F` to skip ahead to the next item that is not done. After the last item, the panel goes to the first item that is not done, or says that every item is done.
+`,`, `.`, `B`, `F` and the jump list write nothing.
 
-## Items that need QGIS
+After an action, the panel goes to the next item that is not reviewed. The exception is an item you marked on the map, where the panel stays. After the last one, the panel goes to the first item that is not reviewed, or says that every item is done.
 
-Mark an item `needs_qgis` with `Q` when one key cannot fix it:
-
-- a connector that runs along the wrong line
-- a misaligned road under a `missing_reference_road` flag
-- a `missing_reference_road` flag that `R` refuses
-- a case you are unsure about and want to come back to
-
-A `needs_qgis` item counts as done, so the queue moves on. On the map, the flag keeps its type colour and its label reads, for example, "stub · needs_qgis". A flag decided `real` or `not_defect` turns grey.
-
-When you have finished the queue, find the flags you marked and fix the labels by hand, as [Clean by hand in QGIS](clean-by-hand.md#work-through-needs_qgis-items) describes.
+On the map, a reviewed flag is grey and faint, and its label reads, for example, "#12 stub · reviewed".

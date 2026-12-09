@@ -44,15 +44,26 @@ def _answer(request: dict) -> dict:
     match request["op"]:
         case "state":
             pass
-        case "decide":
-            deleted = review.decide_flag(
-                gpkg,
-                request["fid"],
-                request["decision"],
-                annotator=request["annotator"],
+        case "apply_fix":
+            deleted = review.apply_fix(
+                gpkg, request["fid"], annotator=request["annotator"]
             )
             answer["deleted"] = list(deleted)
-            _after_decision(gpkg, review.FLAGS_LAYER, request, queue_filter)
+            _after_action(gpkg, review.FLAGS_LAYER, request, queue_filter)
+        case "reject":
+            review.reject(gpkg, request["fid"], annotator=request["annotator"])
+            _after_action(gpkg, review.FLAGS_LAYER, request, queue_filter)
+        case "mark_reviewed":
+            review.set_reviewed(
+                gpkg,
+                request["fid"],
+                request["reviewed"],
+                annotator=request["annotator"],
+            )
+            _after_action(gpkg, review.FLAGS_LAYER, request, queue_filter)
+        case "undo_fix":
+            review.undo_fix(gpkg, request["fid"], annotator=request["annotator"])
+            _after_action(gpkg, review.FLAGS_LAYER, request, queue_filter)
         case "review_tile":
             review.review_tile(
                 gpkg,
@@ -60,7 +71,7 @@ def _answer(request: dict) -> dict:
                 annotator=request["annotator"],
                 note=request.get("note"),
             )
-            _after_decision(gpkg, review.TILES_LAYER, request, queue_filter)
+            _after_action(gpkg, review.TILES_LAYER, request, queue_filter)
         case "previous":
             answer["moved"] = review.go_back(gpkg, queue_filter) is not None
         case "next":
@@ -78,9 +89,9 @@ def _answer(request: dict) -> dict:
     return answer | {"state": _state(gpkg, queue_filter)}
 
 
-def _after_decision(gpkg, layer, request, queue_filter):
-    """Walk on to the next item in order, done or not. With ``stay``, for an
-    item the annotator picked on the map, stay on the decided item instead."""
+def _after_action(gpkg, layer, request, queue_filter):
+    """Walk on to the next item not done. With ``stay``, for an item the
+    annotator picked on the map, stay on the item acted on instead."""
     move = review.stay_on if request.get("stay") else review.go_past
     move(gpkg, layer, request["fid"], queue_filter)
 
@@ -112,11 +123,11 @@ def _entry(item: review.QueueItem) -> list:
     whole queue goes with every answer: kind, fid, name and status."""
     if isinstance(item, review.TileItem):
         return [item.kind, item.fid, item.tile_id, "reviewed" if item.done else ""]
-    return [item.kind, item.fid, item.type, item.decision]
+    return [item.kind, item.fid, item.type, "reviewed" if item.done else ""]
 
 
 def _fix(gpkg, item: review.QueueItem | None) -> dict | None:
-    """What ``real`` does, or did, to the labels for a flag item."""
+    """What Apply fix does, or did, to the labels for a flag item."""
     if not isinstance(item, review.FlagItem):
         return None
     return dataclasses.asdict(review.fix_preview(gpkg, item.fid))

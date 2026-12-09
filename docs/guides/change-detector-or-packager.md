@@ -79,10 +79,10 @@ A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-
 
 `build-zones` refuses to replace a zone in two cases:
 
-- **The zone holds cleaning work.** Cleaning work is any human change in either version's GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a decided flag. The refusal names `migrate-zones`, which rebuilds a zone and carries its work over. See [Migrate an annotator's zones](migrate-zones.md).
+- **The zone holds cleaning work.** Cleaning work is any human change in either version's GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a reviewed flag. The refusal names `migrate-zones`, which rebuilds a zone and carries its work over. See [Migrate an annotator's zones](migrate-zones.md).
 - **QGIS has the zone open.** A `<zone>.gpkg-wal` file next to the GeoPackage means some program has it open. `build-zones` refuses such a zone even with `--overwrite`. Close the zone in QGIS and run the command again.
 
-Pending detector output is not cleaning work. That is every `pending` flag, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Rebuilding drops it. Run `detect` again to bring it back.
+Pending detector output is not cleaning work. That is every flag that is not reviewed and has no `annotator`, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Rebuilding drops it. Run `detect` again to bring it back.
 
 For each refused copy the command prints `Refused <code>/<folder>/<zone>: <reason>`. It builds the other copies, then exits with code 1.
 
@@ -136,12 +136,12 @@ The config must hold exactly the expected keys with the expected types. A missin
 
 A re-run never loses review work. `detect` matches this run's flags against the stored flags by flag key:
 
-- A decided flag never changes and is never removed, even if the new config no longer finds it.
-- A pending flag found again stays as it is, with the same fid.
-- A pending flag not found again is deleted, with its `proposed` road.
-- A new flag is added as `pending`, unless a stored flag already has its key.
+- A flag someone worked on never changes and is never removed, even if the new config no longer finds it. That is a reviewed flag, or one with an `annotator`.
+- Any other flag found again stays as it is, with the same fid.
+- Any other flag not found again is deleted, with its `proposed` road.
+- A new flag is added with `reviewed` false, unless a stored flag already has its key.
 
-So a second run with the same config changes nothing. A tighter threshold removes only pending flags. A looser threshold only adds flags. A disabled detector keeps its pending flags. Each run appends one row to the zone's `detector_runs` layer with the time and the full config it used.
+So a second run with the same config changes nothing. A tighter threshold removes only flags no one worked on. A looser threshold only adds flags. A disabled detector keeps its flags. Each run appends one row to the zone's `detector_runs` layer with the time and the full config it used.
 
 The review queue reads `hidden` from the zone's latest run. After you change `hidden`, run `detect` again.
 
@@ -155,9 +155,9 @@ A detector is a function that reads one zone and the config and returns its flag
     - `boundary`, the zone outline. Use `zone.on_boundary` to skip ends that the zone edge cut.
     - `label_base`, the source the raw labels come from, and `reference`, the other one.
 
-    Return one row per suspected defect, with the columns `flag_key`, `type`, `source`, `raw_ids` and a geometry. `source` is `labels` or `reference`. The geometry is a point, or a single-part polygon for an area. Add a `proposal` column with a connector line only if the detector proposes a fix, as `gap_flags` does. Build the rows with `_flag_rows`, or `_flags_from_labels` when the detector and the flag type share a name. The runner adds `detector`, `decision = pending` and the empty fields.
+    Return one row per suspected defect, with the columns `flag_key`, `type`, `source`, `raw_ids` and a geometry. `source` is `labels` or `reference`. The geometry is a point, or a single-part polygon for an area. Add a `proposal` column with a connector line only if the detector proposes a fix, as `gap_flags` does. Build the rows with `_flag_rows`, or `_flags_from_labels` when the detector and the flag type share a name. The runner adds `detector`, `reviewed = false` and the empty fields.
 
-2. **Make the flag key stable.** Build every key with `flag_key`. It gives `<detector>:<type>:<raw_ids>@<x>,<y>`, with the location rounded to the metre. The same roads must give the same key on every run, or a re-run treats a decided flag as gone and adds a pending twin next to it. Do not put a fid, a run time, a row order or a random value in the key or in the flag point. Take `raw_ids` from the roads the flag names.
+2. **Make the flag key stable.** Build every key with `flag_key`. It gives `<detector>:<type>:<raw_ids>@<x>,<y>`, with the location rounded to the metre. The same roads must give the same key on every run, or a re-run treats a reviewed flag as gone and adds an unreviewed twin next to it. Do not put a fid, a run time, a row order or a random value in the key or in the flag point. Take `raw_ids` from the roads the flag names.
 
 3. **Add its config.** Write a frozen dataclass with `enabled: bool`, `hidden: bool` and one field per threshold. Give no field a default, because every value must come from the YAML. Add it to `DetectorConfig` under the detector's name.
 

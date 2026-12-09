@@ -49,7 +49,7 @@ CONTRACT = {
     "raw_labels": ["raw_id", *LABEL_ROAD_FIELDS],
     "labels": ["raw_id", "status", "reason", "annotator", *LABEL_ROAD_FIELDS],
     "tiles": ["tile_id", "row", "col", "status", "reviewed", "note", "annotator"],
-    "flags": ["flag_key", "type", "detector", "source", "raw_ids", "proposal_fid", "decision", "annotator"],
+    "flags": ["flag_key", "type", "detector", "source", "raw_ids", "proposal_fid", "reviewed", "annotator"],
     "detector_runs": ["run_at", "config"],
     "label_reasons": ["status", "reason"],
     "added_road_classes": ["road_class", "scale_class", "buffer"],
@@ -476,14 +476,14 @@ def add_proposed_label(out, annotator=None) -> int:
     return int(labels.index[labels["status"] == "proposed"].max())
 
 
-def add_flag(decision, proposal=False, flag_annotator=None, label_annotator=None):
-    """A detector's gap flag with ``decision``. With ``proposal``, the flag points
-    at a new ``proposed`` label row."""
+def add_flag(reviewed, proposal=False, flag_annotator=None, label_annotator=None):
+    """A detector's gap flag, ``reviewed`` or not. With ``proposal``, the flag
+    points at a new ``proposed`` label row."""
     def edit(out):
         add_rows(out, "flags", [{
             "flag_key": "gap:1", "type": "gap", "detector": "gap", "raw_ids": "1",
             "proposal_fid": add_proposed_label(out, label_annotator) if proposal else None,
-            "decision": decision, "annotator": flag_annotator, "geometry": Point(370_300, 6_249_300),
+            "reviewed": reviewed, "annotator": flag_annotator, "geometry": Point(370_300, 6_249_300),
         }])
     return edit
 
@@ -499,18 +499,18 @@ CLEANING_WORK = {
     })),
     "tile reviewed": edit_layer("tiles", set_value("reviewed", True, lambda g: g["status"] == "kept")),
     "tile note": edit_layer("tiles", set_value("note", "check")),
-    **{f"{decision} flag": add_flag(decision) for decision in ("real", "not_defect", "needs_qgis")},
-    "flag with no decision": add_flag(None),
-    "proposal with a decided flag": add_flag("real", proposal=True),
+    "reviewed flag": add_flag(True, flag_annotator="ann"),
+    "proposal with a reviewed flag": add_flag(True, proposal=True, flag_annotator="ann"),
     "proposed label with no flag": add_proposed_label,
-    "pending flag an annotator saved": add_flag("pending", flag_annotator="ann"),
-    "pending proposal an annotator edited": add_flag("pending", proposal=True, label_annotator="ann"),
+    "unreviewed flag an annotator acted on": add_flag(False, flag_annotator="ann"),
+    "unreviewed proposal an annotator edited": add_flag(False, proposal=True, label_annotator="ann"),
 }
 
-# Pending detector output is cheap to regenerate, so it is not cleaning work.
+# Untouched detector output is cheap to regenerate, so it is not cleaning work.
 DETECTOR_OUTPUT = {
-    "pending flag": add_flag("pending"),
-    "pending proposal": add_flag("pending", proposal=True),
+    "unreviewed flag": add_flag(False),
+    "flag with no reviewed value": add_flag(None),
+    "unreviewed proposal": add_flag(False, proposal=True),
 }
 
 
@@ -542,16 +542,16 @@ def test_repackaging_a_zone_with_only_pending_detector_output_rebuilds_it(
 
 
 def test_a_pending_proposal_does_not_hide_other_label_work(fresh_package, shared_synthetic_zone, baseline):
-    DETECTOR_OUTPUT["pending proposal"](fresh_package)
+    DETECTOR_OUTPUT["unreviewed proposal"](fresh_package)
     CLEANING_WORK["label annotator"](fresh_package)
     result = run_build(shared_synthetic_zone, baseline, fresh_package, "--zone", TRAIN_ZONE, expect_ok=False)
     assert result.exit_code != 0 and "--overwrite" in result.output
 
 
-def test_a_proposed_label_whose_flag_is_decided_is_label_work(fresh_package, shared_synthetic_zone, baseline):
-    CLEANING_WORK["proposal with a decided flag"](fresh_package)
+def test_a_proposed_label_whose_flag_is_reviewed_is_label_work(fresh_package, shared_synthetic_zone, baseline):
+    CLEANING_WORK["proposal with a reviewed flag"](fresh_package)
     result = run_build(shared_synthetic_zone, baseline, fresh_package, "--zone", TRAIN_ZONE, expect_ok=False)
-    assert "1 decided flag(s)" in result.output
+    assert "1 reviewed flag(s)" in result.output
     assert "1 label(s) with a status other than kept" in result.output
 
 

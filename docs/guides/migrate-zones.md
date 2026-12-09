@@ -48,14 +48,14 @@ For each version with old work, the command:
     - From version 2 to 3, it renames `temporally_added` to `identified_satellite_road`, `temporally_removed` to `identified_satellite_no_road`, and each `*_overture_road` reason and flag type to its `*_reference_road` form. It rewrites the flag keys and the review logs to match.
     - From a flat package of any version, it renames the `overture` detector and flag source to `reference`, and rewrites the flag keys to match.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
-4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no decided flag names.
-5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every decided flag with its fid.
+4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no reviewed flag names.
+5. Copies the `labels` rows into the new package with their fids. It copies each tile's `reviewed`, `note` and `annotator`, and every reviewed flag with its fid. A flag from before package version 4 has a decision instead: `real` and `not_defect` become reviewed, `pending` and `needs_qgis` do not.
 6. Runs `detect` on both versions, so new proposals get new fids.
-7. Keeps each decided flag that `detect` found again, with its decision, annotator and the log that lets the review panel undo it. It drops the other decided flags and lists them in the summary.
+7. Keeps each reviewed flag that `detect` found again, with its annotator and the log that lets the review panel undo its fix. It drops the other reviewed flags and lists them in the summary.
 
-It never changes `--old`. Pending flags are not carried over, because `detect` writes them again.
+It never changes `--old`. Flags that are not reviewed are not carried over, because `detect` writes them again.
 
-A decided flag is dropped when its detector is off in `--detector-config`, or when the new code no longer places it. The labels it changed stay as they are, but the review panel can no longer undo that decision. If the new code gives the flag another key, for example at another point, `detect` adds a pending flag in its place. A gap the annotator already fixed then comes back with a new `proposed` road next to their connector. Tell the annotator to reject it with `X` in the review panel. The [zone migration explainer](../explainers/zone-migration.md) explains why.
+A reviewed flag is dropped when its detector is off in `--detector-config`, or when the new code no longer places it. The labels it changed stay as they are, but the review panel can no longer undo that fix. If the new code gives the flag another key, for example at another point, `detect` adds an unreviewed flag in its place. A gap the annotator already fixed then comes back with a new `proposed` road next to their connector. Tell the annotator to reject it with `X` in the review panel. The [zone migration explainer](../explainers/zone-migration.md) explains why.
 
 ## Read the summary
 
@@ -73,8 +73,8 @@ B/Train/<zone>:
   cdngi: translated flag type missing_overture_road -> missing_reference_road (2 flags, keys rewritten: fid 2, 5)
   cdngi: translated flag detector overture -> reference (2 flags, keys rewritten: fid 2, 5)
   cdngi: translated flag source overture -> reference (2 flags: fid 2, 5)
-  cdngi: carried over 1 decided flag(s)
-  cdngi: dropped 1 decided flag(s): fid 2 missing_reference_road real
+  cdngi: carried over 1 reviewed flag(s)
+  cdngi: dropped 1 reviewed flag(s): fid 2 missing_reference_road
   overture: fresh build (no old work)
 ```
 
@@ -85,8 +85,8 @@ B/Train/<zone>:
 - `split` counts the raw roads with two or more rows. A line for each one lists its pieces' statuses in fid order.
 - `translated` lines list each change that the version steps made. The version 2 to 3 lines also list the fid of every row or flag they renamed.
 - `warning` lines list what the command fixed or noticed but did not refuse.
-- `carried over` counts the decided flags that `detect` found again and that kept their decision.
-- `dropped` lists the decided flags that `detect` did not find again, by fid, type and decision.
+- `carried over` counts the reviewed flags that `detect` found again.
+- `dropped` lists the reviewed flags that `detect` did not find again, by fid and type.
 
 ## Confirm or fix
 

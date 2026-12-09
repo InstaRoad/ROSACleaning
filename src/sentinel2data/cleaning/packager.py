@@ -50,7 +50,6 @@ from sentinel2data.cleaning.contract import (
     LABELS_LAYER,
     PACKAGE_METADATA_LAYER,
     PACKAGE_VERSION,
-    PENDING,
     RAW_LABELS_LAYER,
     REFERENCE_LAYER,
     ROAD_FIELDS,
@@ -58,6 +57,7 @@ from sentinel2data.cleaning.contract import (
     added_road_classes,
     default_label_base,
     is_pending_detector_output,
+    is_reviewed,
     reference_of,
 )
 from sentinel2data.cleaning.qgis_project import write_zone_project
@@ -460,7 +460,7 @@ def zone_cleaning_work(gpkg) -> list:
     """What cleaning work a zone GeoPackage holds, as short descriptions.
 
     Empty when the GeoPackage is as packaged, apart from pending detector
-    output, which a detector re-run regenerates: ``pending`` flags and the
+    output, which a detector re-run regenerates: flags not reviewed and the
     ``proposed`` label rows they point at. A row with an ``annotator`` is not
     detector output, because QGIS stamps the annotator when someone saves the
     row. A file that is not a readable zone GeoPackage counts as cleaning
@@ -471,14 +471,14 @@ def zone_cleaning_work(gpkg) -> list:
         labels = gpd.read_file(gpkg, layer=LABELS_LAYER, fid_as_index=True)
         tiles = gpd.read_file(gpkg, layer=TILES_LAYER)
         flags = pyogrio.read_dataframe(gpkg, layer=FLAGS_LAYER, read_geometry=False)
-        pending = flags["decision"] == PENDING
+        reviewed = is_reviewed(flags)
         untouched = flags["annotator"].isna()
     except Exception as exc:  # noqa: BLE001 - any failure means "don't touch it"
         return [f"not a readable zone GeoPackage: {exc}"]
 
     work = []
-    if not pending.all():
-        work.append(f"{int((~pending).sum())} decided flag(s)")
+    if reviewed.any():
+        work.append(f"{int(reviewed.sum())} reviewed flag(s)")
     if not untouched.all():
         work.append(f"{int((~untouched).sum())} flag(s) an annotator saved")
     detector_flags = is_pending_detector_output(flags)

@@ -89,11 +89,11 @@ def test_dangling_stub_gets_a_stub_flag_at_its_dead_end(zones, shared_synthetic_
     flag = flags.iloc[0]
     assert flag.geometry.geom_type == "Point"
     assert flag.geometry.distance(dead_end) < 1e-3
-    assert (flag["type"], flag["detector"], flag["source"], flag["decision"]) == (
+    assert (flag["type"], flag["detector"], flag["source"], bool(flag["reviewed"])) == (
         "stub",
         "stub",
         "labels",
-        "pending",
+        False,
     )
     assert flag["raw_ids"] == str(raw_id_of(zones, stub_road))
     assert flag["flag_key"]
@@ -247,8 +247,10 @@ def update_in_place(zones, layer, column, value, fids):
         )
 
 
-def decide(zones, fids, decision, annotator="ann"):
-    update_in_place(zones, "flags", "decision", decision, fids)
+def act_on(zones, fids, reviewed=True, annotator="ann"):
+    """Mark flags ``fids`` reviewed or not, with the annotator, as any review
+    action does."""
+    update_in_place(zones, "flags", "reviewed", int(reviewed), fids)
     update_in_place(zones, "flags", "annotator", annotator, fids)
 
 
@@ -272,7 +274,7 @@ def test_loosening_a_threshold_adds_pending_flags_without_duplicating(zones, tmp
     assert len(short) == 1 and len(loose) > 1
     assert not loose["flag_key"].duplicated().any()
     pd.testing.assert_frame_equal(loose.loc[short.index], short)
-    assert (loose["decision"] == "pending").all()
+    assert not loose["reviewed"].any()
 
 
 def test_tightening_a_threshold_removes_only_the_pending_flags_it_no_longer_finds(
@@ -286,30 +288,31 @@ def test_tightening_a_threshold_removes_only_the_pending_flags_it_no_longer_find
     pd.testing.assert_frame_equal(read_flags_by_fid(zones), short)
 
 
-@pytest.mark.parametrize("decision", ["real", "not_defect", "needs_qgis"])
-def test_a_decided_flag_survives_a_rerun_that_no_longer_finds_it(
-    decision, zones, tmp_path
+# Reviewed, or acted on and then unmarked.
+@pytest.mark.parametrize("reviewed", [True, False])
+def test_a_flag_an_annotator_acted_on_survives_a_rerun_that_no_longer_finds_it(
+    reviewed, zones, tmp_path
 ):
     run_detect(zones, "--detector-config", long_config(tmp_path))
-    decide(zones, read_flags_by_fid(zones).index, decision)
+    act_on(zones, read_flags_by_fid(zones).index, reviewed)
     decided = read_flags_by_fid(zones)
 
     run_detect(zones, "--detector-config", short_config(tmp_path))
     pd.testing.assert_frame_equal(read_flags_by_fid(zones), decided)
 
 
-def test_tightening_keeps_decided_flags_and_drops_only_pending_ones(zones, tmp_path):
+def test_tightening_keeps_reviewed_flags_and_drops_only_untouched_ones(zones, tmp_path):
     run_detect(zones, "--detector-config", short_config(tmp_path))
     (still_found,) = read_flags_by_fid(zones).index
     run_detect(zones, "--detector-config", long_config(tmp_path))
     decided_fid = read_flags_by_fid(zones).index.drop(still_found)[0]
-    decide(zones, [decided_fid], "real")
+    act_on(zones, [decided_fid])
 
     run_detect(zones, "--detector-config", short_config(tmp_path))
     after = read_flags_by_fid(zones)
     assert set(after.index) == {still_found, decided_fid}
-    assert after.loc[decided_fid, ["decision", "annotator"]].tolist() == ["real", "ann"]
-    assert after.loc[still_found, "decision"] == "pending"
+    assert after.loc[decided_fid, ["reviewed", "annotator"]].tolist() == [True, "ann"]
+    assert not after.loc[still_found, "reviewed"]
 
 
 def test_correcting_the_labels_never_changes_what_a_rerun_finds(
@@ -352,7 +355,7 @@ def test_a_disabled_detector_keeps_its_pending_flags(zones, tmp_path):
     pd.testing.assert_frame_equal(read_flags_by_fid(zones), before)
 
 
-def test_a_pending_flag_with_a_decided_flags_key_is_removed(zones, tmp_path):
+def test_an_untouched_flag_with_a_reviewed_flags_key_is_removed(zones, tmp_path):
     # Two flags with one key, as an older run or a manual edit could leave.
     # The pending one comes first.
     run_detect(zones, "--detector-config", short_config(tmp_path))
@@ -360,7 +363,7 @@ def test_a_pending_flag_with_a_decided_flags_key_is_removed(zones, tmp_path):
     copy = read_flags(zones)
     pyogrio.write_dataframe(copy, gpkg(zones), layer="flags", append=True)
     decided_fid = read_flags_by_fid(zones).index.drop(pending_fid)[0]
-    decide(zones, [decided_fid], "real")
+    act_on(zones, [decided_fid])
 
     run_detect(zones, "--detector-config", short_config(tmp_path))
     assert read_flags_by_fid(zones).index.tolist() == [decided_fid]

@@ -17,22 +17,24 @@ Into each version, given its old package:
    ``PACKAGE_VERSION``. A package newer than the code is refused.
 2. Compares its ``raw_labels`` with the rebuilt one by ``raw_id`` and exact
    geometry, and refuses the zone on any difference.
-3. Leaves out the ``proposed`` rows no annotator saved and no decided flag
+3. Leaves out the ``proposed`` rows no annotator saved and no reviewed flag
    names, and checks the other labels and the tiles with
    ``migration_checks``. A problem refuses the zone, a warning is listed. A
    single ``kept`` row whose geometry differs from its raw road gets the raw
    geometry back.
 4. Writes the labels into the staged package with their fids, copies the
-   tiles' ``reviewed``, ``note`` and ``annotator``, and writes its decided
-   flags with their fids.
+   tiles' ``reviewed``, ``note`` and ``annotator``, and writes its reviewed
+   flags with their fids. Up to version 3 a flag held a ``decision``:
+   ``real`` and ``not_defect`` become reviewed, ``pending`` and
+   ``needs_qgis`` do not.
 
 Then it runs the detectors on each staged version. ``detect`` never changes a
-decided flag and adds no flag with a key one already has, so a decided flag
-the run finds again stays as it was. A decided flag whose key the run did not
+reviewed flag and adds no flag with a key one already has, so a reviewed flag
+the run finds again stays as it was. A reviewed flag whose key the run did not
 find is dropped and listed. The flags that stay get their review logs back,
 which still name the right label rows because the label fids are kept, so
-undo in the review core works on them. Pending flags are never carried over:
-the run regenerates them.
+Undo fix in the review core works on them. Flags not reviewed are never
+carried over: the run regenerates them.
 
 It never writes the old package. The CLI moves the staged folder into
 ``--out`` once every zone is free of problems.
@@ -59,10 +61,10 @@ from sentinel2data.cleaning.contract import (
     LABEL_BASES,
     LABELS_LAYER,
     PACKAGE_VERSION,
-    PENDING,
     PROPOSAL_ROWS_LAYER,
     RAW_LABELS_LAYER,
     TILES_LAYER,
+    is_reviewed,
 )
 from sentinel2data.cleaning.detect import detect_zone, find_packaged_zones
 from sentinel2data.cleaning.detectors import DetectorConfig
@@ -83,7 +85,7 @@ from sentinel2data.cleaning.review import ensure_review_tables
 TILE_WORK_FIELDS = ("reviewed", "note", "annotator")
 # The column of ``OldPackage.labels`` and ``flags`` that holds each row's geometry blob.
 GEOMETRY = "__geometry__"
-# The review core's logs of what each decision did to labels, by ``flag_fid``.
+# The review core's logs of what each flag's fix did to labels, by ``flag_fid``.
 REVIEW_LOGS = (FLAG_DELETIONS_LAYER, PROPOSAL_ROWS_LAYER, CONNECTOR_VERTICES_LAYER)
 
 
@@ -108,9 +110,8 @@ class OldPackage:
     # Review log table -> its rows, for the ones the package has.
     logs: dict[str, pd.DataFrame] = field(default_factory=dict)
 
-    def decided_flags(self) -> pd.DataFrame:
-        decision = self.flags["decision"]
-        return self.flags.loc[decision.notna() & decision.ne(PENDING)]
+    def reviewed_flags(self) -> pd.DataFrame:
+        return self.flags.loc[is_reviewed(self.flags)]
 
 
 @dataclass(frozen=True)
@@ -290,11 +291,23 @@ def _flat_flag_key(key):
     return f"{FLAT_RENAMES.get(detector, detector)}:{rest}"
 
 
+# v3 flag ``decision`` -> v4 ``reviewed``. ``pending`` is not reviewed too.
+V3_REVIEWED = {"real": True, "not_defect": True, "needs_qgis": False}
+
+
 def _v3_to_v4(package: OldPackage) -> StepResult:
-    """Nothing to translate yet. Version 4 renames ``basemap`` to
-    ``label_base``, but the folder's file and the ``package_metadata`` column
-    are written fresh by the rebuild: ``_old_label_base`` reads the old file."""
-    return StepResult()
+    """Turn each flag's ``decision`` into ``reviewed``, listing each decided
+    flag's new value with its fids. The annotator stays.
+
+    Version 4 also renames ``basemap`` to ``label_base``, but the folder's
+    file and the ``package_metadata`` column are written fresh by the
+    rebuild: ``_old_label_base`` reads the old file."""
+    flags = package.flags
+    decision = flags.pop("decision")
+    names = {d: "reviewed" if r else "not reviewed" for d, r in V3_REVIEWED.items()}
+    translations = _renamed("flag decision", decision, names, "flag")
+    flags["reviewed"] = decision.map(V3_REVIEWED).fillna(False).astype(bool)
+    return StepResult(translations)
 
 
 # Package version -> the step that translates a package of that version to the next.
@@ -366,9 +379,9 @@ class VersionMigration:
         lines += [f"translated {t}" for t in self.translations]
         lines += [f"warning: {w}" for w in self.warnings]
         if self.carried_flags:
-            lines.append(f"carried over {self.carried_flags} decided flag(s)")
+            lines.append(f"carried over {self.carried_flags} reviewed flag(s)")
         if self.dropped_flags:
-            lines.append(f"dropped {len(self.dropped_flags)} decided flag(s): {'; '.join(self.dropped_flags)}")
+            lines.append(f"dropped {len(self.dropped_flags)} reviewed flag(s): {'; '.join(self.dropped_flags)}")
         return lines
 
 
@@ -459,7 +472,7 @@ def migrate_zone(
 ) -> ZoneMigration:
     """Build ``zone`` into ``staging_dir`` on ``old``'s road label base and carry each
     of ``old``'s versions into its own, then run the detectors on every
-    version and keep the carried decided flags the run found again. ``build``
+    version and keep the carried reviewed flags the run found again. ``build``
     holds the ``package_zone`` inputs. A problem in the carry-over stops the
     migration before the detector runs; writing the review logs after them
     can add one too. A migration with problems must not have its staged
@@ -506,11 +519,11 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: VersionMigration, fla
     migration.problems += _raw_mismatch(old_gpkg, new_gpkg)
 
     old_labels = package.labels
-    # A decided flag keeps its proposed row, saved or not: needs_qgis leaves it unsaved.
-    decided_proposals = {int(fid) for fid in package.decided_flags()["proposal_fid"].dropna()}
+    # A reviewed flag keeps its proposed row, saved or not: Mark reviewed leaves it unsaved.
+    reviewed_proposals = {int(fid) for fid in package.reviewed_flags()["proposal_fid"].dropna()}
     unsaved_proposals = [
         fid for fid, status, annotator in zip(old_labels.index, old_labels["status"], old_labels["annotator"])
-        if status == "proposed" and _missing(annotator) and int(fid) not in decided_proposals
+        if status == "proposed" and _missing(annotator) and int(fid) not in reviewed_proposals
     ]
     labels = old_labels.drop(index=unsaved_proposals)
     # Checked against the old raw labels: the ones the annotator edited.
@@ -522,16 +535,16 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: VersionMigration, fla
     migration.summary = summarise_labels(labels)
     migration.problems += _write_rows(new_gpkg, LABELS_LAYER, labels, last_fid=package.last_label_fid)
     _write_tiles(new_gpkg, package.tiles)
-    migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.decided_flags())
+    migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.reviewed_flags())
     return package
 
 
 def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionMigration):
-    """Drop and list each carried decided flag whose key the detector run did
+    """Drop and list each carried reviewed flag whose key the detector run did
     not find, with its proposed row if no one saved it, and give the others
     their review logs back."""
-    decided = package.decided_flags()
-    not_found = decided[~decided["flag_key"].isin(list(found_keys))]
+    reviewed = package.reviewed_flags()
+    not_found = reviewed[~reviewed["flag_key"].isin(list(found_keys))]
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
         con.executemany(f'DELETE FROM "{FLAGS_LAYER}" WHERE fid = ?', [(int(fid),) for fid in not_found.index])
@@ -540,11 +553,8 @@ def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionM
             [(int(fid),) for fid in not_found["proposal_fid"] if not _missing(fid)],
         )
         ensure_review_tables(con)
-    migration.dropped_flags = [
-        f"fid {fid} {flag_type} {decision}"
-        for fid, flag_type, decision in zip(not_found.index, not_found["type"], not_found["decision"])
-    ]
-    carried = decided.index.difference(not_found.index)
+    migration.dropped_flags = [f"fid {fid} {flag_type}" for fid, flag_type in zip(not_found.index, not_found["type"])]
+    carried = reviewed.index.difference(not_found.index)
     migration.carried_flags = len(carried)
     for table, rows in package.logs.items():
         migration.problems += _write_rows(gpkg, table, rows.loc[rows["flag_fid"].isin(list(carried))])
@@ -579,7 +589,8 @@ def _read_old(gpkg, version) -> OldPackage:
         logs = {table: _read_table(con, table) for table in REVIEW_LOGS if table in tables}
         # GeoPackage fids only grow: sqlite_sequence holds the largest one ever used.
         sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (LABELS_LAYER,)).fetchone()
-    for column in ("flag_key", "type", "decision", "annotator", "proposal_fid"):
+    review_column = "decision" if version < 4 else "reviewed"
+    for column in ("flag_key", "type", review_column, "annotator", "proposal_fid"):
         if column not in flags:
             flags[column] = pd.Series(pd.NA, index=flags.index, dtype="object")
     last_fid = max([int(fid) for fid in labels.index] + [int(sequence[0]) if sequence else 0], default=0)

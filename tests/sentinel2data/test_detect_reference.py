@@ -34,7 +34,7 @@ from tests.sentinel2data.synthetic_zone import (
 from tests.sentinel2data.test_build_zones import version_gpkg, zone_dir
 from tests.sentinel2data.test_detect import (
     DEFAULT_CONFIG,
-    decide,
+    act_on,
     gpkg,
     raw_id_of,
     read_flags,
@@ -121,10 +121,10 @@ def test_an_overture_road_with_no_label_gets_one_additional_reference_road_flag(
     assert flag["flag_key"].startswith("reference:additional_reference_road:@")
     assert flag.geometry.geom_type == "Polygon"
     assert flag.geometry.covers(LONG_ROAD)
-    assert (flag["detector"], flag["source"], flag["decision"]) == (
+    assert (flag["detector"], flag["source"], bool(flag["reviewed"])) == (
         "reference",
         "reference",
-        "pending",
+        False,
     )
 
 
@@ -266,7 +266,7 @@ def test_rerunning_keeps_flags_and_keeps_decided_ones(
     detect_overture(zones, tmp_path, roads)
     pd.testing.assert_frame_equal(read_flags_by_fid(zones), first)
 
-    decide(zones, first.index[first["type"] == "additional_reference_road"], "real")
+    act_on(zones, first.index[first["type"] == "additional_reference_road"])
     decided = read_flags_by_fid(zones)
     defaults = default_missing_classes()
     detect_overture(

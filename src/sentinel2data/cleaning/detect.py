@@ -1,10 +1,10 @@
 """Detector runner: run every enabled detector over a zone GeoPackage and write
 its flags back into it.
 
-A run merges its flags into the ones already there by ``flag_key``: decided
-flags never change, pending flags found again stay put, pending flags not found
-again go, and new flags are added as pending. A proposal's ``proposed`` label
-row is written and removed with its flag. Each run is recorded with its full
+A run merges its flags into the ones already there by ``flag_key``: reviewed
+or acted-on flags never change, untouched flags found again stay put,
+untouched flags not found again go, and new flags are added not reviewed. A
+proposal's ``proposed`` label row is written and removed with its flag. Each run is recorded with its full
 config in ``detector_runs``.
 
 A run sees one version of a zone, ``<zone>/<label_base>/``, and knows nothing of
@@ -30,7 +30,6 @@ from sentinel2data.cleaning.contract import (
     FLAGS_LAYER,
     LABEL_BASES,
     LABELS_LAYER,
-    PENDING,
     RAW_LABELS_LAYER,
     REFERENCE_LAYER,
     TILES_LAYER,
@@ -197,7 +196,7 @@ def _as_flag_rows(found: pd.DataFrame, crs) -> gpd.GeoDataFrame:
             for name, dtype in FLAG_FIELDS.items()
         }
     ).astype(FLAG_FIELDS)
-    rows["decision"] = PENDING
+    rows["reviewed"] = False
     return gpd.GeoDataFrame(
         rows, geometry=gpd.GeoSeries(found.geometry.values, crs=crs)
     )
@@ -210,13 +209,14 @@ def _merge_flags(
 
     ``proposals`` holds each found flag's proposed road, or None.
 
-    Only pending detector output from ``detectors`` is replaceable: a pending
-    flag no one saved, whose ``proposed`` row, if it has one, no one saved
-    either. A replaceable flag found again with the same proposal stays as it
-    is, fid included; any other replaceable flag is deleted with its
-    ``proposed`` row. A found flag whose key no remaining flag has is appended
-    as pending, after its proposal is written to labels. Every other flag,
-    decided or saved by someone, is never touched.
+    Only untouched detector output from ``detectors`` is replaceable: a flag
+    not reviewed that no one acted on or saved, whose ``proposed`` row, if it
+    has one, no one saved either. A replaceable flag found again with the
+    same proposal stays as it is, fid included; any other replaceable flag is
+    deleted with its ``proposed`` row. A found flag whose key no remaining
+    flag has is appended not reviewed, after its proposal is written to
+    labels. Every other flag, reviewed, acted on or saved by someone, is
+    never touched.
     """
     existing = pyogrio.read_dataframe(
         gpkg, layer=FLAGS_LAYER, read_geometry=False, fid_as_index=True

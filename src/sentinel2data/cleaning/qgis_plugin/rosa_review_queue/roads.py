@@ -3,7 +3,7 @@ click, then mark a picked piece kept or deleted.
 
 Every change goes into QGIS's edit buffer as one undo step, like an edit made
 with QGIS's own tools, so Ctrl+Z undoes it and the panel saves it before its
-next decision. The review service never sees these edits until they are saved.
+next action. The review service never sees these edits until they are saved.
 """
 
 import math

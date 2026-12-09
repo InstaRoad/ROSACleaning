@@ -88,15 +88,18 @@ FLAG_TYPES = (
 )
 # Where a flag's evidence comes from: the labels alone, or the reference source.
 FLAG_SOURCES = ("labels", "reference")
-PENDING = "pending"
-FLAG_DECISIONS = (PENDING, "real", "not_defect", "needs_qgis")
 
+
+def is_reviewed(flags):
+    """Per flag row, whether it is ``reviewed``, an empty value read as not."""
+    return flags["reviewed"].astype("boolean").fillna(False).astype(bool)
 
 
 def is_pending_detector_output(flags):
-    """Per flag row, whether it is pending detector output: ``pending`` and not
-    saved by anyone. QGIS stamps ``annotator`` whenever someone saves a row."""
-    return flags["decision"].eq(PENDING).fillna(False).astype(bool) & flags["annotator"].isna()
+    """Per flag row, whether it is untouched detector output: not reviewed and
+    not saved by anyone. Every review action, and QGIS whenever someone saves
+    a row, stamps ``annotator``."""
+    return ~is_reviewed(flags) & flags["annotator"].isna()
 
 
 # Field -> pandas dtype, in layer order.
@@ -109,7 +112,7 @@ FLAG_FIELDS = {
     "source": "string",
     "raw_ids": "string",  # comma-separated raw_id values involved
     "proposal_fid": "Int64",  # fid of the flag's ``proposed`` row in labels, if it is a proposal
-    "decision": "string",
+    "reviewed": "boolean",  # the annotator has seen the flag and acted on it
     "annotator": "string",
 }
 

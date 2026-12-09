@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from contextlib import closing
 from pathlib import Path
 
+import pandas as pd
 import pyogrio
 import pytest
 import shapely
@@ -27,7 +28,7 @@ from typer.testing import CliRunner
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.detect import detect_zone
 from sentinel2data.cleaning.detectors import DetectorConfig
-from sentinel2data.cleaning.review import decide_flag
+from sentinel2data.cleaning.review import apply_fix, reject, undo_fix
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import (
     TEST_ZONE,
@@ -77,12 +78,31 @@ def make_flat(zone_folder: Path, gpkg: Path) -> Path:
 
 def drop_label_base(gpkg: Path) -> Path:
     """Turn a CDNGI version into a package from before the road label base choice: no
-    road label base in package_metadata and no added_road_classes table."""
+    road label base in package_metadata, no added_road_classes table, and
+    flags with a ``decision`` (see ``to_decisions``)."""
+    to_decisions(gpkg)
     with connect(gpkg) as con, con:
         con.execute("ALTER TABLE package_metadata DROP COLUMN label_base")
         con.execute('DROP TABLE "added_road_classes"')
         for table in ("gpkg_contents", "gpkg_ogr_contents"):
             con.execute(f"DELETE FROM {table} WHERE table_name = 'added_road_classes'")
+    set_version(gpkg, 3)
+    return gpkg
+
+
+def to_decisions(gpkg: Path) -> Path:
+    """Give the flags version 3's ``decision`` in place of ``reviewed``, as
+    the version 3 review core left them: ``not_defect`` on a rejected
+    proposal, ``real`` on any other reviewed flag, else ``pending``."""
+    with connect(gpkg) as con, con:
+        con.execute("ALTER TABLE flags ADD COLUMN decision TEXT")
+        con.execute("UPDATE flags SET decision = CASE WHEN reviewed THEN 'real' ELSE 'pending' END")
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'proposal_rows'").fetchone():
+            con.execute(
+                "UPDATE flags SET decision = 'not_defect' "
+                "WHERE fid IN (SELECT flag_fid FROM proposal_rows WHERE removed = 1)"
+            )
+        con.execute("ALTER TABLE flags DROP COLUMN reviewed")
     return gpkg
 
 
@@ -247,11 +267,11 @@ def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_rea
     assert not tiles.drop(index=1)["reviewed"].astype(bool).any()
 
     flags = pyogrio.read_dataframe(gpkg, layer="flags", read_geometry=False)
-    assert (flags["decision"] == "pending").all() and flags["annotator"].isna().all()
+    assert not flags["reviewed"].any() and flags["annotator"].isna().all()
     assert "phantom?" not in set(flags["type"])
 
     # The summary: one entry per raw_id, the split with its piece statuses,
-    # the translations, and the dropped decided flag.
+    # the translations, and the dropped reviewed flag.
     assert "split 1" in result.output and "raw_id 3: deleted, kept" in result.output
     assert "added 1" in result.output and "deleted 1" in result.output and "modified 1" in result.output
     # v1 -> v2, then v2 -> v3, then v3 -> v4.
@@ -262,7 +282,7 @@ def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_rea
         f"reason additional_overture_road -> additional_reference_road (1 row: fid {fids['added']})" in result.output
     )
     assert "flag type missing_overture_road -> missing_reference_road (1 flag, keys rewritten: fid" in result.output
-    assert "dropped" in result.output and "missing_reference_road real" in result.output
+    assert "dropped" in result.output and "missing_reference_road" in result.output.split("dropped")[1]
     # The shared zone had no old copy, so it is a fresh build.
     assert new_gpkg(out / SHARED_DIR).is_file()
     assert "fresh build" in result.output
@@ -720,7 +740,7 @@ def test_a_v2_package_has_its_reasons_and_flag_types_renamed_and_each_rename_lis
             f"(1 flag, keys rewritten: fid {flag})"
         ),
         # The base config runs no invalid_car detector, so the flag is not found again.
-        f"dropped 1 decided flag(s): fid {flag} invalid_car_reference_road real",
+        f"dropped 1 reviewed flag(s): fid {flag} invalid_car_reference_road",
     ):
         assert line in result.output, result.output
 
@@ -819,7 +839,7 @@ def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
     """An old flat folder holding B's train zone as a v1 package in which the
     annotator decided detect's ``missing_reference_road`` flag ``real``,
     deleting the Street's rows. Returns the folder, the detector config, the
-    flag's fid and v2 key, and the label fids the decision deleted."""
+    flag's fid and v2 key, and the label fids the fix deleted."""
     config = overture_detector_config(tmp_path, shared_synthetic_zone)
     old = tmp_path / "old"
     (old / TRAIN_ZONE).mkdir(parents=True)
@@ -827,7 +847,7 @@ def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
     detect_zone(gpkg, DetectorConfig.load(config))
     flags = read_flags(gpkg)
     (fid,) = flags.index[flags["type"] == "missing_reference_road"]
-    deleted = decide_flag(gpkg, int(fid), "real", annotator="ann")
+    deleted = apply_fix(gpkg, int(fid), annotator="ann")
     assert deleted
     drop_label_base(gpkg)
     make_v1(gpkg)
@@ -836,7 +856,7 @@ def reviewed_v1_old(shared_synthetic_zone, packaged, tmp_path):
     return old, config, int(fid), flags.at[fid, "flag_key"], list(deleted)
 
 
-def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still_be_undone(
+def test_a_real_v1_flag_the_rebuild_finds_again_is_carried_over_reviewed_and_can_still_be_undone(
     shared_synthetic_zone, baseline, reviewed_v1_old, tmp_path
 ):
     old, config, fid, key, deleted = reviewed_v1_old
@@ -849,8 +869,8 @@ def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still
     flags = read_flags(gpkg)
     flag = flags[flags["flag_key"] == key]
     assert flag.index.tolist() == [fid]
-    assert (flag.at[fid, "type"], flag.at[fid, "decision"], flag.at[fid, "annotator"]) == (
-        "missing_reference_road", "real", "ann",
+    assert (flag.at[fid, "type"], bool(flag.at[fid, "reviewed"]), flag.at[fid, "annotator"]) == (
+        "missing_reference_road", True, "ann",
     )
     assert (flag.at[fid, "detector"], flag.at[fid, "source"]) == ("reference", "reference")
     assert f"translated flag detector overture -> reference (1 flag, keys rewritten: fid {fid})" in result.output
@@ -861,14 +881,14 @@ def test_a_decided_v1_flag_the_rebuild_finds_again_is_carried_over_and_can_still
     assert set(labels.loc[deleted, "reason"]) == {"missing_reference_road"}
     assert "dropped" not in result.output
 
-    # Undo in the review core puts the Street's rows back.
-    decide_flag(gpkg, fid, "not_defect", annotator="ann")
+    # Undo fix in the review core puts the Street's rows back.
+    undo_fix(gpkg, fid, annotator="ann")
     labels = read_labels(gpkg)
     assert set(labels.loc[deleted, "status"]) == {"kept"}
     assert labels.loc[deleted, "reason"].isna().all()
 
 
-def test_a_decided_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_listed(
+def test_a_reviewed_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_listed(
     shared_synthetic_zone, baseline, reviewed_v1_old, tmp_path
 ):
     old, config, found_fid, _, _ = reviewed_v1_old
@@ -887,25 +907,26 @@ def test_a_decided_flag_the_rebuild_no_longer_finds_is_dropped_with_its_log_and_
     gpkg = new_gpkg(out / TRAIN_DIR)
     flags = read_flags(gpkg)
     assert "stub:stub:999@370300,6249300" not in set(flags["flag_key"])
-    assert flags.at[found_fid, "decision"] == "real"
+    assert bool(flags.at[found_fid, "reviewed"])
     assert deletion_log(gpkg, gone_fid) == []
-    assert f"dropped 1 decided flag(s): fid {gone_fid} stub real" in result.output
-    assert "carried over 1 decided flag(s)" in result.output
+    assert f"dropped 1 reviewed flag(s): fid {gone_fid} stub" in result.output
+    assert "carried over 1 reviewed flag(s)" in result.output
 
 
-def test_decided_v1_gap_proposals_are_carried_over_and_their_decisions_can_still_be_undone(
+def test_accepted_and_rejected_v1_gap_proposals_are_carried_over_and_can_still_be_undone(
     shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
 ):
     old = tmp_path / "old"
     (old / TRAIN_ZONE).mkdir(parents=True)
     old_gpkg = Path(shutil.copy(gpkg_path_of(packaged), gpkg_in(old / TRAIN_ZONE)))
     detect_zone(old_gpkg, DetectorConfig.load(detector_config))
-    drop_label_base(old_gpkg)
     flags = read_flags(old_gpkg)
     accepted, rejected = flags.index[flags["proposal_fid"].notna()][:2]
     accepted_row, rejected_row = (int(flags.at[f, "proposal_fid"]) for f in (accepted, rejected))
-    decide_flag(old_gpkg, int(accepted), "real", annotator="ann")
-    decide_flag(old_gpkg, int(rejected), "not_defect", annotator="ann")
+    apply_fix(old_gpkg, int(accepted), annotator="ann")
+    reject(old_gpkg, int(rejected), annotator="ann")
+    drop_label_base(old_gpkg)
+    assert read_flags(old_gpkg).loc[[accepted, rejected], "decision"].tolist() == ["real", "not_defect"]
     make_v1(old_gpkg)
     with connect(old_gpkg) as con, con:
         for fid, before in con.execute("SELECT fid, before FROM proposal_rows").fetchall():
@@ -918,20 +939,20 @@ def test_decided_v1_gap_proposals_are_carried_over_and_their_decisions_can_still
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     carried = read_flags(gpkg).loc[[accepted, rejected]]
-    assert carried["decision"].tolist() == ["real", "not_defect"]
-    assert "carried over 2 decided flag(s)" in result.output
+    assert carried["reviewed"].tolist() == [True, True]
+    assert "carried over 2 reviewed flag(s)" in result.output
     labels = read_labels(gpkg)
     assert labels.at[accepted_row, "status"] == "added" and rejected_row not in labels.index
 
-    # Undo puts the accepted connector back to proposed and the rejected one back.
-    decide_flag(gpkg, int(accepted), "needs_qgis", annotator="ann")
-    decide_flag(gpkg, int(rejected), "needs_qgis", annotator="ann")
+    # Undo fix puts the accepted connector back to proposed and the rejected one back.
+    undo_fix(gpkg, int(accepted), annotator="ann")
+    undo_fix(gpkg, int(rejected), annotator="ann")
     labels = read_labels(gpkg)
     assert labels.at[accepted_row, "status"] == "proposed"
     assert labels.at[rejected_row, "status"] == "proposed"
 
 
-def test_a_gap_proposal_decided_needs_qgis_keeps_its_proposed_row(
+def test_a_gap_proposal_marked_needs_qgis_is_not_carried_and_the_rebuild_proposes_it_again(
     shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
 ):
     old = tmp_path / "old"
@@ -941,18 +962,21 @@ def test_a_gap_proposal_decided_needs_qgis_keeps_its_proposed_row(
     drop_label_base(old_gpkg)
     flags = read_flags(old_gpkg)
     fid = flags.index[flags["proposal_fid"].notna()][0]
-    row = int(flags.at[fid, "proposal_fid"])
-    # needs_qgis leaves the proposed row as detect wrote it, with no annotator.
-    decide_flag(old_gpkg, int(fid), "needs_qgis", annotator="ann")
+    key = flags.at[fid, "flag_key"]
+    # needs_qgis left the proposed row as detect wrote it, with no annotator.
+    with connect(old_gpkg) as con, con:
+        con.execute("UPDATE flags SET decision = 'needs_qgis', annotator = 'ann' WHERE fid = ?", (int(fid),))
     out = tmp_path / "out"
 
-    run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     gpkg = new_gpkg(out / TRAIN_DIR)
-    assert read_flags(gpkg).at[fid, "decision"] == "needs_qgis"
-    assert read_labels(gpkg).at[row, "status"] == "proposed"
-    decide_flag(gpkg, int(fid), "real", annotator="ann")
-    assert read_labels(gpkg).at[row, "status"] == "added"
+    flags = read_flags(gpkg)
+    (again,) = flags.index[flags["flag_key"] == key]
+    assert (bool(flags.at[again, "reviewed"]), flags.at[again, "annotator"]) == (False, None)
+    assert read_labels(gpkg).at[int(flags.at[again, "proposal_fid"]), "status"] == "proposed"
+    assert f"translated flag decision needs_qgis -> not reviewed (1 flag: fid {fid})" in result.output
+    assert "carried over" not in result.output
 
 
 # --- the road label base versions ----------------------------------------------------
@@ -974,7 +998,7 @@ def test_a_flat_packages_work_lands_in_the_cdngi_version_and_the_overture_versio
     assert overture.loc[overture["status"] != "proposed", "raw_id"].tolist() == fresh["raw_id"].tolist()
     assert set(overture["status"]) <= {"kept", "proposed"} and overture["annotator"].isna().all()
     overture_flags = read_flags(new_gpkg(folder, "overture"))
-    assert len(overture_flags) and (overture_flags["decision"] == "pending").all()
+    assert len(overture_flags) and not overture_flags["reviewed"].any()
     assert f"{TRAIN_DIR.as_posix()}:\n  road label base cdngi\n  cdngi: migrated from package version 1" in result.output
     assert "  overture: fresh build (no old work)" in result.output
 
@@ -999,10 +1023,11 @@ def test_a_flat_urban_zone_keeps_cdngi_as_its_label_base(shared_synthetic_zone, 
 def make_v3(folder: Path) -> Path:
     """Turn a zone folder from today's packager into package version 3,
     undoing each version 4 change: the ``label_base`` file and metadata
-    column are named ``basemap`` again."""
+    column are named ``basemap`` again, and flags hold a ``decision`` (see
+    ``to_decisions``)."""
     (folder / "label_base").rename(folder / "basemap")
     for label_base in ("cdngi", "overture"):
-        gpkg = new_gpkg(folder, label_base)
+        gpkg = to_decisions(new_gpkg(folder, label_base))
         with connect(gpkg) as con, con:
             con.execute("ALTER TABLE package_metadata RENAME COLUMN label_base TO basemap")
         set_version(gpkg, 3)
@@ -1058,3 +1083,39 @@ def test_a_v3_zone_folder_with_no_basemap_file_is_refused(
     assert result.exit_code == 1
     assert f"Refused {TRAIN_DIR.as_posix()}: " in result.output and "no basemap file" in result.output
     assert_only_shared_zone_written(out)
+
+
+def test_a_v3_flags_decision_becomes_reviewed_and_keeps_its_annotator(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
+    old_gpkg = new_gpkg(folder)
+    detect_zone(old_gpkg, DetectorConfig.load(detector_config))
+    make_v3(folder)
+    flags = read_flags(old_gpkg)
+    real, not_defect, needs_qgis = (int(f) for f in flags.index[flags["proposal_fid"].isna()][:3])
+    pending = int(flags.index[flags["proposal_fid"].notna()][0])
+    keys = flags["flag_key"]
+    with connect(old_gpkg) as con, con:
+        for fid, decision in ((real, "real"), (not_defect, "not_defect"), (needs_qgis, "needs_qgis")):
+            con.execute("UPDATE flags SET decision = ?, annotator = 'ann' WHERE fid = ?", (decision, fid))
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+
+    flags = read_flags(new_gpkg(out / TRAIN_DIR))
+    assert "decision" not in flags.columns
+    for fid in (real, not_defect):
+        assert (bool(flags.at[fid, "reviewed"]), flags.at[fid, "annotator"]) == (True, "ann")
+    # Not reviewed: regenerated by the rebuild's detect, as detector output.
+    for fid in (needs_qgis, pending):
+        (again,) = flags.index[flags["flag_key"] == keys[fid]]
+        assert not flags.at[again, "reviewed"] and pd.isna(flags.at[again, "annotator"])
+    for line in (
+        f"translated flag decision real -> reviewed (1 flag: fid {real})",
+        f"translated flag decision not_defect -> reviewed (1 flag: fid {not_defect})",
+        f"translated flag decision needs_qgis -> not reviewed (1 flag: fid {needs_qgis})",
+        "carried over 2 reviewed flag(s)",
+    ):
+        assert line in result.output, result.output

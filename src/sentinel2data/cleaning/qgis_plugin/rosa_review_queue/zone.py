@@ -64,7 +64,7 @@ class HandEditsNotSaved(Exception):
 
     def __init__(self, layer, errors):
         super().__init__(
-            f"Your unsaved edits on {layer} could not be saved, so the decision was "
+            f"Your unsaved edits on {layer} could not be saved, so the action was "
             "not written:\n" + "\n".join(errors)
         )
 

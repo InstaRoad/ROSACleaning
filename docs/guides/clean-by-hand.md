@@ -14,7 +14,7 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 
 | Layer | What it is | How it is drawn |
 | --- | --- | --- |
-| **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid, its type, then its decision once it has one, for example `#12 stub · real`. The fid is the number the review panel names the flag by. |
+| **Flags (points)** | Point flags from the detectors: `gap`, `stub`, `duplicate` and `crossing`. | Each type has its own colour and marker. `gap` is a pink diamond, `stub` a red circle, `duplicate` a purple square and `crossing` a brown triangle. Each flag is labelled with its fid and its type, then `reviewed` once someone has reviewed it, for example `#12 stub · reviewed`. The fid is the number the review panel names the flag by. |
 | **Flags (areas)** | Area flags from the reference source: `additional_reference_road`, `missing_reference_road` and `invalid_car_reference_road`. | `additional_reference_road` is a red box, `missing_reference_road` a purple box and `invalid_car_reference_road` a brown box, each with a light fill. |
 | **Labels** | The layer you edit. One row per road. | Coloured by `status`. `kept` is blue, `modified` orange and `added` green. `deleted` is a grey dashed line. `proposed` is a magenta dashed line. |
 | **Raw labels** | The frozen raw labels from your road label base, CDNGI or Overture. Read-only. | A wide yellow line under the labels. Where a label still matches its raw label, you see a blue line with a yellow casing. |
@@ -24,7 +24,7 @@ The **Layers** panel lists the layers of the zone project. If you cannot see the
 | **Sentinel-2 false colour** | The same image with NIR shown as red. | Hidden at start. Vegetation is red. Roads, bare ground and buildings are not. |
 | **NGI aerial** | The reference imagery, a high-resolution aerial image loaded from the internet. | Visible at start. Needs a network connection. |
 
-A flag decided `real` or `not_defect` turns grey. A `needs_qgis` flag keeps its colour, because it still needs work in QGIS.
+A reviewed flag turns grey and faint. A flag no one has reviewed keeps its colour.
 
 !!! note "Screenshot: the Layers panel of a freshly opened zone, with the map showing labels over the NGI aerial and the cyan tile outlines"
 
@@ -239,21 +239,17 @@ Sentinel-2 pixels are 10 m wide, so a narrow road may not show at all. Don't del
 ## Tips and tricks
 
 - **Save often.** Select **Layer > Save Layer Edits** after every few fixes. A crash loses only unsaved edits.
-- **Undo** with ++ctrl+z++. Undo works only back to your last save. The review queue plugin saves your open edits before each decision, so undo cannot reach past the last key you pressed in the panel.
+- **Undo** with ++ctrl+z++. Undo works only back to your last save. The review queue plugin saves your open edits before each action, so undo cannot reach past the last key you pressed in the panel.
 - **Zoom with the mouse wheel and pan by dragging with the middle button.** The **Pan Map** button on the **Map Navigation** toolbar also pans.
 - **Zoom to a road.** Open the attribute table, right-click a row, and select **Zoom to Feature**.
 - **Filter the attribute table.** Click **Show All Features** at the bottom left of the attribute table and select **Advanced Filter (Expression)**. Type an expression such as `"raw_id" = 124` or `"status" = 'deleted'`.
 - **Hide layers that get in the way.** Untick **Raw labels** to see the imagery under a road. Untick **Flags (areas)** when a box hides what you need to see.
 - **Check for a missing reason.** Every `added`, `deleted` or `modified` road needs a `reason`. The form refuses to save one without it, but an edit made outside the form can still leave it empty. Filter the attribute table on `"status" IN ('added', 'deleted', 'modified') AND "reason" IS NULL` to find the rows you missed.
-- **Leave proposals to the plugin.** A magenta dashed line is a proposal. Press `A` or `X` on it in the review queue panel. If you marked it `needs_qgis`, reshape the line with the Vertex tool and set `status = added` and `reason = gap`.
+- **Leave proposals to the plugin.** A magenta dashed line is a proposal. Press `A` or `X` on it in the review queue panel. If the road runs elsewhere, draw it by hand and press `V` on the proposal.
 
-### Work through `needs_qgis` items
+### Find the flags no one has reviewed
 
-In the review queue panel, `Q` marks a flag or proposal as `needs_qgis` when the fix needs drawing. Work through those items after you finish the queue.
-
-1. Find them on the map. A `needs_qgis` flag keeps its colour and its label ends in `· needs_qgis`.
-2. To list them, right-click **Flags (points)** or **Flags (areas)**, open the attribute table, and filter it on `"decision" = 'needs_qgis'`. Right-click a row and select **Zoom to Feature**.
-3. Fix each one with the recipes on this page.
+A flag keeps its colour until someone reviews it. To list the flags left, right-click **Flags (points)** or **Flags (areas)**, open the attribute table, and filter it on `NOT coalesce("reviewed", false)`. Right-click a row and select **Zoom to Feature**. Fix each one with the recipes on this page, then press `V` on it in the review queue panel.
 
 ## Troubleshooting
 
@@ -268,7 +264,7 @@ Some existing roads have a class, such as National Road, that is not in the drop
 
 ### `annotator` is empty, or the panel says your full name is missing
 
-QGIS fills `annotator` with the full name of your computer account. With no full name set, `annotator` stays empty and the review queue panel refuses to write decisions.
+QGIS fills `annotator` with the full name of your computer account. With no full name set, `annotator` stays empty and the review queue panel refuses to write.
 
 1. Set a full name for your account, for example `Jane Doe`. [Setup](setup.md) shows how on Linux and macOS.
 2. Quit QGIS and open it again, so that it reads the new name.

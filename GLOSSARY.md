@@ -100,11 +100,19 @@ An automated, model-agnostic check that flags a suspected defect and proposes a 
 _Avoid_: Checker, rule, triage
 
 **Flag**:
-A marker a detector places at a suspected defect location, possibly involving several roads or none (a missing road). An annotator decides whether it is a real defect. A flag never changes a label by itself.
+A marker a detector places at a suspected defect location, possibly involving several roads or none (a missing road). An annotator looks at it, fixes the labels where needed, and marks it reviewed. A flag never changes a label by itself.
 _Avoid_: Issue, warning, annotation
 
+**Reviewed**:
+Whether an annotator has looked at a flag and is done with it. It carries no verdict on the flag. Apply fix and Reject set it, and Mark reviewed sets or clears it. Whether the flag's fix was applied is a separate fact, read from the review core's logs.
+_Avoid_: Decision, verdict, real, not a defect, needs QGIS
+
+**Apply fix**:
+The review action that makes the change a flag points to: it deletes the road rows a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag names, or accepts a proposal. It marks the flag reviewed. **Undo fix** puts the labels back as they were.
+_Avoid_: Accept (for a deletion), real
+
 **Duplicate**:
-A flag type: a road row that lies within a set distance of one other row over most of its length, provisionally 10 m over 80%. It carries no proposal, because parallel carriageways match it too. Deciding it real deletes the covered row.
+A flag type: a road row that lies within a set distance of one other row over most of its length, provisionally 10 m over 80%. It carries no proposal, because parallel carriageways match it too. Apply fix on it deletes the covered row.
 _Avoid_: Overlap, double
 
 **Unnoded crossing**:
@@ -140,7 +148,7 @@ One run of the detectors over a zone, recorded in the zone GeoPackage with its t
 _Avoid_: Job, pass
 
 **Proposal**:
-A flag that also carries a suggested label revision, which an annotator accepts or rejects: a connector line closing a gap, or the reference road an `additional_reference_road` flag finds missing.
+A flag that also carries a suggested label revision, which an annotator accepts with Apply fix or removes with Reject: a connector line closing a gap, or the reference road an `additional_reference_road` flag finds missing.
 _Avoid_: Suggestion, auto-fix
 
 **Connector**:
@@ -164,11 +172,11 @@ The letter, `A`, `B` or `C`, that stands for an annotator in the repo and in zon
 _Avoid_: Annotator name, initials
 
 **Review queue**:
-The ordered list of detector proposals, flags and kept tiles that an annotator works through one at a time, deciding on each. Anything that needs drawing is passed on to QGIS.
+The ordered list of detector proposals, flags and kept tiles that an annotator works through one at a time, marking each reviewed. A fix that needs drawing is drawn by hand in QGIS.
 _Avoid_: Triage, worklist
 
 **Review core**:
-The review queue's logic in plain Python, with no QGIS dependency. It builds the queue, records decisions and reports progress, and reads and writes only the zone GeoPackage. The QGIS plugin is a thin layer on top.
+The review queue's logic in plain Python, with no QGIS dependency. It builds the queue, writes the annotator's actions and reports progress, and reads and writes only the zone GeoPackage. The QGIS plugin is a thin layer on top.
 _Avoid_: Review backend, queue engine
 
 **Review service**:
@@ -176,7 +184,7 @@ The review core run as a separate process that answers one JSON request per line
 _Avoid_: Review server, review API
 
 **Review position**:
-The queue item an annotator stepped to by going back or forward, stored in the zone GeoPackage so that reopening the zone resumes there. A decision clears it, and the queue then continues at the first item not done.
+The queue item an annotator stepped to by going back or forward, stored in the zone GeoPackage so that reopening the zone resumes there. An action clears it, and the queue then continues at the first item not done.
 _Avoid_: Cursor, bookmark
 
 **Chip**:
@@ -188,7 +196,7 @@ A detector whose flags the review queue and progress leave out, set with `hidden
 _Avoid_: Muted detector, disabled detector (a disabled detector does not run)
 
 **Cleaning spec**:
-The written rules annotators follow when deciding what counts as a defect and how to correct it. It is also the methodology reported in the paper.
+The written rules annotators follow to judge what counts as a defect and how to correct it. It is also the methodology reported in the paper.
 _Avoid_: Guidelines, rules, SOP
 
 **Zone package**:
@@ -196,7 +204,7 @@ The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-
 _Avoid_: Zone bundle, workspace
 
 **Cleaning work**:
-Any change an annotator has made to a zone package since it was packaged, including a decision on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
+Any change an annotator has made to a zone package since it was packaged, including a reviewed flag or any other action on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
 _Avoid_: Edits, progress
 
 **Migration**:
@@ -204,7 +212,7 @@ Rebuilding a zone package with the current code and carrying the old package's c
 _Avoid_: Upgrade
 
 **Pending detector output**:
-The flags and proposals a detector has written that no annotator has decided on or edited. A detector run regenerates them, so repackaging may drop them.
+The flags and proposals a detector has written that no annotator has reviewed, acted on or edited. A detector run regenerates them, so repackaging may drop them.
 _Avoid_: Draft flags, unreviewed work
 
 ## Imagery

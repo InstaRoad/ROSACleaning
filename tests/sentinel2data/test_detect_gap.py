@@ -60,11 +60,11 @@ def test_the_gap_case_gets_one_gap_flag_linked_to_one_proposed_connector(
     at_gap = flags[flags.geometry.distance(ends[0]) <= 25.0]
     assert len(at_gap) == 1
     flag = at_gap.iloc[0]
-    assert (flag["type"], flag["detector"], flag["source"], flag["decision"]) == (
+    assert (flag["type"], flag["detector"], flag["source"], bool(flag["reviewed"])) == (
         "gap",
         "gap",
         "labels",
-        "pending",
+        False,
     )
     assert flag["raw_ids"] == raw_ids_of(zones, roads)
 

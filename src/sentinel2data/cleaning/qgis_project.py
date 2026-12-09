@@ -37,7 +37,6 @@ from rosa_contract import TILE_STATUSES
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
-    FLAG_DECISIONS,
     FLAG_FIELDS,
     FLAG_TYPES,
     FLAGS_LAYER,
@@ -45,7 +44,6 @@ from sentinel2data.cleaning.contract import (
     LABEL_REASONS_LAYER,
     LABEL_STATUSES,
     LABELS_LAYER,
-    PENDING,
     RAW_LABELS_LAYER,
     REFERENCE_LAYER,
     TILES_LAYER,
@@ -80,14 +78,16 @@ FLAG_TYPE_STYLES = {
 }
 assert set(FLAG_TYPE_STYLES) == set(FLAG_TYPES), "every flag type needs a style"
 
-# A flag decided real or not_defect needs nothing more, so it draws grey.
-# needs_qgis keeps its type colour: it is the work left to do in QGIS.
-DECIDED = "decided"
-DECIDED_COLOUR = "150,150,150,160"
-FLAG_STYLE_KEY = f"if(\"decision\" IN ('real', 'not_defect'), '{DECIDED}', \"type\")"
+# A reviewed flag needs nothing more, so it draws grey at low opacity and the
+# flags still to review stand out.
+REVIEWED = "reviewed"
+REVIEWED_COLOUR = "150,150,150,90"
+FLAG_STYLE_KEY = f"if(coalesce(\"reviewed\", false), '{REVIEWED}', \"type\")"
 # Leads with the flag's fid, the number the review panel names it by, so the
 # flag the panel is on can be told apart from others of the same type.
-FLAG_LABEL = "'#' || $id || ' ' || \"type\" || if(\"decision\" = 'pending', '', ' · ' || \"decision\")"
+FLAG_LABEL = (
+    "'#' || $id || ' ' || \"type\" || if(coalesce(\"reviewed\", false), ' · reviewed', '')"
+)
 
 
 # --- XML helpers ------------------------------------------------------------
@@ -172,7 +172,11 @@ def _marker_symbol(parent, name, colour, shape="diamond"):
 def _flag_symbol(geometry, colour, shape):
     if geometry == "Point":
         return lambda s, n: _marker_symbol(s, n, colour, shape)
-    return lambda s, n: _fill_symbol(s, n, colour.rsplit(",", 1)[0] + ",40", colour, 0.8)
+    rgb, alpha = colour.rsplit(",", 1)
+    # The light fill keeps the outline's share of opacity, so a faint
+    # reviewed outline gets a fainter fill.
+    fill = f"{rgb},{40 * int(alpha) // 255}"
+    return lambda s, n: _fill_symbol(s, n, fill, colour, 0.8)
 
 
 def _labels(layer, expression, placement):
@@ -425,14 +429,14 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
         order.append(layer_id)
 
     # Flags: two typed views of one generic-geometry table.
-    # Detectors fill every flag field except the annotator's decision.
+    # Detectors fill every flag field except reviewed, which the annotator sets.
     flag_fields = {name: {"readonly": True} for name in FLAG_FIELDS} | {
         "type": {"widget": _value_map(FLAG_TYPES), "readonly": True},
-        "decision": {"widget": _value_map(FLAG_DECISIONS), "default": (f"'{PENDING}'", False)},
+        "reviewed": {"widget": ("CheckBox", None), "default": ("false", False)},
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
     }
-    # Each layer is styled by type, with a grey class for decided flags, and
-    # every flag is labelled with its type and any decision.
+    # Each layer is styled by type, with a grey class for reviewed flags, and
+    # every flag is labelled with its type and whether it is reviewed.
     for layer_id, name, geometry, label_placement in (
         ("flags_points", "Flags (points)", "Point", 0),  # around the point
         ("flags_areas", "Flags (areas)", "Polygon", 4),  # horizontal, inside the area
@@ -441,7 +445,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
                            source=f"{gpkg_src}|layername={FLAGS_LAYER}|geometrytype={geometry}")
         categories = [(flag_type, _flag_symbol(geometry, colour, shape))
                       for flag_type, (geom, colour, shape) in FLAG_TYPE_STYLES.items() if geom == geometry]
-        categories.append((DECIDED, _flag_symbol(geometry, DECIDED_COLOUR, "circle")))
+        categories.append((REVIEWED, _flag_symbol(geometry, REVIEWED_COLOUR, "circle")))
         _categorized(ml, FLAG_STYLE_KEY, categories)
         _labels(ml, FLAG_LABEL, label_placement)
         _field_config(ml, flag_fields)

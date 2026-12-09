@@ -1,17 +1,29 @@
 """The review service: the JSON-lines layer the QGIS plugin drives the review
-core through, on the train zone GeoPackage after ``detect``."""
+core through, on the train zone GeoPackage after ``detect``.
+
+The annotator's actions on a flag (Apply fix, Reject, Mark reviewed, Undo
+fix) are tested here, at the seam the plugin uses."""
 
 import json
 
+import pandas as pd
 import pytest
+import shapely
 
 from sentinel2data.cleaning import review
 from sentinel2data.cleaning.review_service import handle
-from tests.sentinel2data.test_detect import gpkg, run_detect
+from tests.sentinel2data.test_detect import gpkg, raw_id_of, run_detect, update_in_place
+from tests.sentinel2data.test_geometry_detectors import add_roads, zone_line
 from tests.sentinel2data.test_review import (
+    AREA_DELETING,
+    add_additional_reference_road_flag,
+    add_area_flag,
     assert_same_rows,
     detect_with_stub_hidden,
+    flag_of_type,
+    missing_road_area,
     read,
+    split_dead_end,
 )
 
 
@@ -28,11 +40,33 @@ def ask(zone, op, **args):
     return response
 
 
+def refused(zone, op, **args):
+    """``handle``'s answer to a request it refuses, after checking that the
+    flags and labels are unchanged."""
+    flags, labels = read(zone, "flags"), read(zone, "labels")
+    response = handle({"op": op, "gpkg": str(zone), **args})
+    assert response["ok"] is False, response
+    assert response["error"]
+    assert_same_rows(read(zone, "flags"), flags)
+    assert_same_rows(read(zone, "labels"), labels)
+    return response
+
+
+def reviewed(zone, fid) -> tuple:
+    """Flag ``fid``'s ``reviewed`` and ``annotator`` as stored."""
+    flag = read(zone, "flags").loc[fid]
+    return (
+        bool(flag["reviewed"]),
+        None if pd.isna(flag["annotator"]) else flag["annotator"],
+    )
+
+
 def test_state_gives_the_current_item_its_place_and_the_progress(zone):
     first = review.build_queue(zone)[0]
     state = ask(zone, "state")["state"]
     assert state["item"]["kind"] == first.kind == "proposal"
     assert state["item"]["fid"] == first.fid
+    assert state["item"]["reviewed"] is False
     assert state["item"]["extent"] == list(first.extent)
     assert (state["index"], state["length"]) == (0, len(review.build_queue(zone)))
     p = review.progress(zone)
@@ -40,31 +74,376 @@ def test_state_gives_the_current_item_its_place_and_the_progress(zone):
         "done": 0,
         "total": p.total,
         "remaining": p.total,
-        "flags_decided": 0,
+        "flags_reviewed": 0,
         "flags_total": p.flags_total,
         "tiles_reviewed": 0,
         "tiles_kept": p.tiles_kept,
     }
 
 
-def test_deciding_writes_the_decision_and_moves_on_to_the_next_item(zone):
-    first, second = review.build_queue(zone)[:2]
-    answer = ask(zone, "decide", fid=first.fid, decision="real", annotator="Thandi")
-    flags = read(zone, "flags")
-    assert (flags.loc[first.fid, "decision"], flags.loc[first.fid, "annotator"]) == (
-        "real",
-        "Thandi",
+# Apply fix
+
+
+def test_apply_fix_on_a_stub_deletes_its_row_and_marks_the_flag_reviewed(
+    zone, zones, shared_synthetic_zone
+):
+    stub_road = shared_synthetic_zone.cases["dangling_stub"].geometries[1]
+    stub_raw_id = raw_id_of(zones, stub_road)
+    fid = flag_of_type(zone, "stub").fid
+    before = read(zone, "labels")
+
+    answer = ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    after = read(zone, "labels")
+    assert len(after) == len(before)  # a deletion never removes a row
+    deleted = after[after["status"] == "deleted"]
+    assert deleted["raw_id"].tolist() == [stub_raw_id]
+    assert list(zip(deleted["reason"], deleted["annotator"])) == [("stub", "Thandi")]
+    assert answer["deleted"] == deleted.index.tolist()
+    untouched = after.index != deleted.index[0]
+    assert_same_rows(after[untouched], before[untouched])
+    assert reviewed(zone, fid) == (True, "Thandi")
+    others = read(zone, "flags").drop(index=fid)
+    assert not others["reviewed"].astype(bool).any()
+    assert others["annotator"].isna().all()
+
+
+def test_apply_fix_on_a_duplicate_deletes_only_the_covered_row(
+    zone, zones, shared_synthetic_zone
+):
+    # The first Street is the shorter one, so the other covers it.
+    covered, other = (
+        raw_id_of(zones, g)
+        for g in shared_synthetic_zone.cases["near_duplicate"].geometries
     )
-    assert answer["deleted"] == []
-    assert answer["state"]["item"]["fid"] == second.fid
-    assert answer["state"]["progress"]["flags_decided"] == 1
+    before = read(zone, "labels")
+
+    ask(zone, "apply_fix", fid=flag_of_type(zone, "duplicate").fid, annotator="Thandi")
+
+    after = read(zone, "labels")
+    deleted = after[after["status"] == "deleted"]
+    assert deleted["raw_id"].tolist() == [covered]
+    assert list(zip(deleted["reason"], deleted["annotator"])) == [
+        ("duplicate", "Thandi")
+    ]
+    assert after.loc[after["raw_id"] == other, "status"].tolist() == ["kept"]
+    untouched = after.index != deleted.index[0]
+    assert_same_rows(after[untouched], before[untouched])
+
+
+def test_apply_fix_on_a_duplicate_on_the_longer_row_deletes_that_row(zones):
+    # A 19 m row is too short to be the covered row, so the flag sits on the
+    # 22 m row it lies along, although the short row runs through its middle.
+    long, short = (
+        zone_line((200, 40), (202.2, 40)),
+        zone_line((200.15, 40), (202.05, 40)),
+    )
+    add_roads(zones, long, short)
+    run_detect(zones)
+    zone = gpkg(zones)
+    (fid,) = [
+        f
+        for f, row in read(zone, "flags").iterrows()
+        if row["type"] == "duplicate" and row.geometry.distance(long) < 1e-6
+    ]
+
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    labels = read(zone, "labels")
+    deleted = labels[labels["status"] == "deleted"].geometry
+    assert len(deleted) == 1 and deleted.iloc[0].equals_exact(long, 1e-6)
+
+
+@pytest.mark.parametrize("flag_type", AREA_DELETING)
+def test_apply_fix_on_an_area_flag_deletes_the_rows_it_names_with_its_type_as_reason(
+    zone, zones, shared_synthetic_zone, flag_type
+):
+    (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    fid = add_area_flag(
+        zone, missing_road_area(long, last), [long_id, last_id], flag_type
+    )
+
+    answer = ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    labels = read(zone, "labels")
+    rows = labels[labels["raw_id"].isin([long_id, last_id])]
+    assert sorted(answer["deleted"]) == sorted(rows.index)
+    assert (
+        list(zip(rows["status"], rows["reason"], rows["annotator"]))
+        == [("deleted", flag_type, "Thandi")] * 2
+    )
+    assert reviewed(zone, fid) == (True, "Thandi")
+
+
+@pytest.mark.parametrize("flag_type", AREA_DELETING)
+def test_apply_fix_on_an_area_flag_keeps_named_rows_that_run_outside_it(
+    zone, zones, shared_synthetic_zone, flag_type
+):
+    (_, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    fid = add_area_flag(zone, last.buffer(15.0).envelope, [long_id, last_id], flag_type)
+
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    status = read(zone, "labels").set_index("raw_id")["status"]
+    assert (status[last_id], status[long_id]) == ("deleted", "kept")
+
+
+@pytest.mark.parametrize("flag_type", AREA_DELETING)
+def test_apply_fix_on_an_area_flag_with_no_named_row_inside_it_is_refused(
+    zone, zones, shared_synthetic_zone, flag_type
+):
+    (long, long_id), _ = split_dead_end(zones, shared_synthetic_zone)
+    middle = shapely.line_interpolate_point(long, 0.5, normalized=True)
+    fid = add_area_flag(zone, middle.buffer(50.0).envelope, [long_id], flag_type)
+
+    answer = refused(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    assert answer["error_type"] == "NothingToDelete"
+    assert "split" in answer["error"].lower() and "by hand" in answer["error"]
+    assert "needs_qgis" not in answer["error"]
+
+
+def test_apply_fix_on_an_additional_reference_road_flag_needs_a_road_drawn_inside_it(
+    zone,
+):
+    labels = read(zone, "labels")
+    road = labels.index[0]
+    fid = add_additional_reference_road_flag(
+        zone, labels.geometry.iloc[0].buffer(15.0).envelope
+    )
+
+    # Only the raw road, still kept, lies inside: nothing was drawn.
+    answer = refused(zone, "apply_fix", fid=fid, annotator="Thandi")
+    assert answer["error_type"] == "NoRoadDrawn"
+    assert "draw" in answer["error"].lower() and "by hand" in answer["error"]
+    assert "needs_qgis" not in answer["error"]
+
+    with review._writing(zone) as con:  # as QGIS saves a drawn road
+        con.execute("UPDATE labels SET status = 'added' WHERE fid = ?", (int(road),))
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+    assert reviewed(zone, fid) == (True, "Thandi")
+
+
+def test_apply_fix_leaves_a_row_already_deleted_as_it_is(
+    zone, zones, shared_synthetic_zone
+):
+    (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    fid = add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
+    labels = read(zone, "labels")
+    (last_fid,) = labels.index[labels["raw_id"] == last_id]
+    # Deleted in QGIS, as a duplicate.
+    for column, value in [
+        ("status", "deleted"),
+        ("reason", "duplicate"),
+        ("annotator", "Sipho"),
+    ]:
+        update_in_place(zones, "labels", column, value, [int(last_fid)])
+
+    answer = ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    stored = read(zone, "labels").loc[last_fid]
+    assert last_fid not in answer["deleted"]
+    assert (stored["reason"], stored["annotator"]) == ("duplicate", "Sipho")
+
+
+def test_apply_fix_again_changes_nothing(zone):
+    fid = flag_of_type(zone, "stub").fid
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+    labels = read(zone, "labels")
+
+    assert ask(zone, "apply_fix", fid=fid, annotator="Sipho")["deleted"] == []
+
+    assert_same_rows(read(zone, "labels"), labels)
+    assert reviewed(zone, fid) == (True, "Thandi")
+
+
+def test_apply_fix_on_a_flag_only_type_marks_it_reviewed_and_changes_no_label(zone):
+    fid = flag_of_type(zone, "crossing").fid
+    labels = read(zone, "labels")
+
+    assert ask(zone, "apply_fix", fid=fid, annotator="Thandi")["deleted"] == []
+
+    assert_same_rows(read(zone, "labels"), labels)
+    assert reviewed(zone, fid) == (True, "Thandi")
+
+
+# Mark reviewed
+
+
+@pytest.mark.parametrize("flag_type", ["stub", "crossing"])
+def test_mark_reviewed_sets_and_clears_reviewed_and_changes_no_label(zone, flag_type):
+    fid = flag_of_type(zone, flag_type).fid
+    labels = read(zone, "labels")
+
+    ask(zone, "mark_reviewed", fid=fid, reviewed=True, annotator="Thandi")
+    assert reviewed(zone, fid) == (True, "Thandi")
+    ask(zone, "mark_reviewed", fid=fid, reviewed=False, annotator="Sipho")
+    assert reviewed(zone, fid) == (False, "Sipho")
+
+    assert_same_rows(read(zone, "labels"), labels)
+
+
+def test_unmarking_a_fixed_flag_keeps_its_fix(zone):
+    fid = flag_of_type(zone, "stub").fid
+    (row,) = ask(zone, "apply_fix", fid=fid, annotator="Thandi")["deleted"]
+
+    state = ask(
+        zone, "mark_reviewed", fid=fid, reviewed=False, annotator="Thandi", stay=True
+    )
+
+    assert read(zone, "labels").loc[row, "status"] == "deleted"
+    assert (
+        state["state"]["item"]["reviewed"],
+        state["state"]["item"]["fix_applied"],
+    ) == (
+        False,
+        True,
+    )
+
+
+# Undo fix
+
+
+def test_undo_fix_on_a_stub_restores_its_row_and_keeps_the_flag_reviewed(zone):
+    fid = flag_of_type(zone, "stub").fid
+    before = read(zone, "labels")
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    ask(zone, "undo_fix", fid=fid, annotator="Sipho")
+
+    assert_same_rows(read(zone, "labels"), before)
+    assert reviewed(zone, fid) == (True, "Sipho")
+
+
+def test_undo_fix_on_a_duplicate_restores_the_covered_row(zone):
+    fid = flag_of_type(zone, "duplicate").fid
+    before = read(zone, "labels")
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    ask(zone, "undo_fix", fid=fid, annotator="Thandi")
+
+    assert_same_rows(read(zone, "labels"), before)
+
+
+def test_undo_fix_on_a_missing_reference_road_restores_its_rows_with_no_reason(
+    zone, zones, shared_synthetic_zone
+):
+    (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    fid = add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
+    before = read(zone, "labels")
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    ask(zone, "undo_fix", fid=fid, annotator="Thandi")
+
+    after = read(zone, "labels")
+    assert_same_rows(after, before)
+    restored = after[after["raw_id"].isin([long_id, last_id])]
+    assert set(restored["status"]) == {"kept"}
+    assert all(pd.isna(reason) for reason in restored["reason"])
+
+
+def test_undo_fix_restores_a_modified_row_with_its_own_reason(
+    zone, zones, shared_synthetic_zone
+):
+    stub_road = shared_synthetic_zone.cases["dangling_stub"].geometries[1]
+    labels = read(zone, "labels")
+    (row,) = labels.index[labels["raw_id"] == raw_id_of(zones, stub_road)]
+    for column, value in [
+        ("status", "modified"),
+        ("reason", "misalignment"),
+        ("annotator", "Sipho"),
+    ]:
+        update_in_place(zones, "labels", column, value, [int(row)])
+    before = read(zone, "labels")
+    fid = flag_of_type(zone, "stub").fid
+
+    assert ask(zone, "apply_fix", fid=fid, annotator="Thandi")["deleted"] == [row]
+    ask(zone, "undo_fix", fid=fid, annotator="Thandi")
+
+    assert_same_rows(read(zone, "labels"), before)
+
+
+def test_apply_fix_after_undo_fix_deletes_again(zone):
+    fid = flag_of_type(zone, "stub").fid
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+    ask(zone, "undo_fix", fid=fid, annotator="Thandi")
+
+    deleted = ask(zone, "apply_fix", fid=fid, annotator="Sipho")["deleted"]
+
+    labels = read(zone, "labels")
+    assert labels.index[labels["status"] == "deleted"].tolist() == deleted
+    assert len(deleted) == 1
+    assert labels.loc[deleted[0], ["reason", "annotator"]].tolist() == ["stub", "Sipho"]
+    assert reviewed(zone, fid) == (True, "Sipho")
+
+
+def test_undo_fix_keeps_a_row_changed_in_qgis_after_the_deletion(zone, zones):
+    fid = flag_of_type(zone, "stub").fid
+    (row,) = ask(zone, "apply_fix", fid=fid, annotator="Thandi")["deleted"]
+    # Restored by hand in QGIS, then redrawn.
+    update_in_place(zones, "labels", "status", "modified", [int(row)])
+    update_in_place(zones, "labels", "reason", "misalignment", [int(row)])
+
+    ask(zone, "undo_fix", fid=fid, annotator="Thandi")
+
+    stored = read(zone, "labels").loc[row]
+    assert (stored["status"], stored["reason"]) == ("modified", "misalignment")
+
+
+def test_undo_fix_leaves_a_row_deleted_while_another_flag_still_deletes_it(
+    zone, zones, shared_synthetic_zone
+):
+    (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    first = add_area_flag(zone, missing_road_area(long, last), [long_id, last_id])
+    second = add_area_flag(
+        zone, last.buffer(15.0).envelope, [last_id], "invalid_car_reference_road"
+    )
+    ask(zone, "apply_fix", fid=first, annotator="Thandi")
+    ask(zone, "apply_fix", fid=second, annotator="Sipho")
+
+    ask(zone, "undo_fix", fid=first, annotator="Thandi")
+    labels = read(zone, "labels").set_index("raw_id")
+    assert (labels.loc[long_id, "status"], labels.loc[last_id, "status"]) == (
+        "kept",
+        "deleted",
+    )
+    # The row is now the second flag's deletion.
+    assert labels.loc[last_id, ["reason", "annotator"]].tolist() == [
+        "invalid_car_reference_road",
+        "Sipho",
+    ]
+
+    ask(zone, "undo_fix", fid=second, annotator="Sipho")
+    assert read(zone, "labels").set_index("raw_id").loc[last_id, "status"] == "kept"
+
+
+def test_undo_fix_on_a_flag_with_no_fix_is_refused(zone):
+    fid = flag_of_type(zone, "crossing").fid
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+
+    answer = refused(zone, "undo_fix", fid=fid, annotator="Thandi")
+    assert answer["error_type"] == "NoFixToUndo"
+
+
+# Reject
+
+
+def test_reject_on_a_flag_that_is_not_a_proposal_is_refused(zone):
+    answer = refused(
+        zone, "reject", fid=flag_of_type(zone, "stub").fid, annotator="Thandi"
+    )
+    assert answer["error_type"] == "ValueError"
+
+
+# Requests the service refuses
 
 
 @pytest.mark.parametrize(
     "request_args, error_type",
     [
-        ({"op": "decide", "decision": "real", "annotator": " "}, "ValueError"),
-        ({"op": "decide", "decision": "maybe", "annotator": "Thandi"}, "ValueError"),
+        ({"op": "apply_fix", "annotator": " "}, "ValueError"),
+        ({"op": "mark_reviewed", "reviewed": True, "annotator": ""}, "ValueError"),
+        ({"op": "decide", "decision": "real", "annotator": "Thandi"}, "ValueError"),
         ({"op": "teleport"}, "ValueError"),
         ({"op": "state", "filter": {"kind": "road"}}, "ValueError"),
     ],
@@ -73,17 +452,60 @@ def test_a_refused_request_answers_with_the_error_and_writes_nothing(
     zone, request_args, error_type
 ):
     first = review.build_queue(zone)[0]
-    before = read(zone, "flags")
-    answer = handle({"gpkg": str(zone), "fid": first.fid, **request_args})
-    assert answer["ok"] is False
+    answer = refused(zone, fid=first.fid, **request_args)
     assert answer["error_type"] == error_type
-    assert answer["error"]
-    assert_same_rows(read(zone, "flags"), before)
+
+
+def test_an_unknown_flag_is_refused(zone):
+    answer = refused(zone, "apply_fix", fid=9999, annotator="Thandi")
+    assert "no flag" in answer["error"]
+
+
+# Where an action leaves the annotator
+
+
+def test_an_action_moves_on_to_the_next_unreviewed_flag(zone):
+    queue = review.build_queue(zone)
+    ask(zone, "mark_reviewed", fid=queue[1].fid, reviewed=True, annotator="Thandi")
+    ask(zone, "mark_reviewed", fid=queue[2].fid, reviewed=True, annotator="Thandi")
+
+    answer = ask(
+        zone, "mark_reviewed", fid=queue[0].fid, reviewed=True, annotator="Thandi"
+    )
+
+    assert answer["state"]["item"]["fid"] == queue[3].fid
+    assert answer["state"]["index"] == 3
+    assert answer["state"]["progress"]["flags_reviewed"] == 3
+
+
+def test_an_action_on_the_last_unreviewed_item_goes_back_to_the_first_unreviewed(zone):
+    flags = review.build_queue(zone, review.QueueFilter(kind="flag"))
+    last = flags[-1]
+    answer = ask(
+        zone,
+        "mark_reviewed",
+        fid=last.fid,
+        reviewed=True,
+        annotator="Thandi",
+        filter={"kind": "flag"},
+    )
+    assert answer["state"]["item"]["fid"] == flags[0].fid
+
+
+def test_an_action_with_stay_keeps_the_current_flag(zone):
+    queue = review.build_queue(zone)
+    flag = next(i for i in queue if i.kind == "flag")
+    ask(zone, "go_to", kind=flag.kind, fid=flag.fid)
+
+    answer = ask(zone, "apply_fix", fid=flag.fid, annotator="Thandi", stay=True)
+
+    assert answer["state"]["item"]["fid"] == flag.fid
+    assert answer["state"]["item"]["reviewed"] is True
 
 
 def test_previous_and_next_step_one_item_and_say_when_they_cannot(zone):
     first, second = review.build_queue(zone)[:2]
-    ask(zone, "decide", fid=first.fid, decision="not_defect", annotator="Thandi")
+    ask(zone, "mark_reviewed", fid=first.fid, reviewed=True, annotator="Thandi")
 
     previous = ask(zone, "previous")
     assert (
@@ -102,7 +524,7 @@ def test_previous_and_next_step_one_item_and_say_when_they_cannot(zone):
 def test_back_and_forward_skip_to_the_nearest_item_not_done(zone):
     queue = review.build_queue(zone)
     for item in (queue[1], queue[2]):
-        ask(zone, "decide", fid=item.fid, decision="not_defect", annotator="Thandi")
+        ask(zone, "mark_reviewed", fid=item.fid, reviewed=True, annotator="Thandi")
     ask(zone, "go_to", kind=queue[3].kind, fid=queue[3].fid)
 
     back = ask(zone, "back")
@@ -112,47 +534,16 @@ def test_back_and_forward_skip_to_the_nearest_item_not_done(zone):
     assert (forward["moved"], forward["state"]["index"]) == (True, 3)
 
 
-def test_a_decision_walks_on_to_the_next_item_even_when_it_is_done(zone):
-    queue = review.build_queue(zone)
-    for item in queue[:3]:
-        ask(zone, "decide", fid=item.fid, decision="not_defect", annotator="Thandi")
-    ask(zone, "go_to", kind=queue[0].kind, fid=queue[0].fid)
-
-    answer = ask(zone, "decide", fid=queue[0].fid, decision="real", annotator="Thandi")
-    assert answer["state"]["index"] == 1  # done, but next in order
-
-
-def test_a_decision_on_the_last_item_goes_to_the_first_not_done(zone):
-    queue = review.build_queue(zone, review.QueueFilter(kind="tile"))
-    last = queue[-1]
-    answer = ask(
-        zone, "review_tile", fid=last.fid, annotator="Thandi", filter={"kind": "tile"}
+def test_reviewing_a_tile_with_stay_stays_on_it(zone):
+    tile = next(i for i in review.build_queue(zone) if i.kind == "tile")
+    reviewed_tile = ask(
+        zone, "review_tile", fid=tile.fid, annotator="Thandi", stay=True
     )
-    assert answer["state"]["item"]["fid"] == queue[0].fid
-
-
-def test_a_decision_with_stay_stays_on_the_item_picked_on_the_map(zone):
-    queue = review.build_queue(zone)
-    flag = next(i for i in queue if i.kind == "flag")
-    tile = next(i for i in queue if i.kind == "tile")
-    ask(zone, "go_to", kind=flag.kind, fid=flag.fid)
-
-    decided = ask(
-        zone,
-        "decide",
-        fid=flag.fid,
-        decision="not_defect",
-        annotator="Thandi",
-        stay=True,
-    )
-    assert decided["state"]["item"]["fid"] == flag.fid
-    assert decided["state"]["item"]["decision"] == "not_defect"
-    reviewed = ask(zone, "review_tile", fid=tile.fid, annotator="Thandi", stay=True)
-    assert (reviewed["state"]["item"]["kind"], reviewed["state"]["item"]["fid"]) == (
-        "tile",
-        tile.fid,
-    )
-    assert reviewed["state"]["item"]["reviewed"] is True
+    assert (
+        reviewed_tile["state"]["item"]["kind"],
+        reviewed_tile["state"]["item"]["fid"],
+    ) == ("tile", tile.fid)
+    assert reviewed_tile["state"]["item"]["reviewed"] is True
 
 
 def test_reviewing_a_tile_stores_the_note_under_the_filter_given(zone):
@@ -200,12 +591,13 @@ def test_state_lists_the_filter_choices_and_hidden_detectors(zones):
 def test_state_lists_every_queue_item_for_the_jump_list(zone):
     queue = review.build_queue(zone)
     first = queue[0]
-    ask(zone, "decide", fid=first.fid, decision="real", annotator="Thandi")
+    ask(zone, "apply_fix", fid=first.fid, annotator="Thandi")
     items = ask(zone, "state")["state"]["items"]
     assert [(kind, fid) for kind, fid, _, _ in items] == [
         (i.kind, i.fid) for i in queue
     ]
-    assert items[0] == ["proposal", first.fid, first.type, "real"]
+    assert items[0] == ["proposal", first.fid, first.type, "reviewed"]
+    assert items[1] == [queue[1].kind, queue[1].fid, queue[1].type, ""]
     tile = next(i for i in queue if i.kind == "tile")
     assert ["tile", tile.fid, tile.tile_id, ""] in items
 
@@ -231,13 +623,64 @@ def test_go_to_jumps_to_any_item_and_refuses_one_outside_the_queue(zone):
     assert (refused["ok"], refused["error_type"]) == (False, "ValueError")
 
 
-def test_state_gives_the_fix_real_applies_to_the_current_flag_and_none_on_a_tile(
-    zone,
-):
-    first = review.build_queue(zone)[0]
-    state = ask(zone, "state")["state"]
-    preview = review.fix_preview(zone, first.fid)
-    assert state["fix"] == {"text": preview.text, "labels": list(preview.labels)}
+# The fix line
 
+
+def fix_of(zone, fid) -> dict:
+    """The fix the state shows for flag ``fid``, as the current item."""
+    return ask(
+        zone,
+        "go_to",
+        kind=next(
+            i.kind
+            for i in review.build_queue(zone)
+            if i.fid == fid and i.kind != "tile"
+        ),
+        fid=fid,
+    )["state"]["fix"]
+
+
+def test_the_fix_names_the_rows_apply_fix_would_delete_then_did_delete(
+    zone, zones, shared_synthetic_zone
+):
+    stub_road = shared_synthetic_zone.cases["dangling_stub"].geometries[1]
+    labels = read(zone, "labels")
+    (row,) = labels.index[labels["raw_id"] == raw_id_of(zones, stub_road)]
+    fid = flag_of_type(zone, "stub").fid
+
+    assert fix_of(zone, fid) == {
+        "text": "Apply fix deletes 1 road row as stub.",
+        "labels": [int(row)],
+    }
+    ask(zone, "apply_fix", fid=fid, annotator="Thandi")
+    assert fix_of(zone, fid) == {
+        "text": "The fix deleted 1 road row as stub. Undo fix puts it back.",
+        "labels": [int(row)],
+    }
+
+
+def test_the_fix_says_when_apply_fix_would_be_refused(
+    zone, zones, shared_synthetic_zone
+):
+    (long, long_id), _ = split_dead_end(zones, shared_synthetic_zone)
+    middle = shapely.line_interpolate_point(long, 0.5, normalized=True)
+    fid = add_area_flag(zone, middle.buffer(50.0).envelope, [long_id])
+
+    fix = fix_of(zone, fid)
+
+    assert fix["labels"] == []
+    assert fix["text"].startswith("Apply fix is refused:")
+    assert "needs_qgis" not in fix["text"]
+
+
+def test_the_fix_of_a_flag_only_type_says_nothing_changes(zone):
+    assert fix_of(zone, flag_of_type(zone, "crossing").fid) == {
+        "text": "Apply fix marks the flag reviewed and changes no label. "
+        "Fix it by hand.",
+        "labels": [],
+    }
+
+
+def test_state_gives_no_fix_on_a_tile(zone):
     ask(zone, "go_to", kind="tile", fid=review.build_queue(zone)[-1].fid)
     assert ask(zone, "state")["state"]["fix"] is None

@@ -487,7 +487,7 @@ def progress(
         p = review.progress(gpkg)
         typer.echo(
             f"{name}: {p.done}/{p.total} done, {p.remaining} remaining "
-            f"(flags {p.flags_decided}/{p.flags_total} decided, "
+            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed, "
             f"kept tiles {p.tiles_reviewed}/{p.tiles_kept} reviewed)"
         )
 
