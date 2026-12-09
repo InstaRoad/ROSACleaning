@@ -34,6 +34,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import chips, docks, roads
 from .client import ReviewClient, ServiceError
+from .search import parse as parse_fids
 from .zone import LABEL_BASES, LABELS, TILES, HandEditsNotSaved, Zone
 
 # Button key -> (label, the item kinds it acts on, what it does).
@@ -271,12 +272,41 @@ class ReviewPanel(QDockWidget):
             canvas.mapToolSet.connect(self._tool_changed)
         self.tool_buttons = {**self.road_buttons, MARK_KEY: self.mark_button}
 
-        # Search: a placeholder until fid search lands.
+        # Search: go to one label, raw label or flag by its number, or step
+        # through a pasted list of them, such as a report's (see ``search``).
         search_box = _section(layout, "Search")
         self.search = QLineEdit()
-        self.search.setPlaceholderText("label 123, raw 55 or flag 12 (coming soon)")
-        self.search.setEnabled(False)
+        self.search.setPlaceholderText("label 123, raw 55 or flag 12, then Enter")
+        self.search.returnPressed.connect(self.find_typed)
         search_box.addWidget(self.search)
+        self.paste = QPlainTextEdit()
+        self.paste.setPlaceholderText(
+            "Paste fids, or the lines of a migrate-zones or check-zones report"
+        )
+        self.paste.setMaximumHeight(72)
+        search_box.addWidget(self.paste)
+        self.load_list = QPushButton("Step through the list")
+        self.load_list.clicked.connect(lambda _=False: self.load_fid_list())
+        search_box.addWidget(self.load_list)
+        list_row = QHBoxLayout()
+        self.list_buttons = {}
+        for name, text, step in (("previous", "Previous", -1), ("next", "Next", 1)):
+            button = QPushButton(text)
+            button.clicked.connect(
+                lambda _=False, s=step: self._go_fid(self.fid_at + s)
+            )
+            self.list_buttons[name] = button
+        self.fid_place = QLabel()
+        self.clear_list = QPushButton("Clear")
+        self.clear_list.clicked.connect(lambda _=False: self.clear_fid_list())
+        list_row.addWidget(self.list_buttons["previous"])
+        list_row.addWidget(self.fid_place, 1)
+        list_row.addWidget(self.list_buttons["next"])
+        list_row.addWidget(self.clear_list)
+        search_box.addLayout(list_row)
+        # The pasted list as (kind, fid) pairs, and the place in it.
+        self.fid_list: list[tuple[str, int]] = []
+        self.fid_at = 0
 
         # View modes: the Sentinel-2 switch, and placeholders for the views
         # that replace it.
@@ -452,6 +482,8 @@ class ReviewPanel(QDockWidget):
             box.blockSignals(False)
         self.state = None
         self._picked = None
+        # A pasted list names fids of the zone it was pasted for.
+        self.clear_fid_list()
         self.overlay, self.chip = None, None
         if zone is not None:
             self._open_chips(create=False)
@@ -1043,6 +1075,70 @@ class ReviewPanel(QDockWidget):
     def _say(self, text: str, error: bool = False):
         self.message.setStyleSheet("color: #c0392b;" if error else "")
         self.message.setText(text)
+
+    def find_typed(self):
+        """Go to the label, raw label or flag typed in the search box."""
+        pairs = parse_fids(self.search.text())
+        if not pairs:
+            self._say("Type label 123, raw 55 or flag 12.", error=True)
+            return
+        self.find(*pairs[0])
+
+    def load_fid_list(self):
+        """Read the pasted fids into a list and go to the first."""
+        self.fid_list, self.fid_at = parse_fids(self.paste.toPlainText()), 0
+        self._render_fid_list()
+        if not self.fid_list:
+            self._say("The pasted text names no label, raw label or flag.", error=True)
+            return
+        self._go_fid(0)
+
+    def clear_fid_list(self):
+        self.paste.clear()
+        self.fid_list, self.fid_at = [], 0
+        self._render_fid_list()
+
+    def _go_fid(self, at: int):
+        """Go to the pasted list's entry ``at``."""
+        if not 0 <= at < len(self.fid_list):
+            return
+        self.fid_at = at
+        self._render_fid_list()
+        self.find(*self.fid_list[at])
+
+    def _render_fid_list(self):
+        n = len(self.fid_list)
+        kind, fid = self.fid_list[self.fid_at] if n else (None, None)
+        self.fid_place.setText(f"{self.fid_at + 1} of {n}: {kind} {fid}" if n else "")
+        self.list_buttons["previous"].setEnabled(self.fid_at > 0)
+        self.list_buttons["next"].setEnabled(self.fid_at < n - 1)
+        self.clear_list.setEnabled(n > 0)
+
+    def find(self, kind: str, fid: int) -> bool:
+        """Zoom to and select the ``kind`` (label, raw or flag) numbered
+        ``fid``, or say it is not in the zone and leave the map. A flag
+        found also becomes the current item, when the queue shows it."""
+        if self.zone is None:
+            return False
+        try:
+            answer = self.client.ask("find", self.zone.gpkg, kind=kind, fid=fid)
+        except ServiceError as exc:
+            self._say(str(exc), error=True)
+            return False
+        if not answer["ok"]:
+            self._say(answer["error"], error=True)
+            return False
+        found = answer["found"]
+        entry = next((e for e in self._entries if e[0] != "tile" and e[1] == fid), None)
+        if kind == "flag" and entry is not None:
+            self._picked = None
+            return self._send("go_to", kind=entry[0], fid=fid)
+        self.zone.show_found(self.canvas, kind, found["feature"], found["extent"])
+        if kind == "flag":
+            self._say(f"Flag {fid} is not in the queue with these filters.")
+        else:
+            self._say("")
+        return True
 
 
 class FocusBar(QPushButton):

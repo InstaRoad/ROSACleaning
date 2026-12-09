@@ -39,6 +39,10 @@ def handle(request: dict) -> dict:
 
 def _answer(request: dict) -> dict:
     gpkg = request["gpkg"]
+    if request["op"] == "find":
+        # Reads one feature and moves nothing, so the queue state is left out.
+        found = review.find(gpkg, request["kind"], request["fid"])
+        return {"ok": True, "found": dataclasses.asdict(found)}
     queue_filter = review.QueueFilter(**(request.get("filter") or {}))
     answer: dict = {"ok": True}
     match request["op"]:
