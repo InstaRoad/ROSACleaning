@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4, still in progress, renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -172,8 +172,16 @@ The letter, `A`, `B` or `C`, that stands for an annotator in the repo and in zon
 _Avoid_: Annotator name, initials
 
 **Review queue**:
-The ordered list of detector proposals and flags that an annotator works through one at a time, marking each reviewed. Kept tiles are swept chip by chip rather than as queue items. A fix that needs drawing is drawn by hand in QGIS.
+The review of a zone as a whole: the chip sweep and the flag list an annotator works through, marking chips and flags reviewed. It names the plugin and its panel. A fix that needs drawing is drawn by hand in QGIS.
 _Avoid_: Triage, worklist
+
+**Flag list**:
+The zone's flags in chip order, then north to south, then west to east, that an annotator steps through with `,` and `.`. Its scope is the whole zone or the current chip, it can keep one flag type, and it can hide reviewed flags. Hidden detectors' flags are never in it. It replaced the queue of proposals first, then flags.
+_Avoid_: Queue, jump list
+
+**Chip order**:
+The order the chip sweep and the flag list follow across the zone's whole chip grid: Rows, Snake rows, Columns or Snake columns. Snake rows is the default. Chips of dropped tiles are skipped. It is the annotator's own QGIS setting, sent with each request, and never stored in the zone.
+_Avoid_: Sweep pattern, tile order
 
 **Review core**:
 The review queue's logic in plain Python, with no QGIS dependency. It builds the queue, writes the annotator's actions and reports progress, and reads and writes only the zone GeoPackage. The QGIS plugin is a thin layer on top.
@@ -184,7 +192,7 @@ The review core run as a separate process that answers one JSON request per line
 _Avoid_: Review server, review API
 
 **Review position**:
-The queue item or chip an annotator stepped to, stored in the zone GeoPackage so that reopening the zone resumes there. The flag queue and the chip sweep each keep their own row. A flag action clears the flag position, and the flag queue then continues at the first item not done.
+The flag and the chip an annotator is on, stored in the zone GeoPackage so that reopening the zone resumes on both. The flag list and the chip sweep each keep their own row. After a flag action the position moves to the next unreviewed flag in the list.
 _Avoid_: Cursor, bookmark
 
 **Chip**:
@@ -192,7 +200,7 @@ One of the 16 squares, 4 across and 4 down, cut from each kept tile and stored i
 _Avoid_: Subtile, cell
 
 **Hidden detector**:
-A detector whose flags the review queue and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.
+A detector whose flags the flag list and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.
 _Avoid_: Muted detector, disabled detector (a disabled detector does not run)
 
 **Cleaning spec**:

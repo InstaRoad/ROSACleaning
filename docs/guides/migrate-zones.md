@@ -4,8 +4,8 @@ Rebuild one annotator's zones with the current code and carry their cleaning wor
 
 Follow this page when a detector, the packager or the package format has changed and an annotator's zones already hold cleaning work. `build-zones` refuses such zones. `migrate-zones` rebuilds them and keeps the work. Terms such as zone package, cleaning work and package version are defined in the [glossary](../glossary.md).
 
-!!! warning "Package version 4 is in progress"
-    The code on `main` is starting package version 4. Don't migrate a teammate's zones until KEL-118, the flag list ticket of the review plugin redesign, has landed. Until then version 4 will still change. A version-3 zone can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code either. Ask kelviy before you migrate.
+!!! note "Version-3 zones need migrating"
+    The code on `main` writes package version 4. A version-3 zone can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code, so migrate it first.
 
 ## What you need
 
