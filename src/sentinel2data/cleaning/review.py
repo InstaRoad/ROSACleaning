@@ -421,6 +421,46 @@ def go_to(
     return item
 
 
+# What fid search finds: kind -> (layer, the column it matches, the name a
+# refusal uses). ``raw`` matches ``raw_id``, the number the migrate-zones
+# report prints and the labels carry, not the raw_labels row's fid.
+FIND_KINDS = {
+    "label": (LABELS_LAYER, "fid", "label"),
+    "raw": (RAW_LABELS_LAYER, "raw_id", "raw label"),
+    "flag": (FLAGS_LAYER, "fid", "flag"),
+}
+
+
+class NotInZone(LookupError):
+    """Fid search found no feature of that kind and number."""
+
+
+@dataclass(frozen=True)
+class Found:
+    kind: str
+    fid: int  # the number searched for: a fid, or a raw_id for ``raw``
+    feature: int  # the row's fid in its layer, for selecting it
+    extent: Extent
+
+
+def find(gpkg, kind: str, fid: int) -> Found:
+    """The feature of ``kind`` (``label``, ``raw`` or ``flag``) numbered
+    ``fid``, with its bounds grown by ``FLAG_MARGIN_M``. Refuses a number no
+    feature has and a kind fid search does not cover."""
+    if kind not in FIND_KINDS:
+        raise ValueError(
+            f"Cannot search for {kind} {fid}: search a label, raw label or flag"
+        )
+    layer, column, name = FIND_KINDS[kind]
+    rows = pyogrio.read_dataframe(
+        gpkg, layer=layer, columns=[], where=f"{column} = {int(fid)}", fid_as_index=True
+    )
+    if rows.empty or rows.geometry.iloc[0] is None:
+        raise NotInZone(f"No {name} {fid} in this zone")
+    bounds = rows.geometry.iloc[0].bounds
+    return Found(kind, int(fid), int(rows.index[0]), _grown(bounds, FLAG_MARGIN_M))
+
+
 def _current(
     position: tuple[str, int] | None, queue: list[QueueItem]
 ) -> QueueItem | None:

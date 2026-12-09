@@ -38,6 +38,9 @@ REASONS = "rosa_zone_label_reasons"
 # The two views of the flags table, one per geometry type.
 FLAG_LAYERS = (FLAG_POINTS, FLAG_AREAS)
 
+# The layers each kind of fid search selects in.
+FOUND_LAYERS = {"label": (LABELS,), "raw": (RAW_LABELS,), "flag": FLAG_LAYERS}
+
 # Area layers whose selected feature is drawn as an outline. QGIS fills a
 # selected polygon with the project's selection colour, which zone projects
 # leave at opaque white, so the selected flag or tile would hide its imagery.
@@ -313,6 +316,18 @@ class Zone:
     def zoom(self, canvas, extent: QgsRectangle):
         """Zoom ``canvas`` to ``extent``, given in the zone's CRS."""
         canvas.setExtent(self._on_canvas(canvas, extent))
+        canvas.refresh()
+
+    def show_found(self, canvas, kind: str, feature: int, extent: list[float]):
+        """Select the feature fid search found, of ``kind`` (``label``,
+        ``raw`` or ``flag``) and fid ``feature`` in its layer, and zoom
+        ``canvas`` to ``extent``. The other layers' selections stay."""
+        for layer_id in FOUND_LAYERS[kind]:
+            layer = self.project.mapLayer(layer_id)
+            if isinstance(layer, QgsVectorLayer):
+                request = QgsFeatureRequest(feature).setNoAttributes()
+                layer.selectByIds([f.id() for f in layer.getFeatures(request)])
+        canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*extent)))
         canvas.refresh()
 
     def _on_canvas(self, canvas, extent: QgsRectangle) -> QgsRectangle:
