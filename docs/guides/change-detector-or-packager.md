@@ -79,7 +79,7 @@ A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-
 
 `build-zones` refuses to replace a zone in two cases:
 
-- **The zone holds cleaning work.** Cleaning work is any human change in either version's GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed tile, a tile note, or a reviewed flag. The refusal names `migrate-zones`, which rebuilds a zone and carries its work over. See [Migrate an annotator's zones](migrate-zones.md).
+- **The zone holds cleaning work.** Cleaning work is any human change in either version's GeoPackage. Examples are a changed label `status`, `reason`, `annotator` or geometry, an added or removed row, a reviewed chip, or a reviewed flag. The refusal names `migrate-zones`, which rebuilds a zone and carries its work over. See [Migrate an annotator's zones](migrate-zones.md).
 - **QGIS has the zone open.** A `<zone>.gpkg-wal` file next to the GeoPackage means some program has it open. `build-zones` refuses such a zone even with `--overwrite`. Close the zone in QGIS and run the command again.
 
 Pending detector output is not cleaning work. That is every flag that is not reviewed and has no `annotator`, and every `proposed` road that such a flag points at, while no one has saved a change to it in QGIS. Rebuilding drops it. Run `detect` again to bring it back.
