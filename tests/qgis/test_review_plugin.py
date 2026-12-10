@@ -608,13 +608,11 @@ def test_the_road_tools_cut_with_one_click_then_delete_and_keep_a_piece(
         "invalid_car_reference_road",
         "identified_satellite_no_road",
         "duplicate",
-        "replaced",
     ]
     assert [panel.add_reason.itemData(i) for i in range(panel.add_reason.count())] == [
         "gap",
         "additional_reference_road",
         "identified_satellite_road",
-        "replaced",
     ]
     panel.delete_reason.setCurrentText("stub")
     panel.road("D")

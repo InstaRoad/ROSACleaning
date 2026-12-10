@@ -10,7 +10,6 @@ import functools
 import tempfile
 import dataclasses
 import sqlite3
-from contextlib import closing
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -806,26 +805,6 @@ def test_rewriting_restores_a_project_written_by_older_styling(zone_folders):
     run_rewrite(zone_folders, "--zone", TRAIN_ZONE)
 
     assert project.read_bytes() == expected
-
-
-def test_rewriting_gives_a_zone_the_current_reason_list_and_keeps_its_labels(zone_folders):
-    """A zone packaged before a reason was added gets it in both versions'
-    label_reasons tables, which feed the form and the review panel."""
-    versions = [gpkg_path(zone_folders, label_base=b) for b in ("cdngi", "overture")]
-    for gpkg in versions:
-        with closing(sqlite3.connect(gpkg)) as con, con:
-            # Stand in for a zone packaged before `replaced` existed.
-            con.execute("DELETE FROM label_reasons WHERE reason = 'replaced'")
-    labels_before = [pyogrio.read_dataframe(g, layer="labels") for g in versions]
-
-    run_rewrite(zone_folders, "--zone", TRAIN_ZONE)
-
-    for gpkg, before in zip(versions, labels_before):
-        reasons = pyogrio.read_dataframe(gpkg, layer="label_reasons")
-        offered = {s: list(reasons.reason[reasons.status == s]) for s in LABEL_REASONS}
-        assert offered == LABEL_REASONS
-        pd.testing.assert_frame_equal(pyogrio.read_dataframe(gpkg, layer="labels"), before)
-        assert pyogrio.read_info(gpkg, layer="label_reasons")["features"] == len(reasons)
 
 
 def test_rewriting_leaves_every_other_file_alone(zone_folders):

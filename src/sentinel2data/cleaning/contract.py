@@ -70,16 +70,13 @@ ROAD_STATUSES = ("kept", "modified", "added")
 # The methodology's label layer standard: each status a changed row can have,
 # and the reasons allowed with it. ``kept`` and ``proposed`` rows have no reason.
 LABEL_REASONS = {
-    # ``replaced``: a road redrawn as a new row. The old row is deleted and the
-    # new one added, both with this reason.
-    "added": ("gap", "additional_reference_road", "identified_satellite_road", "replaced"),
+    "added": ("gap", "additional_reference_road", "identified_satellite_road"),
     "deleted": (
         "stub",
         "missing_reference_road",
         "invalid_car_reference_road",
         "identified_satellite_no_road",
         "duplicate",
-        "replaced",
     ),
     # ``moved``: the road itself changed shape. ``misalignment``: the label is
     # off the road's position in the imagery.

@@ -95,13 +95,13 @@ The packager always rewrites `<zone>.qgs`, `label_base`, `<zone>_s2_rgbnir.tif` 
 
 ## Refresh a zone's project
 
-A zone's `<zone>.qgs` is written when the zone is built, so it holds the styling, value lists and flag categories of that moment. The packager also writes each GeoPackage's `label_reasons` table then. That table feeds the reason drop-down and the review panel's reason lists. After a change to `cleaning/qgis_project.py`, a new flag type, a changed label or a change to `LABEL_REASONS`, a zone built earlier keeps its old project and reason list. A flag whose type the project has no category for is not drawn at all. Rebuilding would fix it, but it rebuilds the labels and refuses a zone that holds cleaning work, so write the projects again instead:
+A zone's `<zone>.qgs` is written when the zone is built, so it holds the styling, value lists and flag categories of that moment. After a change to `cleaning/qgis_project.py`, a new flag type or a changed label, a zone built earlier keeps its old project. A flag whose type the project has no category for is not drawn at all. Rebuilding would fix it, but it rebuilds the labels and refuses a zone that holds cleaning work, so write the projects again instead:
 
 ```bash
 python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 ```
 
-`--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces `<zone>.qgs`, pointed at the version the `label_base` file names. In each GeoPackage it rewrites only the `label_reasons` table, and only when that table differs from `LABEL_REASONS`. Labels, flags and chips are never written, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes and leaves the GeoPackages untouched, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
+`--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces only `<zone>.qgs`, pointed at the version the `label_base` file names, and reads the GeoPackages only for their field names and versions, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
 
 Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone either of whose GeoPackages has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1. It also refuses a zone folder with no `label_base` file.
 
