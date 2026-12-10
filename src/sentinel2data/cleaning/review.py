@@ -1292,8 +1292,18 @@ def _rows_to_delete(gpkg, flag, *, held: bool = False) -> list[int]:
     raw_ids = parse_raw_ids(flag["raw_ids"])
     with closing(sqlite3.connect(gpkg)) as con:
         raw_ids = _deleted_raw_ids(con, flag["type"], raw_ids, flag.geometry)
-    labels = pyogrio.read_dataframe(gpkg, layer=LABELS_LAYER, fid_as_index=True)
-    named = labels[labels["raw_id"].isin(raw_ids)]
+    if not raw_ids:
+        return []
+    # Read only the named rows, not the whole table. A NULL raw_id never
+    # matches IN. The ids go in as integer literals, like the INTEGER column,
+    # since a flag can name more ids than SQLite takes as parameters.
+    named = pyogrio.read_dataframe(
+        gpkg,
+        layer=LABELS_LAYER,
+        fid_as_index=True,
+        columns=["status"],
+        where=f"raw_id IN ({', '.join(str(int(r)) for r in raw_ids)})",
+    ).sort_index()
     live = named["status"].isin(ROAD_STATUSES)
     if flag["type"] in AREA_DELETING_FLAG_TYPES:
         inside = shapely.covers(flag.geometry, named.geometry.to_numpy())
