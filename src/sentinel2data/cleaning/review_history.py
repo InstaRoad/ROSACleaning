@@ -84,7 +84,7 @@ class Recording:
     change: Change | None = None
 
 
-def watch(con: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
+def start_capture(con: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
     """Install row capture on the write's own connection.
 
     The first trigger to see a fid records the old row or that the fid did
@@ -122,7 +122,9 @@ def watch(con: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
     return columns
 
 
-def changed(con: sqlite3.Connection, watched: dict[str, tuple[str, ...]]) -> Change:
+def read_captured_changes(
+    con: sqlite3.Connection, original_columns: dict[str, tuple[str, ...]]
+) -> Change:
     """Compare touched rows and include rows in tables the write created."""
     present = _tables(con)
     rows = []
@@ -130,7 +132,7 @@ def changed(con: sqlite3.Connection, watched: dict[str, tuple[str, ...]]) -> Cha
     for at, table in enumerate(TABLES):
         if table not in present:
             continue
-        if table in watched:
+        if table in original_columns:
             log = f'temp."review_undo_{at}"'
             before = {
                 fid: None if inserted else tuple(image)
@@ -143,7 +145,7 @@ def changed(con: sqlite3.Connection, watched: dict[str, tuple[str, ...]]) -> Cha
             before = {}
             cursor = con.execute(f'SELECT * FROM main."{table}"')
         names = tuple(d[0] for d in cursor.description)
-        if table in watched and names != watched[table]:
+        if table in original_columns and names != original_columns[table]:
             raise ValueError(f"{table} changed its columns during a write")
         fid_at = names.index("fid")
         after = {r[fid_at]: r for r in cursor}

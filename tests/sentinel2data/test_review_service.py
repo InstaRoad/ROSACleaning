@@ -849,35 +849,35 @@ def test_mark_chip_rejects_a_pending_proposal_whose_flag_was_reviewed(zone):
     assert reviewed(zone, proposal.fid) == (True, "Sipho")
 
 
-def test_mark_chip_rolls_back_if_a_flag_changes_between_read_and_write(
-    zone, zones, monkeypatch
+@pytest.mark.parametrize("inside_chip", [True, False], ids=["in chip", "other chip"])
+def test_mark_chip_answers_with_flag_edits_committed_before_its_write_lock(
+    zone, zones, monkeypatch, inside_chip
 ):
-    chip = review.chips(zone)[0].fid
-    first, second = add_flags_in(zone, chip, 2)
-    original = review._snapshot
+    chip, other_chip = (c.fid for c in review.chips(zone)[:2])
+    (fid,) = add_flags_in(zone, chip if inside_chip else other_chip, 1)
+    original = review._writing
 
-    def concurrent_change(*args, **kwargs):
-        snapshot = original(*args, **kwargs)
-        update_in_place(zones, "flags", "annotator", "Sipho", [second])
-        return snapshot
+    def writing_after_flag_edit(*args, **kwargs):
+        update_in_place(zones, "flags", "annotator", "Sipho", [fid])
+        update_in_place(zones, "flags", "reviewed", 1, [fid])
+        return original(*args, **kwargs)
 
+    service = Service()
     with monkeypatch.context() as patch:
-        patch.setattr(review, "_snapshot", concurrent_change)
-        response = handle(
-            {
-                "op": "set_chip_reviewed",
-                "gpkg": str(zone),
-                "fid": chip,
-                "reviewed": True,
-                "annotator": "Thandi",
-            }
+        patch.setattr(review, "_writing", writing_after_flag_edit)
+        answer = ask(
+            zone,
+            "set_chip_reviewed",
+            service,
+            fid=chip,
+            reviewed=True,
+            annotator="Thandi",
         )
 
-    assert response["error_type"] == "FlagChangedSinceRead"
-    assert str(second) in response["error"]
-    assert chip_state(zone, chip) == (False, None)
-    assert reviewed(zone, first) == (False, None)
-    assert reviewed(zone, second) == (False, "Sipho")
+    assert answer["state"] == ask(zone, "state", service)["state"]
+    entry = next(e for e in answer["state"]["items"] if e[0] == fid)
+    assert entry[3] is True
+    assert reviewed(zone, fid) == (True, "Sipho")
 
 
 def test_unmarking_a_chip_only_unmarks_the_chip(zone):

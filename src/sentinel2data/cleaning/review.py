@@ -548,28 +548,44 @@ def set_chip_reviewed(
     *,
     annotator: str,
     record: review_history.Recording | None = None,
-    chip_order: str = DEFAULT_CHIP_ORDER,
-) -> tuple[ChipReview, Snapshot]:
+) -> ChipReview:
     """Set the chip's review status. Marking it reviewed closes every
     unreviewed visible flag assigned to it and rejects pending proposals,
     including proposals on reviewed flags. Reviewed flags keep their
     annotator. Unmarking a chip changes only its review status.
+    """
+    result, _ = set_chip_reviewed_with_snapshot(
+        gpkg, fid, reviewed, annotator=annotator, record=record
+    )
+    return result
 
-    Also returns the zone's state after the write, in ``chip_order``: the
-    state read before it, with what the write changed applied, so the caller
-    need not read the zone again.
+
+def set_chip_reviewed_with_snapshot(
+    gpkg,
+    fid: int,
+    reviewed: bool,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> tuple[ChipReview, Snapshot]:
+    """Set the chip's review status and return the state for the service.
+
+    Apply the write's changes to the input snapshot so the service can answer
+    without reading the zone again.
     """
     annotator = _checked_annotator(annotator)
-    rows = _read_flags(gpkg)
-    snap = _snapshot(gpkg, rows, chip_order)
-    chip = next((c for c in snap.chips if c.fid == int(fid)), None)
-    if chip is None:
-        raise ValueError(f"{gpkg} has no chip with fid {fid}")
-
     flags_reviewed = proposals_rejected = 0
     marked, rejected = set(), set()
-    position = snap.position
     with _writing(gpkg, record=record) as con:
+        # The write lock keeps these reads consistent across connections.
+        rows = _read_flags(gpkg)
+        snap = _snapshot(gpkg, rows, chip_order)
+        chip = next((c for c in snap.chips if c.fid == int(fid)), None)
+        if chip is None:
+            raise ValueError(f"{gpkg} has no chip with fid {fid}")
+
+        position = snap.position
         ensure_review_tables(con)
         if reviewed:
             for item in snap.queue():
@@ -1474,10 +1490,12 @@ def _writing(gpkg, *, record: review_history.Recording | None = None):
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
         con.execute("BEGIN IMMEDIATE")
-        watched = review_history.watch(con) if record is not None else None
+        capture_columns = (
+            review_history.start_capture(con) if record is not None else None
+        )
         yield con
-        if watched is not None:
-            change = review_history.changed(con, watched)
+        if capture_columns is not None:
+            change = review_history.read_captured_changes(con, capture_columns)
     if record is not None:
         record.change = change
 

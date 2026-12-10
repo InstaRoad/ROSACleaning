@@ -248,7 +248,7 @@ def _dispatch(
             moved = _on_chip(snap, chip)
         case "set_chip_reviewed":
             fid = request["fid"]
-            review_result, moved = review.set_chip_reviewed(
+            review_result, moved = review.set_chip_reviewed_with_snapshot(
                 gpkg,
                 fid,
                 request["reviewed"],

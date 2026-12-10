@@ -143,8 +143,15 @@ def test_progress_counts_reviewed_chips_and_flags(zone):
     empty_chip = next(c for c in chips if not any(f.chip_fid == c.fid for f in flags))
     review.apply_fix(zone, flags[0].fid, annotator="Thandi")
     review.set_reviewed(zone, flags[1].fid, True, annotator="Thandi")
-    review.set_chip_reviewed(zone, empty_chip.fid, True, annotator="Thandi")
+    result = review.set_chip_reviewed(zone, empty_chip.fid, True, annotator="Thandi")
 
+    assert result == review.ChipReview(
+        chip_fid=empty_chip.fid,
+        chip=empty_chip.chip,
+        reviewed=True,
+        flags_reviewed=0,
+        proposals_rejected=0,
+    )
     now = review.progress(zone)
     assert (now.flags_reviewed, now.chips_reviewed) == (2, 1)
     assert (now.done, now.total, now.remaining) == (1, 32, 31)

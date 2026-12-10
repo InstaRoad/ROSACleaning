@@ -314,7 +314,7 @@ def hand_set(zone, table, fid, value):
 
 
 @pytest.mark.parametrize("action", ACTIONS)
-def test_a_hand_edit_to_any_table_a_write_changed_refuses_its_undo(
+def test_a_hand_edit_to_a_surviving_changed_row_refuses_undo(
     zone, service, set_up, action
 ):
     op, args, name = set_up(action, service)
@@ -469,6 +469,25 @@ def test_an_undo_after_a_hand_edit_is_refused_naming_the_rows(zone, zones, servi
     assert ask(zone, "state", service)["state"]["undo"] == f"apply fix on #{stub}"
 
 
+def test_undo_is_refused_when_a_deleted_proposal_row_was_recreated(zone, service):
+    fid = proposal(zone).fid
+    before = dump(zone)
+    ask(zone, "reject", service, fid=fid, annotator="Thandi")
+    after = dump(zone)
+    (deleted,) = [row for row in before["labels"] if row not in after["labels"]]
+    placeholders = ", ".join("?" for _ in deleted)
+    with closing(sqlite3.connect(zone)) as con, con:
+        gpkg_geometry.register_rtree_functions(con)
+        con.execute(f"INSERT INTO labels VALUES ({placeholders})", deleted)
+    edited = dump(zone)
+
+    answer = refused(zone, "undo", service)
+
+    assert answer["error_type"] == "ChangedByHand"
+    assert f"label {deleted[0]}" in answer["error"]
+    assert dump(zone) == edited
+
+
 def test_a_redo_after_a_hand_edit_is_refused_naming_the_rows(zone, zones, service):
     stub = flag_of_type(zone, "stub").fid
     ask(zone, "mark_reviewed", service, fid=stub, reviewed=True, annotator="Thandi")
@@ -493,8 +512,8 @@ def test_history_records_only_writes_from_the_actions_transaction(
 ):
     fid = flag_of_type(zone, "stub").fid
     other = proposal(zone).fid
-    original_watch = review_history.watch
-    original_changed = review_history.changed
+    original_start_capture = review_history.start_capture
+    original_read_captured_changes = review_history.read_captured_changes
     calls = []
 
     def check_locked(con):
@@ -502,16 +521,16 @@ def test_history_records_only_writes_from_the_actions_transaction(
             try_edit(zone, other)
         calls.append(con)
 
-    def watch(con):
+    def start_capture(con):
         check_locked(con)
-        return original_watch(con)
+        return original_start_capture(con)
 
-    def changed(con, watched):
+    def read_captured_changes(con, original_columns):
         check_locked(con)
-        return original_changed(con, watched)
+        return original_read_captured_changes(con, original_columns)
 
-    monkeypatch.setattr(review_history, "watch", watch)
-    monkeypatch.setattr(review_history, "changed", changed)
+    monkeypatch.setattr(review_history, "start_capture", start_capture)
+    monkeypatch.setattr(review_history, "read_captured_changes", read_captured_changes)
     ask(zone, "mark_reviewed", service, fid=fid, reviewed=True, annotator="Thandi")
     assert len(calls) == 2 and calls[0] is calls[1]
     try_edit(zone, other)
