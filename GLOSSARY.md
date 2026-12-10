@@ -76,11 +76,11 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 
 | Status | Reasons |
 | -- | -- |
-| added | `gap`, `additional_reference_road`, `identified_satellite_road` |
-| deleted | `stub`, `missing_reference_road`, `invalid_car_reference_road`, `identified_satellite_no_road`, `duplicate` |
+| added | `gap`, `additional_reference_road`, `identified_satellite_road`, `replaced` |
+| deleted | `stub`, `missing_reference_road`, `invalid_car_reference_road`, `identified_satellite_no_road`, `duplicate`, `replaced` |
 | modified | `misalignment`, `crossing`, `moved` |
 
-`moved` means the road itself changed, for example it was extended or its curve redrawn. `misalignment` means the label lies off the road's position in the imagery. A kept or proposed row has no reason. Before package version 2 the field was `defect`. Package version 3 renamed the `*_overture_road` reasons to `*_reference_road`, folded `temporally_added` and `temporally_removed` into the `identified_satellite_*` reasons, and removed `parallel_lines`.
+`moved` means the road itself changed, for example it was extended or its curve redrawn. `misalignment` means the label lies off the road's position in the imagery. `replaced` marks both rows when a road is redrawn as a new row: the old row is deleted and the new one added. A kept or proposed row has no reason. Before package version 2 the field was `defect`. Package version 3 renamed the `*_overture_road` reasons to `*_reference_road`, folded `temporally_added` and `temporally_removed` into the `identified_satellite_*` reasons, and removed `parallel_lines`.
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
