@@ -50,13 +50,14 @@ MAP_THEMES = {
 # The methodology's label layer standard: status -> the reasons allowed with it.
 # kept and proposed rows have no reason.
 LABEL_REASONS = {
-    "added": ["gap", "additional_reference_road", "identified_satellite_road"],
+    "added": ["gap", "additional_reference_road", "identified_satellite_road", "replaced"],
     "deleted": [
         "stub",
         "missing_reference_road",
         "invalid_car_reference_road",
         "identified_satellite_no_road",
         "duplicate",
+        "replaced",
     ],
     "modified": ["misalignment", "crossing", "moved"],
 }

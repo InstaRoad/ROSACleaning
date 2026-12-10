@@ -41,8 +41,8 @@ The frozen baseline supplies the zones and their kept tiles. The packager builds
 
   | status | reasons |
   | -- | -- |
-  | added | gap, additional_reference_road, identified_satellite_road |
-  | deleted | stub, missing_reference_road, invalid_car_reference_road, identified_satellite_no_road, duplicate |
+  | added | gap, additional_reference_road, identified_satellite_road, replaced |
+  | deleted | stub, missing_reference_road, invalid_car_reference_road, identified_satellite_no_road, duplicate, replaced |
   | modified | misalignment, crossing, moved |
 
   `kept` and `proposed` rows have no reason. `reason_problems` in `cleaning/zone_check.py` checks a zone's rows against this table, for `migrate-zones` and `check-zones`. Flag `type` is one of `gap`, `stub`, `duplicate`, `crossing`, `additional_reference_road`, `missing_reference_road` or `invalid_car_reference_road`. Flag `reviewed` is a boolean, false until an annotator applies the flag's fix, rejects its proposal, marks it reviewed or marks its chip reviewed.
