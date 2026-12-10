@@ -248,15 +248,19 @@ def package_label_base(gpkg) -> str | None:
 
 
 def rewrite_zone_project(folder: ZoneFolder) -> Path:
-    """Write ``folder``'s QGIS project again with the current styling, changing
+    """Write ``folder``'s QGIS project again with the current styling, and each
+    version's ``label_reasons`` table again with the current reasons, changing
     nothing else. Returns the project path.
 
     A project bakes in its styling, value lists and flag categories when the
     zone is packaged, so a zone packaged before a styling change keeps the old
     ones, and a flag whose type the project has no category for is not drawn at
     all. Repackaging would fix that, but it rebuilds the labels from the roads
-    parquet and refuses a zone holding cleaning work, so this rewrites the one
-    file instead. The GeoPackage is read for its field names, never written.
+    parquet and refuses a zone holding cleaning work, so this rewrites the
+    project instead. The form's reason drop-down and the review panel's reason
+    lists read the GeoPackage's ``label_reasons`` table, so a changed reason
+    list rewrites that table too. Nothing else in the GeoPackage is written,
+    and a table that already matches is left alone.
 
     Refuses a package of another version (``ZoneVersionMismatch``), because
     the project would not fit its columns.
@@ -283,6 +287,8 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
             raise ZoneVersionMismatch(version.gpkg, number)
     with rasterio.open(folder.s2_imagery) as src:
         crs, extent = src.crs.to_string(), tuple(src.bounds)
+    for version in folder.versions:
+        _refresh_label_reasons(version.gpkg)
     _write_project(folder, active, crs, extent)
     return folder.project
 
@@ -421,6 +427,27 @@ def empty_flags(crs) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(_empty_table(FLAG_FIELDS), geometry=gpd.GeoSeries([], crs=crs))
 
 
+def _reason_pairs() -> list[tuple[str, str]]:
+    """Every (status, reason) pair ``LABEL_REASONS`` allows, in contract order."""
+    return [(status, reason) for status, reasons in LABEL_REASONS.items() for reason in reasons]
+
+
+def _refresh_label_reasons(gpkg: Path) -> None:
+    """Make ``gpkg``'s ``label_reasons`` table list the contract's reasons.
+
+    The table is a copy of ``LABEL_REASONS`` that annotators never edit, so it
+    is replaced whole. A table that already matches is not written, so the file
+    is untouched.
+    """
+    pairs = _reason_pairs()
+    with closing(sqlite3.connect(gpkg)) as con, con:
+        stored = con.execute(f'SELECT status, reason FROM "{LABEL_REASONS_LAYER}" ORDER BY fid').fetchall()
+        if stored == pairs:
+            return
+        con.execute(f'DELETE FROM "{LABEL_REASONS_LAYER}"')
+        con.executemany(f'INSERT INTO "{LABEL_REASONS_LAYER}" (status, reason) VALUES (?, ?)', pairs)
+
+
 def write_zone_gpkg(path, raw, tiles, label_base):
     """Write the contract layers of a ``label_base`` version to a fresh GeoPackage at ``path``."""
     path = Path(path)
@@ -438,9 +465,8 @@ def write_zone_gpkg(path, raw, tiles, label_base):
     # A plain DataFrame, so pyogrio writes a table with no geometry column.
     pyogrio.write_dataframe(_empty_table(DETECTOR_RUN_FIELDS), path, layer=DETECTOR_RUNS_LAYER, driver="GPKG")
     # The QGIS labels form offers a row the reasons listed here for its status.
-    pairs = [(status, reason) for status, reasons in LABEL_REASONS.items() for reason in reasons]
     pyogrio.write_dataframe(
-        pd.DataFrame(pairs, columns=["status", "reason"]), path, layer=LABEL_REASONS_LAYER, driver="GPKG"
+        pd.DataFrame(_reason_pairs(), columns=["status", "reason"]), path, layer=LABEL_REASONS_LAYER, driver="GPKG"
     )
     # The QGIS labels form offers an added road these classes, and sets its
     # scale and buffer from them.
