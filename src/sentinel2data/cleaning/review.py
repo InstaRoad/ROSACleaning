@@ -1474,10 +1474,10 @@ def _writing(gpkg, *, record: review_history.Recording | None = None):
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
         con.execute("BEGIN IMMEDIATE")
-        before = review_history.read_rows(con) if record is not None else None
+        watched = review_history.watch(con) if record is not None else None
         yield con
-        if before is not None:
-            change = review_history.change(before, review_history.read_rows(con))
+        if watched is not None:
+            change = review_history.changed(con, watched)
     if record is not None:
         record.change = change
 
