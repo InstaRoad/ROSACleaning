@@ -234,6 +234,85 @@ def test_apply_fix_on_an_area_flag_with_no_named_row_inside_it_is_refused(
     assert "needs_qgis" not in answer["error"]
 
 
+def previewed_and_deleted(zone, fid) -> tuple[list, list]:
+    """The labels fids the fix preview shows on moving to flag ``fid``, and
+    the ones Apply fix on it then deletes."""
+    preview = ask(zone, "select_flag", fid=fid)["state"]["fix"]["labels"]
+    deleted = ask(zone, "apply_fix", fid=fid, annotator="Thandi")["deleted"]
+    return preview, deleted
+
+
+def add_label_rows(zone, lines, raw_ids):
+    """Append ``kept`` labels rows along ``lines`` with ``raw_ids`` (None for
+    a road drawn by hand), the way QGIS saves new rows. Returns their fids."""
+    labels = read(zone, "labels")
+    new = labels.iloc[[0] * len(lines)].set_geometry(list(lines), crs=labels.crs)
+    new["raw_id"] = pd.array(raw_ids, dtype="Int64")
+    new["status"] = "kept"
+    pyogrio.write_dataframe(
+        new.reset_index(drop=True), zone, layer="labels", append=True
+    )
+    return read(zone, "labels").index[-len(lines) :].tolist()
+
+
+@pytest.mark.parametrize("flag_type", ["stub", "duplicate"])
+def test_the_fix_preview_shows_the_rows_apply_fix_deletes(
+    zone, zones, shared_synthetic_zone, flag_type
+):
+    case = {"stub": "dangling_stub", "duplicate": "near_duplicate"}[flag_type]
+    road = shared_synthetic_zone.cases[case].geometries[1 if flag_type == "stub" else 0]
+    labels = read(zone, "labels")
+    rows = labels.index[
+        (labels["raw_id"] == raw_id_of(zones, road)).to_numpy()
+    ].tolist()
+    # A road drawn by hand over the named one, with no raw_id.
+    add_label_rows(zone, [road], [None])
+
+    preview, deleted = previewed_and_deleted(zone, flag_of_type(zone, flag_type).fid)
+
+    assert preview == deleted == rows
+
+
+@pytest.mark.parametrize("flag_type", AREA_DELETING)
+def test_the_fix_preview_of_an_area_flag_shows_only_named_rows_inside_it(
+    zone, zones, shared_synthetic_zone, flag_type
+):
+    _, (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    area = last.buffer(15.0).envelope
+    labels = read(zone, "labels")
+    (row,) = labels.index[(labels["raw_id"] == last_id).to_numpy()]
+    x0, y0, x1, _ = area.bounds
+    # A piece of the named road split off in QGIS just outside the flag, and
+    # a road drawn by hand inside it, with no raw_id.
+    add_label_rows(
+        zone,
+        [shapely.LineString([(x0, y0 - 0.5), (x1, y0 - 0.5)]), last],
+        [last_id, None],
+    )
+    fid = add_area_flag(zone, area, [last_id], flag_type)
+
+    preview, deleted = previewed_and_deleted(zone, fid)
+
+    assert preview == deleted == [row]
+
+
+def test_the_fix_preview_handles_a_flag_naming_many_raw_ids(
+    zone, zones, shared_synthetic_zone
+):
+    (long, long_id), (last, last_id) = split_dead_end(zones, shared_synthetic_zone)
+    labels = read(zone, "labels")
+    rows = labels.index[labels["raw_id"].isin([long_id, last_id]).to_numpy()].tolist()
+    # More raw_ids than SQLite takes as query parameters.
+    absent = range(10_000_000, 10_040_000)
+    fid = add_area_flag(
+        zone, missing_road_area(long, last), [long_id, last_id, *absent]
+    )
+
+    preview, deleted = previewed_and_deleted(zone, fid)
+
+    assert preview == deleted == rows
+
+
 def test_apply_fix_on_an_additional_reference_road_flag_needs_a_road_drawn_inside_it(
     zone,
 ):
@@ -587,6 +666,34 @@ def test_chip_navigation_defaults_to_snake_rows_and_stops_at_ends(zone):
     assert ask(zone, "next_chip")["moved"] is False
     refused(zone, "go_to_chip", fid=9999)
     refused(zone, "state", chip_order="diagonal")
+
+
+@pytest.mark.parametrize("scope", [None, "chip"])
+def test_a_move_answers_with_the_state_a_fresh_read_gives(zone, scope):
+    # A move answers from the state it read before moving, so its answer must
+    # match what the zone holds after the move, at the ends too.
+    listed = {"filter": {"scope": scope}} if scope else {}
+    flags = [e[0] for e in ask(zone, "state")["state"]["items"]]
+    chips = [c.fid for c in review.chips(zone)]
+    moves = [
+        ("previous_flag", {}),
+        ("next_flag", {}),
+        ("next_flag", {}),
+        ("select_found_flag", {"fid": flags[-1]}),
+        ("next_flag", {}),
+        ("select_found_flag", {"fid": flags[0]}),
+        ("previous_chip", {}),
+        ("next_chip", {}),
+        ("go_to_chip", {"fid": chips[-1]}),
+        ("next_chip", {}),
+        ("go_to_chip", {"fid": chips[0]}),
+    ]
+    if scope is None:
+        moves.append(("select_flag", {"fid": flags[len(flags) // 2]}))
+    for op, args in moves:
+        moved = ask(zone, op, **listed, **args)["state"]
+        fresh = ask(zone, "state", active_fid=moved["active_fid"], **listed)
+        assert moved == fresh["state"], op
 
 
 def test_mark_chip_reviewed_reviews_unreviewed_flags_rejects_proposals_and_preserves_reviewed(
