@@ -696,6 +696,57 @@ def test_a_move_answers_with_the_state_a_fresh_read_gives(zone, scope):
         assert moved == fresh["state"], op
 
 
+@pytest.mark.parametrize("scope", [None, "chip"])
+def test_a_write_undo_or_redo_answers_with_the_state_a_fresh_read_gives(zone, scope):
+    # A write, undo or redo answers from the state it read to choose the next
+    # position, so its answer must match what the zone holds afterwards, at
+    # the ends of the list too and when the position is cleared.
+    service = Service()
+    listed = {"filter": {"scope": scope}} if scope else {}
+    proposal = next(i for i in review.build_queue(zone) if i.is_proposal)
+    stub, crossing = flag_of_type(zone, "stub"), flag_of_type(zone, "crossing")
+    chips = [c.fid for c in review.chips(zone)]
+    chip = proposal.chip_fid
+    add_flags_in(zone, chip, 3)
+    ask(zone, "go_to_chip", service, fid=chip, **listed)
+    flags = [e[0] for e in ask(zone, "state", service, **listed)["state"]["items"]]
+    by = {"annotator": "Thandi"}
+    steps = [
+        ("mark_reviewed", {"fid": flags[0], "reviewed": True, **by}),
+        ("undo", {}),
+        ("redo", {}),
+        ("mark_reviewed", {"fid": flags[-1], "reviewed": True, **by}),
+        ("mark_reviewed", {"fid": flags[-1], "reviewed": False, "stay": True, **by}),
+        # A chip mark that reviews the current flag clears the position.
+        ("select_flag", {"fid": flags[1]}),
+        ("set_chip_reviewed", {"fid": chip, "reviewed": True, **by}),
+        ("undo", {}),
+        ("redo", {}),
+        ("undo", {}),
+        # One that rejects the current flag's proposal stays on it.
+        ("mark_reviewed", {"fid": proposal.fid, "reviewed": True, "stay": True, **by}),
+        ("set_chip_reviewed", {"fid": chip, "reviewed": True, **by}),
+        ("undo", {}),
+        ("reject", {"fid": proposal.fid, **by}),
+        ("apply_fix", {"fid": stub.fid, "stay": True, **by}),
+        ("apply_fix", {"fid": crossing.fid, **by}),
+        ("undo", {}),
+        ("undo", {}),
+        ("redo", {}),
+        ("set_chip_reviewed", {"fid": chips[-1], "reviewed": True, **by}),
+        ("set_chip_reviewed", {"fid": chips[-1], "reviewed": False, **by}),
+        ("undo", {}),
+        ("undo", {}),
+        ("redo", {}),
+    ]
+    for n, (op, args) in enumerate(steps):
+        answered = ask(zone, op, service, **listed, **args)["state"]
+        if args.get("stay"):
+            assert answered["item"]["fid"] == args["fid"], (n, op)
+        fresh = ask(zone, "state", service, active_fid=answered["active_fid"], **listed)
+        assert answered == fresh["state"], (n, op)
+
+
 def test_mark_chip_reviewed_reviews_unreviewed_flags_rejects_proposals_and_preserves_reviewed(
     zone,
 ):
