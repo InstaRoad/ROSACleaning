@@ -196,13 +196,11 @@ Every row you change gets one `reason`. Each status allows its own reasons, and 
 | `added` | `gap` | A road stops short of a road it clearly joins. Add the short connecting road. |
 | `added` | `additional_reference_road` | The reference source has a road that the labels do not, and the reference imagery shows it. Accept its proposal, or draw it from the imagery. |
 | `added` | `identified_satellite_road` | You found a road in the imagery that the labels do not have, with no flag pointing at it. This includes a road that only the 2020 Sentinel-2 image shows. See [Check a road on Sentinel-2](#check-a-road-on-sentinel-2). |
-| `added` | `replaced` | You redrew a road as a new row instead of editing its label. Give the old row `deleted` with `replaced` too. |
 | `deleted` | `stub` | A short dead-end branch sticks out where the imagery shows no road. The detector looks at branches shorter than 30 m. |
 | `deleted` | `missing_reference_road` | The reference source has no road where the label has one, and the reference imagery shows none either. |
 | `deleted` | `invalid_car_reference_road` | The label is a track or path that a car can't drive, which the reference source marks as a non-car class. |
 | `deleted` | `identified_satellite_no_road` | You found a label where the imagery shows no road, with no flag pointing at it. This includes a road that the 2020 Sentinel-2 image clearly lacks. |
 | `deleted` | `duplicate` | Two labels lie on the same road. Delete the extra one. |
-| `deleted` | `replaced` | You redrew this road as a new row. Give the new row `added` with `replaced` too. |
 | `modified` | `misalignment` | The road exists but the line lies off its centre in the reference imagery. |
 | `modified` | `crossing` | Two roads cross without a shared vertex, and you add the junction vertex. |
 | `modified` | `moved` | The road itself has changed, for example it was extended or its curve redrawn. |
