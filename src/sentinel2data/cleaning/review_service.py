@@ -80,8 +80,8 @@ class Service:
 
         listed = _listed(request)
         if op in ("undo", "redo"):
-            self._step(gpkg, op, **listed)
-            return {"ok": True, "state": self._state(gpkg, **listed)}
+            stepped = self._step(gpkg, op, **listed)
+            return {"ok": True, "state": self._state(gpkg, **listed, snap=stepped)}
 
         record = review_history.Recording()
         answer, action, moved = _dispatch(request, record, **listed)
@@ -91,11 +91,19 @@ class Service:
         active_fid = None
         if action is not None and action.layer == review.FLAGS_LAYER:
             assert action.fid is not None
+            # The write is done, so the state read here is the answer's state
+            # too, at the position chosen from it.
+            snap = review.snapshot(gpkg, chip_order=listed["chip_order"])
             if request.get("stay"):
-                review.select_flag(gpkg, action.fid, include_filtered=True, **listed)
+                flag = review.select_flag(
+                    gpkg, action.fid, include_filtered=True, snap=snap, **listed
+                )
                 active_fid = action.fid
             else:
-                review.go_past(gpkg, action.layer, action.fid, **listed)
+                flag = review.go_past(
+                    gpkg, action.layer, action.fid, snap=snap, **listed
+                )
+            moved = _at_flag(snap, flag)
         elif op == "select_found_flag":
             active_fid = request["fid"]
         elif op in ("state", "copy_reference"):
@@ -104,9 +112,11 @@ class Service:
         state = self._state(gpkg, **listed, active_fid=active_fid, snap=moved)
         return answer | {"state": state}
 
-    def _step(self, gpkg, op, *, queue_filter, chip_order):
+    def _step(self, gpkg, op, *, queue_filter, chip_order) -> review.Snapshot | None:
         """Undo the last write, or redo the last undone, and stay on its flag
-        or chip. A write whose rows changed since is refused and kept."""
+        or chip. A write whose rows changed since is refused and kept.
+        Returns the zone's state after, when it read it to choose the flag
+        or chip."""
         side, other = (self.undo, self.redo) if op == "undo" else (self.redo, self.undo)
         if not side:
             raise NothingToStep(op)
@@ -115,12 +125,21 @@ class Service:
         action = step.action
         put(gpkg, step.change, f"{op} {action.name}")
         other.append(side.pop())
-        if action.layer == review.FLAGS_LAYER and action.fid is not None:
-            review.stay_on(
-                gpkg, action.layer, action.fid, queue_filter, chip_order=chip_order
+        if action.fid is None or action.layer is None:
+            return None
+        snap = review.snapshot(gpkg, chip_order=chip_order)
+        if action.layer == review.FLAGS_LAYER:
+            flag = review.stay_on(
+                gpkg,
+                action.layer,
+                action.fid,
+                queue_filter,
+                chip_order=chip_order,
+                snap=snap,
             )
-        elif action.layer == review.CHIPS_LAYER and action.fid is not None:
-            review.go_to_chip(gpkg, action.fid, chip_order=chip_order)
+            return _at_flag(snap, flag)
+        chip = review.go_to_chip(gpkg, action.fid, chip_order=chip_order, snap=snap)
+        return _on_chip(snap, chip)
 
     def _state(
         self, gpkg, *, queue_filter, chip_order, active_fid=None, snap=None
@@ -139,9 +158,10 @@ class NothingToStep(Exception):
 def _dispatch(
     request: dict, record: review_history.Recording, *, queue_filter, chip_order
 ) -> tuple[dict, Action | None, review.Snapshot | None]:
-    """Run one request. Each write also describes its undo step. A move also
-    returns the zone's state after it: a move writes only the position, so
-    the state it read, at the new position, is the answer's state too."""
+    """Run one request. Each write also describes its undo step. A move, and
+    a chip mark, also return the zone's state after it: a move writes only
+    the position, so the state it read, at the new position, is the answer's
+    state too."""
     gpkg = request["gpkg"]
     listed = {"queue_filter": queue_filter, "chip_order": chip_order}
     answer: dict = {"ok": True}
@@ -228,12 +248,13 @@ def _dispatch(
             moved = _on_chip(snap, chip)
         case "set_chip_reviewed":
             fid = request["fid"]
-            review_result = review.set_chip_reviewed(
+            review_result, moved = review.set_chip_reviewed_with_snapshot(
                 gpkg,
                 fid,
                 request["reviewed"],
                 annotator=request["annotator"],
                 record=record,
+                chip_order=chip_order,
             )
             answer["chip_review"] = dataclasses.asdict(review_result)
             done = "reviewed" if review_result.reviewed else "not reviewed"
@@ -250,6 +271,13 @@ def _on_flag(snap: review.Snapshot, flag: review.FlagItem | None) -> review.Snap
     if flag is None:
         return snap
     return dataclasses.replace(snap, position=(review.FLAGS_LAYER, flag.fid))
+
+
+def _at_flag(snap: review.Snapshot, flag: review.FlagItem | None) -> review.Snapshot:
+    """``snap`` after an action stored ``flag`` as the position, or cleared
+    the position when ``flag`` is None."""
+    position = None if flag is None else (review.FLAGS_LAYER, flag.fid)
+    return dataclasses.replace(snap, position=position)
 
 
 def _on_chip(snap: review.Snapshot, chip: review.ChipItem | None) -> review.Snapshot:
@@ -280,7 +308,8 @@ def _state(
     active_fid: int | None,
     snap: review.Snapshot | None = None,
 ) -> dict:
-    # The one read of the zone for this answer, unless a move just read it.
+    # The one read of the zone for this answer, unless the request read it
+    # already.
     snap = snap or review.snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
     selected = None

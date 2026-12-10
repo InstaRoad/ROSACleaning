@@ -82,46 +82,262 @@ def first_reference_road(zone) -> int:
     return int(reference_roads(zone).index[0])
 
 
-# Each action as (op, args, the name its undo step shows), for the zone.
+def proposals_of(zone) -> list[review.FlagItem]:
+    return [i for i in review.build_queue(zone) if i.is_proposal]
+
+
+# Each write type as (the requests that set it up, then the write's op, args
+# and the name its undo step shows), for the zone. The train zone has three
+# gap proposals, the first two sharing their road rows, a stub, a duplicate
+# and a crossing.
 ACTIONS = {
-    "apply fix on a proposal": lambda z: (
-        "apply_fix",
-        {"fid": (f := proposal(z).fid)},
-        f"apply fix on #{f}",
-    ),
-    "reject": lambda z: ("reject", {"fid": (f := proposal(z).fid)}, f"reject #{f}"),
     "mark reviewed": lambda z: (
+        [],
         "mark_reviewed",
         {"fid": (f := flag_of_type(z, "stub").fid), "reviewed": True},
         f"#{f} reviewed",
     ),
+    "unmark reviewed": lambda z: (
+        [
+            (
+                "mark_reviewed",
+                {"fid": (f := flag_of_type(z, "stub").fid), "reviewed": True},
+            )
+        ],
+        "mark_reviewed",
+        {"fid": f, "reviewed": False},
+        f"#{f} not reviewed",
+    ),
+    "apply fix on a stub": lambda z: (
+        [],
+        "apply_fix",
+        {"fid": (f := flag_of_type(z, "stub").fid)},
+        f"apply fix on #{f}",
+    ),
+    "apply fix on a duplicate": lambda z: (
+        [],
+        "apply_fix",
+        {"fid": (f := flag_of_type(z, "duplicate").fid)},
+        f"apply fix on #{f}",
+    ),
+    "apply fix that only marks": lambda z: (
+        [],
+        "apply_fix",
+        {"fid": (f := flag_of_type(z, "crossing").fid)},
+        f"apply fix on #{f}",
+    ),
+    "apply fix on a proposal": lambda z: (
+        [],
+        "apply_fix",
+        {"fid": (f := proposal(z).fid)},
+        f"apply fix on #{f}",
+    ),
+    "apply fix on a proposal sharing roads with an accepted one": lambda z: (
+        [("apply_fix", {"fid": (p := proposals_of(z))[0].fid})],
+        "apply_fix",
+        {"fid": (f := p[1].fid)},
+        f"apply fix on #{f}",
+    ),
+    "apply fix on a rejected proposal": lambda z: (
+        [("reject", {"fid": (f := proposal(z).fid)})],
+        "apply_fix",
+        {"fid": f},
+        f"apply fix on #{f}",
+    ),
+    "reject": lambda z: ([], "reject", {"fid": (f := proposal(z).fid)}, f"reject #{f}"),
+    "reject an accepted proposal": lambda z: (
+        [("apply_fix", {"fid": (f := proposal(z).fid)})],
+        "reject",
+        {"fid": f},
+        f"reject #{f}",
+    ),
+    "undo fix on a stub": lambda z: (
+        [("apply_fix", {"fid": (f := flag_of_type(z, "stub").fid)})],
+        "undo_fix",
+        {"fid": f},
+        f"undo fix on #{f}",
+    ),
+    "undo fix on an accepted proposal": lambda z: (
+        [("apply_fix", {"fid": (f := proposal(z).fid)})],
+        "undo_fix",
+        {"fid": f},
+        f"undo fix on #{f}",
+    ),
+    "undo fix on a rejected proposal": lambda z: (
+        [("reject", {"fid": (f := proposal(z).fid)})],
+        "undo_fix",
+        {"fid": f},
+        f"undo fix on #{f}",
+    ),
     "mark chip reviewed": lambda z: (
+        [],
         "set_chip_reviewed",
         {"fid": (c := proposal(z)).chip_fid, "reviewed": True},
         f"chip {c.chip} reviewed",
     ),
+    "unmark chip reviewed": lambda z: (
+        [
+            (
+                "set_chip_reviewed",
+                {"fid": (c := proposal(z)).chip_fid, "reviewed": True},
+            )
+        ],
+        "set_chip_reviewed",
+        {"fid": c.chip_fid, "reviewed": False},
+        f"chip {c.chip} not reviewed",
+    ),
     "copy reference": lambda z: (
+        [],
         "copy_reference",
         {"reference_fids": [first_reference_road(z)]},
         "copy reference road",
     ),
+    "copy two reference roads": lambda z: (
+        [],
+        "copy_reference",
+        {"reference_fids": [int(f) for f in reference_roads(z).index[:2]]},
+        "copy 2 reference roads",
+    ),
 }
+
+# The review core's own tables, which a zone has only after its first write.
+REVIEW_LOG_TABLES = (
+    "flag_deletions",
+    "proposal_rows",
+    "connector_vertices",
+    "reference_copies",
+    "review_position",
+)
+
+
+def tables(zone) -> set[str]:
+    with closing(sqlite3.connect(zone)) as con:
+        return {n for (n,) in con.execute("SELECT name FROM sqlite_master")}
+
+
+def schema(zone) -> set[tuple[str, str]]:
+    with closing(sqlite3.connect(zone)) as con:
+        return set(con.execute("SELECT type, name FROM sqlite_master"))
+
+
+@pytest.fixture(params=["no review logs yet", "review logs exist"])
+def set_up(request, zone):
+    """Sets up a write type on the zone, returning its op, args and name.
+    The first param leaves the zone without review log tables when the
+    write type needs no setup, so its write is the zone's first."""
+
+    def run(action, service):
+        setup, op, args, name = ACTIONS[action](zone)
+        if request.param == "review logs exist":
+            other = Service()  # its undo step is not the service's under test
+            crossing = flag_of_type(zone, "crossing").fid
+            ask(
+                zone,
+                "mark_reviewed",
+                other,
+                fid=crossing,
+                reviewed=True,
+                annotator="Sipho",
+            )
+            ask(zone, "undo", other)
+            assert set(REVIEW_LOG_TABLES) <= tables(zone)
+        elif not setup:
+            assert not set(REVIEW_LOG_TABLES) & tables(zone)
+        for set_op, set_args in setup:
+            ask(zone, set_op, service, annotator="Sipho", **set_args)
+        return op, args, name
+
+    return run
 
 
 @pytest.mark.parametrize("action", ACTIONS)
 def test_each_action_undone_puts_the_zone_back_and_redone_does_it_again(
-    zone, service, action
+    zone, service, set_up, action
 ):
-    op, args, name = ACTIONS[action](zone)
+    op, args, name = set_up(action, service)
     before = dump(zone)
+    known_schema = schema(zone)
     ask(zone, op, service, annotator="Thandi", **args)
     after = dump(zone)
     assert after != before
+    written_schema = schema(zone)
+    assert known_schema <= written_schema
+    assert written_schema - known_schema <= {("table", t) for t in REVIEW_LOG_TABLES}
 
     assert ask(zone, "undo", service)["state"]["redo"] == name
     assert dump(zone) == before
+    assert schema(zone) == written_schema
     assert ask(zone, "redo", service)["state"]["undo"] == name
     assert dump(zone) == after
+    assert schema(zone) == written_schema
+    assert ask(zone, "undo", service)["state"]["redo"] == name
+    assert dump(zone) == before
+
+
+def test_undo_and_redo_restore_a_review_log_whose_fid_is_not_first(zone, service):
+    with closing(sqlite3.connect(zone)) as con, con:
+        con.execute(
+            "CREATE TABLE flag_deletions (flag_fid INTEGER NOT NULL, "
+            "fid INTEGER PRIMARY KEY AUTOINCREMENT, label_fid INTEGER NOT NULL, "
+            "status TEXT, reason TEXT, annotator TEXT)"
+        )
+    flag = flag_of_type(zone, "stub").fid
+    ask(zone, "apply_fix", service, fid=flag, annotator="Thandi")
+    fixed = dump(zone)
+    ask(zone, "undo_fix", service, fid=flag, annotator="Sipho")
+    restored = dump(zone)
+
+    ask(zone, "undo", service)
+
+    assert dump(zone) == fixed
+    ask(zone, "redo", service)
+    assert dump(zone) == restored
+
+
+def changed_rows(before: dict, after: dict) -> dict[str, list[tuple]]:
+    """Per table, the rows a write left that differ from the rows before it."""
+    return {
+        t: [row for row in after[t] if row not in before[t]]
+        for t in WRITTEN_TABLES
+        if any(row not in before[t] for row in after[t])
+    }
+
+
+def hand_set(zone, table, fid, value):
+    """Set the last column of ``table`` row ``fid`` to ``value``, the way
+    QGIS saves an edit (see ``update_in_place``)."""
+    with closing(sqlite3.connect(zone)) as con, con:
+        gpkg_geometry.register_rtree_functions(con)
+        cursor = con.execute(f'SELECT * FROM "{table}" LIMIT 0')
+        column = cursor.description[-1][0]
+        con.execute(f'UPDATE "{table}" SET "{column}" = ? WHERE fid = ?', (value, fid))
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_hand_edit_to_a_surviving_changed_row_refuses_undo(
+    zone, service, set_up, action
+):
+    op, args, name = set_up(action, service)
+    before = dump(zone)
+    ask(zone, op, service, annotator="Thandi", **args)
+    after = dump(zone)
+    changed = changed_rows(before, after)
+    assert changed
+
+    for table, rows in changed.items():
+        row = rows[0]
+        hand_set(zone, table, row[0], "Hand edit")
+        edited = dump(zone)
+
+        answer = refused(zone, "undo", service)
+
+        assert answer["error_type"] == "ChangedByHand", (table, answer)
+        assert dump(zone) == edited
+        hand_set(zone, table, row[0], row[-1])
+        assert dump(zone) == after
+
+    assert ask(zone, "undo", service)["state"]["redo"] == name
+    assert dump(zone) == before
 
 
 def test_unmark_reviewed_undo_fix_and_unmark_chip_are_undone_too(zone, service):
@@ -253,6 +469,25 @@ def test_an_undo_after_a_hand_edit_is_refused_naming_the_rows(zone, zones, servi
     assert ask(zone, "state", service)["state"]["undo"] == f"apply fix on #{stub}"
 
 
+def test_undo_is_refused_when_a_deleted_proposal_row_was_recreated(zone, service):
+    fid = proposal(zone).fid
+    before = dump(zone)
+    ask(zone, "reject", service, fid=fid, annotator="Thandi")
+    after = dump(zone)
+    (deleted,) = [row for row in before["labels"] if row not in after["labels"]]
+    placeholders = ", ".join("?" for _ in deleted)
+    with closing(sqlite3.connect(zone)) as con, con:
+        gpkg_geometry.register_rtree_functions(con)
+        con.execute(f"INSERT INTO labels VALUES ({placeholders})", deleted)
+    edited = dump(zone)
+
+    answer = refused(zone, "undo", service)
+
+    assert answer["error_type"] == "ChangedByHand"
+    assert f"label {deleted[0]}" in answer["error"]
+    assert dump(zone) == edited
+
+
 def test_a_redo_after_a_hand_edit_is_refused_naming_the_rows(zone, zones, service):
     stub = flag_of_type(zone, "stub").fid
     ask(zone, "mark_reviewed", service, fid=stub, reviewed=True, annotator="Thandi")
@@ -277,16 +512,25 @@ def test_history_records_only_writes_from_the_actions_transaction(
 ):
     fid = flag_of_type(zone, "stub").fid
     other = proposal(zone).fid
-    original = review_history.read_rows
+    original_start_capture = review_history.start_capture
+    original_read_captured_changes = review_history.read_captured_changes
     calls = []
 
-    def read_rows(con):
+    def check_locked(con):
         with pytest.raises(sqlite3.OperationalError, match="locked"):
             try_edit(zone, other)
         calls.append(con)
-        return original(con)
 
-    monkeypatch.setattr(review_history, "read_rows", read_rows)
+    def start_capture(con):
+        check_locked(con)
+        return original_start_capture(con)
+
+    def read_captured_changes(con, original_columns):
+        check_locked(con)
+        return original_read_captured_changes(con, original_columns)
+
+    monkeypatch.setattr(review_history, "start_capture", start_capture)
+    monkeypatch.setattr(review_history, "read_captured_changes", read_captured_changes)
     ask(zone, "mark_reviewed", service, fid=fid, reviewed=True, annotator="Thandi")
     assert len(calls) == 2 and calls[0] is calls[1]
     try_edit(zone, other)

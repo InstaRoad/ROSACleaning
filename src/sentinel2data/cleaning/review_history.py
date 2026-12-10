@@ -44,7 +44,6 @@ ROW_NAMES = {
 }
 
 Row = tuple  # one row's values, in its table's column order
-Rows = dict[str, tuple[tuple[str, ...], dict[int, Row]]]  # table -> columns, fid -> row
 
 
 @dataclass(frozen=True)
@@ -85,41 +84,89 @@ class Recording:
     change: Change | None = None
 
 
-def read_rows(con: sqlite3.Connection) -> Rows:
-    """Every row of ``TABLES`` in the current transaction."""
-    present = {
-        n for (n,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-    rows: Rows = {}
-    for table in TABLES:
-        if table not in present:
-            rows[table] = ((), {})
-            continue
-        cursor = con.execute(f'SELECT * FROM "{table}"')
-        columns = tuple(d[0] for d in cursor.description)
-        fid_at = columns.index("fid")
-        rows[table] = (columns, {r[fid_at]: r for r in cursor})
-    return rows
+def start_capture(con: sqlite3.Connection) -> dict[str, tuple[str, ...]]:
+    """Install row capture on the write's own connection.
 
-
-def change(before: Rows, after: Rows) -> Change:
-    """The rows that differ between two reads of the same zone."""
-    changed = []
+    The first trigger to see a fid records the old row or that the fid did
+    not exist. The TEMP tables and triggers live until the connection closes.
+    """
+    present = _tables(con)
     columns = {}
-    for table in TABLES:
-        old_columns, old = before[table]
-        new_columns, new = after[table]
-        if old_columns and new_columns and old_columns != new_columns:
+    for at, table in enumerate(TABLES):
+        if table not in present:
+            continue
+        cursor = con.execute(f'SELECT * FROM main."{table}" LIMIT 0')
+        names = tuple(d[0] for d in cursor.description)
+        columns[table] = names
+        log = f'"review_undo_{at}"'
+        quoted = ", ".join(f'"{name}"' for name in names)
+        old = ", ".join(f'old."{name}"' for name in names)
+        con.execute(
+            f'CREATE TEMP TABLE {log} ("review_undo inserted", {quoted}, '
+            'PRIMARY KEY ("fid"))'
+        )
+        for event in ("UPDATE", "DELETE"):
+            con.execute(
+                f'CREATE TEMP TRIGGER "review_undo_{at}_{event.lower()}" '
+                f'BEFORE {event} ON main."{table}" '
+                f"WHEN NOT EXISTS (SELECT 1 FROM {log} WHERE fid = old.fid) "
+                f"BEGIN INSERT INTO {log} VALUES (0, {old}); END"
+            )
+        con.execute(
+            f'CREATE TEMP TRIGGER "review_undo_{at}_insert" '
+            f'AFTER INSERT ON main."{table}" '
+            f"WHEN NOT EXISTS (SELECT 1 FROM {log} WHERE fid = new.fid) "
+            f'BEGIN INSERT INTO {log} ("review_undo inserted", "fid") '
+            "VALUES (1, new.fid); END"
+        )
+    return columns
+
+
+def read_captured_changes(
+    con: sqlite3.Connection, original_columns: dict[str, tuple[str, ...]]
+) -> Change:
+    """Compare touched rows and include rows in tables the write created."""
+    present = _tables(con)
+    rows = []
+    columns = {}
+    for at, table in enumerate(TABLES):
+        if table not in present:
+            continue
+        if table in original_columns:
+            log = f'temp."review_undo_{at}"'
+            before = {
+                fid: None if inserted else tuple(image)
+                for fid, inserted, *image in con.execute(f"SELECT fid, * FROM {log}")
+            }
+            cursor = con.execute(
+                f'SELECT * FROM main."{table}" WHERE fid IN (SELECT fid FROM {log})'
+            )
+        else:
+            before = {}
+            cursor = con.execute(f'SELECT * FROM main."{table}"')
+        names = tuple(d[0] for d in cursor.description)
+        if table in original_columns and names != original_columns[table]:
             raise ValueError(f"{table} changed its columns during a write")
+        fid_at = names.index("fid")
+        after = {r[fid_at]: r for r in cursor}
         diffs = [
-            RowChange(table, fid, old.get(fid), new.get(fid))
-            for fid in sorted(old.keys() | new.keys())
-            if old.get(fid) != new.get(fid)
+            RowChange(table, fid, before.get(fid), after.get(fid))
+            for fid in sorted(before.keys() | after.keys())
+            if before.get(fid) != after.get(fid)
         ]
         if diffs:
-            columns[table] = new_columns or old_columns
-            changed += diffs
-    return Change(tuple(changed), columns)
+            columns[table] = names
+            rows.extend(diffs)
+    return Change(tuple(rows), columns)
+
+
+def _tables(con: sqlite3.Connection) -> set[str]:
+    return {
+        name
+        for (name,) in con.execute(
+            "SELECT name FROM main.sqlite_master WHERE type = 'table'"
+        )
+    }
 
 
 def undo(gpkg, done: Change, what: str):

@@ -427,19 +427,29 @@ def _ordered_chips(chips_df, tiles):
     tile_meta = tiles[["tile_id", "row", "col"]]
     joined = chips_df.join(tile_meta, on="tile_fid")
     ordered = joined.sort_values(["row", "col", "chip"], kind="stable")
-    reviewed_chips = is_reviewed(ordered)
+    # Whole columns as Python lists, as for flags in ``_all_items_and_chips``.
+    columns = zip(
+        ordered.index.astype(int).tolist(),
+        ordered["tile_fid"].astype(int).tolist(),
+        ordered["tile_id"].astype(str).tolist(),
+        ordered["row"].astype(int).tolist(),
+        ordered["col"].astype(int).tolist(),
+        ordered["chip"].astype(int).tolist(),
+        is_reviewed(ordered).tolist(),
+        shapely.bounds(ordered.geometry.to_numpy()).tolist(),
+    )
     items = [
         ChipItem(
-            fid=int(fid),
-            tile_fid=int(row["tile_fid"]),
-            tile_id=str(row["tile_id"]),
-            row=int(row["row"]),
-            col=int(row["col"]),
-            chip=int(row["chip"]),
-            reviewed=bool(rev),
-            extent=tuple(float(v) for v in row.geometry.bounds),
+            fid=fid,
+            tile_fid=tile_fid,
+            tile_id=tile_id,
+            row=row,
+            col=col,
+            chip=chip,
+            reviewed=bool(reviewed),
+            extent=tuple(extent),
         )
-        for (fid, row), rev in zip(ordered.iterrows(), reviewed_chips)
+        for fid, tile_fid, tile_id, row, col, chip, reviewed, extent in columns
     ]
     return items, ordered
 
@@ -544,15 +554,38 @@ def set_chip_reviewed(
     including proposals on reviewed flags. Reviewed flags keep their
     annotator. Unmarking a chip changes only its review status.
     """
-    annotator = _checked_annotator(annotator)
-    rows = _read_flags(gpkg)
-    snap = _snapshot(gpkg, rows)
-    chip = next((c for c in snap.chips if c.fid == int(fid)), None)
-    if chip is None:
-        raise ValueError(f"{gpkg} has no chip with fid {fid}")
+    result, _ = set_chip_reviewed_with_snapshot(
+        gpkg, fid, reviewed, annotator=annotator, record=record
+    )
+    return result
 
+
+def set_chip_reviewed_with_snapshot(
+    gpkg,
+    fid: int,
+    reviewed: bool,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+) -> tuple[ChipReview, Snapshot]:
+    """Set the chip's review status and return the state for the service.
+
+    Apply the write's changes to the input snapshot so the service can answer
+    without reading the zone again.
+    """
+    annotator = _checked_annotator(annotator)
     flags_reviewed = proposals_rejected = 0
+    marked, rejected = set(), set()
     with _writing(gpkg, record=record) as con:
+        # The write lock keeps these reads consistent across connections.
+        rows = _read_flags(gpkg)
+        snap = _snapshot(gpkg, rows, chip_order)
+        chip = next((c for c in snap.chips if c.fid == int(fid)), None)
+        if chip is None:
+            raise ValueError(f"{gpkg} has no chip with fid {fid}")
+
+        position = snap.position
         ensure_review_tables(con)
         if reviewed:
             for item in snap.queue():
@@ -563,12 +596,16 @@ def set_chip_reviewed(
                 if not item.reviewed:
                     _mark(con, flag, True, annotator)
                     flags_reviewed += 1
-                    if snap.position == (FLAGS_LAYER, item.fid):
+                    marked.add(item.fid)
+                    if position == (FLAGS_LAYER, item.fid):
                         _clear_position(con)
+                        position = None
                 if proposal is not None and not (item.fix_applied or item.rejected):
                     if item.reviewed:
                         _mark(con, flag, True, _or_none(flag["annotator"]))
-                    proposals_rejected += proposals.reject(con, item.fid, proposal)
+                    if proposals.reject(con, item.fid, proposal):
+                        proposals_rejected += 1
+                        rejected.add(item.fid)
             con.execute(
                 f'UPDATE "{CHIPS_LAYER}" SET reviewed = 1, annotator = ? WHERE fid = ?',
                 (annotator, chip.fid),
@@ -578,13 +615,34 @@ def set_chip_reviewed(
                 f'UPDATE "{CHIPS_LAYER}" SET reviewed = 0 WHERE fid = ?', (chip.fid,)
             )
         _store_layer_position(con, CHIPS_LAYER, chip.fid)
-    return ChipReview(
+    changed = marked | rejected
+    after = replace(
+        snap,
+        items=tuple(
+            replace(
+                i,
+                reviewed=i.reviewed or i.fid in marked,
+                rejected=i.rejected or i.fid in rejected,
+            )
+            if i.fid in changed
+            else i
+            for i in snap.items
+        ),
+        chips=tuple(
+            replace(c, reviewed=bool(reviewed)) if c.fid == chip.fid else c
+            for c in snap.chips
+        ),
+        position=position,
+        chip_position=chip.fid,
+    )
+    result = ChipReview(
         chip_fid=chip.fid,
         chip=chip.chip,
         reviewed=bool(reviewed),
         flags_reviewed=flags_reviewed,
         proposals_rejected=proposals_rejected,
     )
+    return result, after
 
 
 def go_previous_flag(
@@ -634,17 +692,18 @@ def go_past(
     queue_filter: QueueFilter | None = None,
     *,
     chip_order: str = DEFAULT_CHIP_ORDER,
+    snap: Snapshot | None = None,
 ) -> FlagItem | None:
     """Store the first flag not reviewed after the one on ``layer`` with
     ``fid`` as the position, so actions walk the list to the next unreviewed
     flag. When none follows, or the flag is not in the list, clear the
     position instead, so the current flag is the first not reviewed. Returns
-    the stored flag.
+    the stored flag. ``snap`` as for ``go_previous_chip``.
 
     The flag acted on is looked for with reviewed flags shown, as Hide
     reviewed has just taken it out of the list."""
     shown = replace(queue_filter or QueueFilter(), hide_reviewed=False)
-    queue = snapshot(gpkg, chip_order=chip_order).queue(shown)
+    queue = (snap or snapshot(gpkg, chip_order=chip_order)).queue(shown)
     at = next((n for n, i in enumerate(queue) if _item_key(i) == (layer, fid)), None)
     following = (
         None if at is None else next((i for i in queue[at + 1 :] if not i.done), None)
@@ -664,12 +723,13 @@ def stay_on(
     queue_filter: QueueFilter | None = None,
     *,
     chip_order: str = DEFAULT_CHIP_ORDER,
+    snap: Snapshot | None = None,
 ) -> FlagItem | None:
     """Store the flag on ``layer`` with ``fid`` as the position, so an action
     sent with ``stay`` leaves the annotator on it, where ``go_past`` would
     walk on. One not in the list clears the position instead. Returns the
-    stored flag."""
-    queue = snapshot(gpkg, chip_order=chip_order).queue(queue_filter)
+    stored flag. ``snap`` as for ``go_previous_chip``."""
+    queue = (snap or snapshot(gpkg, chip_order=chip_order)).queue(queue_filter)
     item = next((i for i in queue if _item_key(i) == (layer, fid)), None)
     if item is None:
         with _writing(gpkg) as con:
@@ -1430,10 +1490,12 @@ def _writing(gpkg, *, record: review_history.Recording | None = None):
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
         con.execute("BEGIN IMMEDIATE")
-        before = review_history.read_rows(con) if record is not None else None
+        capture_columns = (
+            review_history.start_capture(con) if record is not None else None
+        )
         yield con
-        if before is not None:
-            change = review_history.change(before, review_history.read_rows(con))
+        if capture_columns is not None:
+            change = review_history.read_captured_changes(con, capture_columns)
     if record is not None:
         record.change = change
 

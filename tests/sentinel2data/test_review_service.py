@@ -647,6 +647,35 @@ def test_chip_order_patterns_walk_the_whole_grid_skipping_dropped_tiles(zone, pa
     assert list(reversed(backward)) == expected
 
 
+def test_each_chip_answer_gives_its_tile_extent_and_reviewed_as_stored(zone):
+    keep_tile_r1_c0(zone)
+    stored = read(zone, "chips")
+    marked = int(stored.index[5])
+    ask(zone, "set_chip_reviewed", fid=marked, reviewed=True, annotator="Thandi")
+    tiles = read(zone, "tiles")
+    while ask(zone, "previous_chip")["moved"]:
+        pass
+
+    answered = [ask(zone, "state")["state"]["chip"]]
+    while (step := ask(zone, "next_chip"))["moved"]:
+        answered.append(step["state"]["chip"])
+
+    assert sorted(c["fid"] for c in answered) == sorted(stored.index.astype(int))
+    for chip in answered:
+        row = stored.loc[chip["fid"]]
+        tile = tiles.loc[int(row["tile_fid"])]
+        assert chip == {
+            "fid": chip["fid"],
+            "tile_fid": int(row["tile_fid"]),
+            "tile_id": tile["tile_id"],
+            "row": int(tile["row"]),
+            "col": int(tile["col"]),
+            "chip": int(row["chip"]),
+            "reviewed": chip["fid"] == marked,
+            "extent": list(row.geometry.bounds),
+        }
+
+
 def test_chip_navigation_defaults_to_snake_rows_and_stops_at_ends(zone):
     # On the synthetic zone (r0_c0 and r0_c1 kept, bottom row dropped), default
     # snake_rows sweeps row 0 west->east, row 1 east->west, row 2 west->east,
@@ -694,6 +723,57 @@ def test_a_move_answers_with_the_state_a_fresh_read_gives(zone, scope):
         moved = ask(zone, op, **listed, **args)["state"]
         fresh = ask(zone, "state", active_fid=moved["active_fid"], **listed)
         assert moved == fresh["state"], op
+
+
+@pytest.mark.parametrize("scope", [None, "chip"])
+def test_a_write_undo_or_redo_answers_with_the_state_a_fresh_read_gives(zone, scope):
+    # A write, undo or redo answers from the state it read to choose the next
+    # position, so its answer must match what the zone holds afterwards, at
+    # the ends of the list too and when the position is cleared.
+    service = Service()
+    listed = {"filter": {"scope": scope}} if scope else {}
+    proposal = next(i for i in review.build_queue(zone) if i.is_proposal)
+    stub, crossing = flag_of_type(zone, "stub"), flag_of_type(zone, "crossing")
+    chips = [c.fid for c in review.chips(zone)]
+    chip = proposal.chip_fid
+    add_flags_in(zone, chip, 3)
+    ask(zone, "go_to_chip", service, fid=chip, **listed)
+    flags = [e[0] for e in ask(zone, "state", service, **listed)["state"]["items"]]
+    by = {"annotator": "Thandi"}
+    steps = [
+        ("mark_reviewed", {"fid": flags[0], "reviewed": True, **by}),
+        ("undo", {}),
+        ("redo", {}),
+        ("mark_reviewed", {"fid": flags[-1], "reviewed": True, **by}),
+        ("mark_reviewed", {"fid": flags[-1], "reviewed": False, "stay": True, **by}),
+        # A chip mark that reviews the current flag clears the position.
+        ("select_flag", {"fid": flags[1]}),
+        ("set_chip_reviewed", {"fid": chip, "reviewed": True, **by}),
+        ("undo", {}),
+        ("redo", {}),
+        ("undo", {}),
+        # One that rejects the current flag's proposal stays on it.
+        ("mark_reviewed", {"fid": proposal.fid, "reviewed": True, "stay": True, **by}),
+        ("set_chip_reviewed", {"fid": chip, "reviewed": True, **by}),
+        ("undo", {}),
+        ("reject", {"fid": proposal.fid, **by}),
+        ("apply_fix", {"fid": stub.fid, "stay": True, **by}),
+        ("apply_fix", {"fid": crossing.fid, **by}),
+        ("undo", {}),
+        ("undo", {}),
+        ("redo", {}),
+        ("set_chip_reviewed", {"fid": chips[-1], "reviewed": True, **by}),
+        ("set_chip_reviewed", {"fid": chips[-1], "reviewed": False, **by}),
+        ("undo", {}),
+        ("undo", {}),
+        ("redo", {}),
+    ]
+    for n, (op, args) in enumerate(steps):
+        answered = ask(zone, op, service, **listed, **args)["state"]
+        if args.get("stay"):
+            assert answered["item"]["fid"] == args["fid"], (n, op)
+        fresh = ask(zone, "state", service, active_fid=answered["active_fid"], **listed)
+        assert answered == fresh["state"], (n, op)
 
 
 def test_mark_chip_reviewed_reviews_unreviewed_flags_rejects_proposals_and_preserves_reviewed(
@@ -769,35 +849,35 @@ def test_mark_chip_rejects_a_pending_proposal_whose_flag_was_reviewed(zone):
     assert reviewed(zone, proposal.fid) == (True, "Sipho")
 
 
-def test_mark_chip_rolls_back_if_a_flag_changes_between_read_and_write(
-    zone, zones, monkeypatch
+@pytest.mark.parametrize("inside_chip", [True, False], ids=["in chip", "other chip"])
+def test_mark_chip_answers_with_flag_edits_committed_before_its_write_lock(
+    zone, zones, monkeypatch, inside_chip
 ):
-    chip = review.chips(zone)[0].fid
-    first, second = add_flags_in(zone, chip, 2)
-    original = review._snapshot
+    chip, other_chip = (c.fid for c in review.chips(zone)[:2])
+    (fid,) = add_flags_in(zone, chip if inside_chip else other_chip, 1)
+    original = review._writing
 
-    def concurrent_change(*args, **kwargs):
-        snapshot = original(*args, **kwargs)
-        update_in_place(zones, "flags", "annotator", "Sipho", [second])
-        return snapshot
+    def writing_after_flag_edit(*args, **kwargs):
+        update_in_place(zones, "flags", "annotator", "Sipho", [fid])
+        update_in_place(zones, "flags", "reviewed", 1, [fid])
+        return original(*args, **kwargs)
 
+    service = Service()
     with monkeypatch.context() as patch:
-        patch.setattr(review, "_snapshot", concurrent_change)
-        response = handle(
-            {
-                "op": "set_chip_reviewed",
-                "gpkg": str(zone),
-                "fid": chip,
-                "reviewed": True,
-                "annotator": "Thandi",
-            }
+        patch.setattr(review, "_writing", writing_after_flag_edit)
+        answer = ask(
+            zone,
+            "set_chip_reviewed",
+            service,
+            fid=chip,
+            reviewed=True,
+            annotator="Thandi",
         )
 
-    assert response["error_type"] == "FlagChangedSinceRead"
-    assert str(second) in response["error"]
-    assert chip_state(zone, chip) == (False, None)
-    assert reviewed(zone, first) == (False, None)
-    assert reviewed(zone, second) == (False, "Sipho")
+    assert answer["state"] == ask(zone, "state", service)["state"]
+    entry = next(e for e in answer["state"]["items"] if e[0] == fid)
+    assert entry[3] is True
+    assert reviewed(zone, fid) == (True, "Sipho")
 
 
 def test_unmarking_a_chip_only_unmarks_the_chip(zone):
