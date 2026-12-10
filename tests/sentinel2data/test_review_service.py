@@ -647,6 +647,35 @@ def test_chip_order_patterns_walk_the_whole_grid_skipping_dropped_tiles(zone, pa
     assert list(reversed(backward)) == expected
 
 
+def test_each_chip_answer_gives_its_tile_extent_and_reviewed_as_stored(zone):
+    keep_tile_r1_c0(zone)
+    stored = read(zone, "chips")
+    marked = int(stored.index[5])
+    ask(zone, "set_chip_reviewed", fid=marked, reviewed=True, annotator="Thandi")
+    tiles = read(zone, "tiles")
+    while ask(zone, "previous_chip")["moved"]:
+        pass
+
+    answered = [ask(zone, "state")["state"]["chip"]]
+    while (step := ask(zone, "next_chip"))["moved"]:
+        answered.append(step["state"]["chip"])
+
+    assert sorted(c["fid"] for c in answered) == sorted(stored.index.astype(int))
+    for chip in answered:
+        row = stored.loc[chip["fid"]]
+        tile = tiles.loc[int(row["tile_fid"])]
+        assert chip == {
+            "fid": chip["fid"],
+            "tile_fid": int(row["tile_fid"]),
+            "tile_id": tile["tile_id"],
+            "row": int(tile["row"]),
+            "col": int(tile["col"]),
+            "chip": int(row["chip"]),
+            "reviewed": chip["fid"] == marked,
+            "extent": list(row.geometry.bounds),
+        }
+
+
 def test_chip_navigation_defaults_to_snake_rows_and_stops_at_ends(zone):
     # On the synthetic zone (r0_c0 and r0_c1 kept, bottom row dropped), default
     # snake_rows sweeps row 0 west->east, row 1 east->west, row 2 west->east,

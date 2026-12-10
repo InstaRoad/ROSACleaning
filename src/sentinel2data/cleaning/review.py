@@ -427,19 +427,29 @@ def _ordered_chips(chips_df, tiles):
     tile_meta = tiles[["tile_id", "row", "col"]]
     joined = chips_df.join(tile_meta, on="tile_fid")
     ordered = joined.sort_values(["row", "col", "chip"], kind="stable")
-    reviewed_chips = is_reviewed(ordered)
+    # Whole columns as Python lists, as for flags in ``_all_items_and_chips``.
+    columns = zip(
+        ordered.index.astype(int).tolist(),
+        ordered["tile_fid"].astype(int).tolist(),
+        ordered["tile_id"].astype(str).tolist(),
+        ordered["row"].astype(int).tolist(),
+        ordered["col"].astype(int).tolist(),
+        ordered["chip"].astype(int).tolist(),
+        is_reviewed(ordered).tolist(),
+        shapely.bounds(ordered.geometry.to_numpy()).tolist(),
+    )
     items = [
         ChipItem(
-            fid=int(fid),
-            tile_fid=int(row["tile_fid"]),
-            tile_id=str(row["tile_id"]),
-            row=int(row["row"]),
-            col=int(row["col"]),
-            chip=int(row["chip"]),
-            reviewed=bool(rev),
-            extent=tuple(float(v) for v in row.geometry.bounds),
+            fid=fid,
+            tile_fid=tile_fid,
+            tile_id=tile_id,
+            row=row,
+            col=col,
+            chip=chip,
+            reviewed=bool(reviewed),
+            extent=tuple(extent),
         )
-        for (fid, row), rev in zip(ordered.iterrows(), reviewed_chips)
+        for fid, tile_fid, tile_id, row, col, chip, reviewed, extent in columns
     ]
     return items, ordered
 
