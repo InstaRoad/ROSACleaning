@@ -386,34 +386,37 @@ def _all_items_and_chips(
             chip_rank,
         )
     )
-    reviewed_flags = is_reviewed(flags)
-    flag_items = []
-    for i in order:
-        cpos = int(chip_pos[i])
-        if cpos < len(canonical_chips):
-            chip_fid, chip_num = canonical_chips[cpos].fid, canonical_chips[cpos].chip
-        else:
-            chip_fid, chip_num = None, None
-        flag_items.append(
-            FlagItem(
-                fid=int(flags.index[i]),
-                type=str(flags["type"].iloc[i]),
-                detector=str(flags["detector"].iloc[i]),
-                source=str(flags["source"].iloc[i]),
-                is_proposal=bool(pd.notna(flags["proposal_fid"].iloc[i])),
-                reviewed=bool(reviewed_flags.iloc[i]),
-                fix_applied=int(flags.index[i]) in fixed,
-                rejected=int(flags.index[i]) in rejected,
-                location=(
-                    float(shapely.get_x(points[i])),
-                    float(shapely.get_y(points[i])),
-                ),
-                extent=_grown(flags.geometry.iloc[i].bounds, FLAG_MARGIN_M),
-                chip_fid=chip_fid,
-                chip=chip_num,
-            )
+    # Whole columns as Python lists: an urban zone has thousands of flags,
+    # and reading them cell by cell from the frame took seconds.
+    fid_of = flags.index.astype(int).tolist()
+    type_of = flags["type"].astype(str).tolist()
+    detector_of = flags["detector"].astype(str).tolist()
+    source_of = flags["source"].astype(str).tolist()
+    proposal_of = flags["proposal_fid"].notna().tolist()
+    reviewed_of = is_reviewed(flags).tolist()
+    x_of, y_of = shapely.get_x(points).tolist(), shapely.get_y(points).tolist()
+    bounds_of = shapely.bounds(flags.geometry.to_numpy()).tolist()
+    chip_of = [
+        canonical_chips[p] if p < len(canonical_chips) else None
+        for p in chip_pos.tolist()
+    ]
+    return [
+        FlagItem(
+            fid=fid_of[i],
+            type=type_of[i],
+            detector=detector_of[i],
+            source=source_of[i],
+            is_proposal=bool(proposal_of[i]),
+            reviewed=bool(reviewed_of[i]),
+            fix_applied=fid_of[i] in fixed,
+            rejected=fid_of[i] in rejected,
+            location=(x_of[i], y_of[i]),
+            extent=_grown(bounds_of[i], FLAG_MARGIN_M),
+            chip_fid=None if (chip := chip_of[i]) is None else chip.fid,
+            chip=None if chip is None else chip.chip,
         )
-    return flag_items, chip_items
+        for i in order.tolist()
+    ], chip_items
 
 
 def _ordered_chips(chips_df, tiles):
@@ -476,10 +479,13 @@ def current_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | No
     return snapshot(gpkg, chip_order=chip_order).current_chip()
 
 
-def go_previous_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
+def go_previous_chip(
+    gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER, snap: Snapshot | None = None
+) -> ChipItem | None:
     """Step to the chip before the current one and store it. None, and no move,
-    at the first chip or when the zone has no chips."""
-    snap = snapshot(gpkg, chip_order=chip_order)
+    at the first chip or when the zone has no chips. ``snap``, when given, is
+    the zone's state read just now, used instead of reading it again."""
+    snap = snap or snapshot(gpkg, chip_order=chip_order)
     ordered = list(snap.chips)
     current = _current_chip(snap.chip_position, ordered)
     if current is None:
@@ -492,10 +498,13 @@ def go_previous_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem 
     return target
 
 
-def go_next_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | None:
+def go_next_chip(
+    gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER, snap: Snapshot | None = None
+) -> ChipItem | None:
     """Step to the chip after the current one and store it. None, and no move,
-    at the last chip or when the zone has no chips."""
-    snap = snapshot(gpkg, chip_order=chip_order)
+    at the last chip or when the zone has no chips. ``snap`` as for
+    ``go_previous_chip``."""
+    snap = snap or snapshot(gpkg, chip_order=chip_order)
     ordered = list(snap.chips)
     current = _current_chip(snap.chip_position, ordered)
     if current is None or current == ordered[-1]:
@@ -505,10 +514,16 @@ def go_next_chip(gpkg, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem | No
     return target
 
 
-def go_to_chip(gpkg, fid: int, *, chip_order: str = DEFAULT_CHIP_ORDER) -> ChipItem:
+def go_to_chip(
+    gpkg,
+    fid: int,
+    *,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+    snap: Snapshot | None = None,
+) -> ChipItem:
     """Jump to chip ``fid`` and store it as the current chip. Refuses an
-    unknown fid."""
-    ordered = list(snapshot(gpkg, chip_order=chip_order).chips)
+    unknown fid. ``snap`` as for ``go_previous_chip``."""
+    ordered = list((snap or snapshot(gpkg, chip_order=chip_order)).chips)
     target = next((c for c in ordered if c.fid == int(fid)), None)
     if target is None:
         raise ValueError(f"{gpkg} has no chip with fid {fid}")
@@ -577,11 +592,12 @@ def go_previous_flag(
     queue_filter: QueueFilter | None = None,
     *,
     chip_order: str = DEFAULT_CHIP_ORDER,
+    snap: Snapshot | None = None,
 ) -> FlagItem | None:
     """Step to the flag before the current one in the list and store it as the
     position. When every flag is reviewed, the last flag. None, and no move,
-    at the first."""
-    snap = snapshot(gpkg, chip_order=chip_order)
+    at the first. ``snap`` as for ``go_previous_chip``."""
+    snap = snap or snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
     current = _current(snap.position, queue)
     at = len(queue) if current is None else queue.index(current)
@@ -596,11 +612,12 @@ def go_next_flag(
     queue_filter: QueueFilter | None = None,
     *,
     chip_order: str = DEFAULT_CHIP_ORDER,
+    snap: Snapshot | None = None,
 ) -> FlagItem | None:
     """Step to the flag after the current one in the list and store it as the
     position. None, and no move, at the last flag or when every flag is
-    reviewed."""
-    snap = snapshot(gpkg, chip_order=chip_order)
+    reviewed. ``snap`` as for ``go_previous_chip``."""
+    snap = snap or snapshot(gpkg, chip_order=chip_order)
     queue = snap.queue(queue_filter)
     current = _current(snap.position, queue)
     if current is None or current == queue[-1]:
@@ -682,9 +699,11 @@ def select_flag(
     *,
     chip_order: str = DEFAULT_CHIP_ORDER,
     include_filtered: bool = False,
+    snap: Snapshot | None = None,
 ) -> FlagItem:
-    """Store the selected flag. An explicit search can select any flag."""
-    snap = snapshot(gpkg, chip_order=chip_order)
+    """Store the selected flag. An explicit search can select any flag.
+    ``snap`` as for ``go_previous_chip``."""
+    snap = snap or snapshot(gpkg, chip_order=chip_order)
     item = next((i for i in snap.items if i.fid == fid), None)
     if item is None:
         if include_filtered:

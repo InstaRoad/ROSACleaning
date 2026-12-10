@@ -589,6 +589,34 @@ def test_chip_navigation_defaults_to_snake_rows_and_stops_at_ends(zone):
     refused(zone, "state", chip_order="diagonal")
 
 
+@pytest.mark.parametrize("scope", [None, "chip"])
+def test_a_move_answers_with_the_state_a_fresh_read_gives(zone, scope):
+    # A move answers from the state it read before moving, so its answer must
+    # match what the zone holds after the move, at the ends too.
+    listed = {"filter": {"scope": scope}} if scope else {}
+    flags = [e[0] for e in ask(zone, "state")["state"]["items"]]
+    chips = [c.fid for c in review.chips(zone)]
+    moves = [
+        ("previous_flag", {}),
+        ("next_flag", {}),
+        ("next_flag", {}),
+        ("select_found_flag", {"fid": flags[-1]}),
+        ("next_flag", {}),
+        ("select_found_flag", {"fid": flags[0]}),
+        ("previous_chip", {}),
+        ("next_chip", {}),
+        ("go_to_chip", {"fid": chips[-1]}),
+        ("next_chip", {}),
+        ("go_to_chip", {"fid": chips[0]}),
+    ]
+    if scope is None:
+        moves.append(("select_flag", {"fid": flags[len(flags) // 2]}))
+    for op, args in moves:
+        moved = ask(zone, op, **listed, **args)["state"]
+        fresh = ask(zone, "state", active_fid=moved["active_fid"], **listed)
+        assert moved == fresh["state"], op
+
+
 def test_mark_chip_reviewed_reviews_unreviewed_flags_rejects_proposals_and_preserves_reviewed(
     zone,
 ):
