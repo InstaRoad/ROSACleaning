@@ -159,7 +159,9 @@ SECTION_HELP = {
         "chip order. Marking a chip reviewed (H) marks every unreviewed flag "
         "in that chip reviewed and rejects every pending proposal in that "
         "chip. Pressing H again unmarks only the chip; press Z straight after "
-        "to undo the whole chip review."
+        "to undo the whole chip review. A chip is named like a square on a "
+        "chess board: K17 is column K from the west, row 17 from the north, "
+        "counted over the zone's whole tile grid."
     ),
     "Flags": (
         "Filters the flag list by scope (whole zone or current chip), flag "
@@ -183,8 +185,9 @@ SECTION_HELP = {
         "selected Reference roads into Labels."
     ),
     "Search": (
-        "Jump to a feature by typing label 123, raw 55, or flag 12 (a bare "
-        "number searches Labels) and pressing Enter. Paste lines from a "
+        "Jump to a feature by typing label 123, raw 55, flag 12 or a chip "
+        "name such as K17 (a bare number searches Labels) and pressing Enter. "
+        "Paste lines from a "
         "migrate-zones or check-zones report to step through every named "
         "feature with Previous and Next."
     ),
@@ -402,11 +405,12 @@ class ReviewPanel(QDockWidget):
             canvas.mapToolSet.connect(self._tool_changed)
             canvas.contextMenuAboutToShow.connect(self._populate_context_menu)
 
-        # Search: go to one label, raw label or flag by its number, or step
+        # Search: go to one label, raw label or flag by its number, or a chip
+        # by its name, or step
         # through a pasted list of them, such as a report's (see ``search``).
         search_box = self._section(layout, "Search")
         self.search = QLineEdit()
-        self.search.setPlaceholderText("label 123, raw 55 or flag 12, then Enter")
+        self.search.setPlaceholderText("label 123, raw 55, flag 12 or K17, then Enter")
         self.search.returnPressed.connect(self.find_typed)
         search_box.addWidget(self.search)
         self.paste = QPlainTextEdit()
@@ -435,7 +439,7 @@ class ReviewPanel(QDockWidget):
         list_row.addWidget(self.clear_list)
         search_box.addLayout(list_row)
         # The pasted list as (kind, fid) pairs, and the place in it.
-        self.fid_list: list[tuple[str, int]] = []
+        self.fid_list: list[tuple[str, int | str]] = []
         self.fid_at = 0
 
         # View modes: the zone project's map themes. The view stays as the
@@ -1187,7 +1191,7 @@ class ReviewPanel(QDockWidget):
             self.chip_details["status"].setText("")
             return
         self.chip_details["tile"].setText(str(chip["tile_id"]))
-        self.chip_details["chip"].setText(f"{chip['chip']} of 16")
+        self.chip_details["chip"].setText(chip["chip"])
         self.chip_details["status"].setText(
             "Reviewed" if chip["reviewed"] else "Not reviewed"
         )
@@ -1838,10 +1842,13 @@ class ReviewPanel(QDockWidget):
             self.status.clear()
 
     def find_typed(self):
-        """Go to the label, raw label or flag typed in the search box."""
+        """Go to the label, raw label, flag or chip typed in the search box."""
         pairs = parse_fids(self.search.text())
         if not pairs:
-            self._say("Type label 123, raw 55 or flag 12.", error=True)
+            self._say(
+                "Type label 123, raw 55, flag 12 or a chip name such as K17.",
+                error=True,
+            )
             return
         self.find(*pairs[0])
 
@@ -1850,7 +1857,9 @@ class ReviewPanel(QDockWidget):
         self.fid_list, self.fid_at = parse_fids(self.paste.toPlainText()), 0
         self._render_fid_list()
         if not self.fid_list:
-            self._say("The pasted text names no label, raw label or flag.", error=True)
+            self._say(
+                "The pasted text names no label, raw label, flag or chip.", error=True
+            )
             return
         self._go_fid(0)
 
@@ -1875,14 +1884,17 @@ class ReviewPanel(QDockWidget):
         self.list_buttons["next"].setEnabled(self.fid_at < n - 1)
         self.clear_list.setEnabled(n > 0)
 
-    def find(self, kind: str, fid: int) -> bool:
+    def find(self, kind: str, fid: int | str) -> bool:
         """Zoom to and select the ``kind`` (label, raw or flag) numbered
         ``fid``, or say it is not in the zone and leave the map. A flag
-        found also becomes the selected flag."""
+        found also becomes the selected flag. A ``chip``'s ``fid`` is its
+        name, and the chip found becomes the current chip."""
         if self.zone is None:
             return False
         if kind == "flag":
             return self._send("select_found_flag", fid=fid)
+        if kind == "chip":
+            return self._send_chip("go_to_chip", name=fid)
         try:
             answer = self.client.ask("find", self.zone.gpkg, kind=kind, fid=fid)
         except ServiceError as exc:
@@ -2086,7 +2098,7 @@ def _tally(values) -> str:
 
 def _entry_text(n: int, entry: list) -> str:
     """A flag list entry, numbered as the panel counts flags, with its chip
-    and a tick once reviewed: "3. #12 stub, chip 7 ✓"."""
+    and a tick once reviewed: "3. #12 stub, chip K17 ✓"."""
     _, name, _, reviewed, chip = entry
     text = f"{n + 1}. {name}" + (f", chip {chip}" if chip is not None else "")
     return text + (f" {REVIEWED_MARK}" if reviewed else "")
