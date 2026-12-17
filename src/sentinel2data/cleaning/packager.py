@@ -19,13 +19,17 @@ per copy, with ``output_dir`` the copy's ``<out>/<code>/<folder>`` (see
     tiles, chips, flags, detector runs, the allowed label reasons, the classes an
     added road may take, and the package version and road label base).
   * ``<zone>_reference.gpkg``: the reference source's roads clipped to the
-    zone. A separate file, so no reference geometry ever sits in the zone
-    GeoPackage that becomes the published labels.
+    zone, in two layers: ``reference_roads`` leaves out the classes the
+    source's raw labels leave out, and ``reference_roads_all`` keeps every
+    class, from the source's full layer. A separate file, so no reference
+    geometry ever sits in the zone GeoPackage that becomes the published labels.
 
 Both versions take their tiles from the frozen baseline's tile-status table,
 so the road label base choice changes labels only, never which tiles exist.
 """
 import sqlite3
+import sys
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -57,6 +61,7 @@ from sentinel2data.cleaning.contract import (
     PACKAGE_METADATA_LAYER,
     PACKAGE_VERSION,
     RAW_LABELS_LAYER,
+    REFERENCE_ALL_LAYER,
     REFERENCE_COPIES_LAYER,
     REFERENCE_LAYER,
     ROAD_FIELDS,
@@ -482,21 +487,48 @@ def write_s2_imagery(cog_path, out_path):
 
 
 
-def write_reference_roads(cog_path, roads_path, excluded_classes, out_path):
-    """The reference source's roads clipped to the zone, the classes in
-    ``excluded_classes`` left out, one 2D LineString per row with its
-    ``road_class``, as a fresh GeoPackage at ``out_path``."""
+def _reference_roads(cog_path, roads_path, excluded_classes) -> gpd.GeoDataFrame:
+    """The roads of ``roads_path`` clipped to the zone, the classes in
+    ``excluded_classes`` left out, one 2D LineString per row with its ``road_class``."""
     zone, _ = exclude_road_classes(load_zone_roads(cog_path, roads_path), excluded_classes)
     roads = zone.roads
     if "road_class" not in roads:  # no roads in the zone
         roads = roads.assign(road_class=pd.Series([], dtype="string"))
     roads = roads[["road_class", roads.geometry.name]].explode(index_parts=False)
     roads = roads.set_geometry(shapely.force_2d(roads.geometry.values), crs=zone.crs)
-    roads = roads[(roads.geom_type == "LineString") & (roads.length > 0)]
+    return roads[(roads.geom_type == "LineString") & (roads.length > 0)]
+
+
+def write_reference_roads(cog_path, source: "LabelBaseSource", out_path):
+    """The reference source's roads clipped to the zone, as a fresh GeoPackage
+    at ``out_path``: ``REFERENCE_LAYER`` from its dense layer less its excluded
+    classes, and ``REFERENCE_ALL_LAYER`` from its full layer with every class,
+    each road marked ``excluded`` when its class is one of them."""
     out_path = Path(out_path)
     out_path.unlink(missing_ok=True)
+    roads = _reference_roads(cog_path, source.roads_path, source.excluded_classes)
     roads.to_file(out_path, layer=REFERENCE_LAYER, driver="GPKG", geometry_type="LineString")
+    every = _reference_roads(cog_path, source.all_classes_path, ())
+    every.insert(1, "excluded", every["road_class"].isin(source.excluded_classes).astype(bool))
+    every.to_file(out_path, layer=REFERENCE_ALL_LAYER, driver="GPKG", geometry_type="LineString")
     return out_path
+
+
+def all_classes_road_layers(full: Mapping[str, Path], dense: Mapping[str, Path]) -> dict[str, Path]:
+    """Road label base -> the road layer its all-classes reference roads come
+    from: its ``full`` layer, or, with a warning, its ``dense`` one when the
+    full layer is missing. Nothing is left out of either."""
+    layers = {}
+    for name in LABEL_BASES:
+        layers[name] = Path(full[name])
+        if not layers[name].is_file():
+            print(
+                f"Warning: no full {name} road layer at {layers[name]}; the all-classes reference roads "
+                f"use the dense one, {dense[name]}, which lacks the classes it leaves out.",
+                file=sys.stderr,
+            )
+            layers[name] = Path(dense[name])
+    return layers
 
 
 def zone_cleaning_work(gpkg) -> list:
@@ -579,18 +611,23 @@ def is_open_elsewhere(gpkg) -> bool:
 
 @dataclass(frozen=True)
 class LabelBaseSource:
-    """A road label base's road layer, and the road classes its raw labels leave out."""
+    """A road label base's road layer, the road classes its raw labels leave
+    out, and the layer with every class (see ``all_classes_road_layers``)."""
     roads_path: Path
     excluded_classes: tuple
+    all_classes_path: Path
 
 
 def package_zone(
-    zone: ZoneInputs, *, roads_path, overture_path, dataset_dir, output_dir, overwrite=False, label_base=None,
+    zone: ZoneInputs, *, roads_path, overture_path, all_classes_roads: Mapping[str, Path], dataset_dir, output_dir,
+    overwrite=False, label_base=None,
 ) -> ZoneFolder:
     """Write one zone's folder: both versions, the imagery, the ``label_base``
     file and the project. ``roads_path`` is the CDNGI road layer the baseline
     was generated from and ``overture_path`` the Overture one, both dense.
-    ``label_base`` is the active one, by default ``default_label_base``.
+    ``all_classes_roads`` maps each road label base to its layer with every
+    class (see ``all_classes_road_layers``). ``label_base`` is the active one,
+    by default ``default_label_base``.
 
     Refuses (``ZoneHasCleaningWork``) to replace a zone GeoPackage that holds
     cleaning work unless ``overwrite``, which first moves the old file aside
@@ -617,8 +654,12 @@ def package_zone(
         print(f"Backed up {gpkg.relative_to(folder.root)} to {_back_up(gpkg).name}")
 
     sources = {
-        "cdngi": LabelBaseSource(Path(roads_path), baseline_excluded_classes(dataset_dir)),
-        "overture": LabelBaseSource(Path(overture_path), OVERTURE_EXCLUDED_CLASSES),
+        "cdngi": LabelBaseSource(
+            Path(roads_path), baseline_excluded_classes(dataset_dir), Path(all_classes_roads["cdngi"]),
+        ),
+        "overture": LabelBaseSource(
+            Path(overture_path), OVERTURE_EXCLUDED_CLASSES, Path(all_classes_roads["overture"]),
+        ),
     }
     tiles = tile_grid(tile_status)
     for version in folder.versions:
@@ -630,7 +671,7 @@ def package_zone(
         tmp = version.gpkg.with_name(f".{version.gpkg.stem}.tmp.gpkg")
         write_zone_gpkg(tmp, raw, tiles, version.label_base)
         tmp.replace(version.gpkg)
-        write_reference_roads(zone.cog_path, reference.roads_path, reference.excluded_classes, version.reference)
+        write_reference_roads(zone.cog_path, reference, version.reference)
     # The files of a package from before the road label base choice.
     folder.flat_gpkg.unlink(missing_ok=True)
     (folder.root / f"{zone.zone_filename}_overture.gpkg").unlink(missing_ok=True)

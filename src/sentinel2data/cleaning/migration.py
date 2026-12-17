@@ -68,6 +68,7 @@ from sentinel2data.cleaning.contract import (
     PROPOSAL_ROWS_LAYER,
     RAW_LABELS_LAYER,
     REFERENCE_COPIES_LAYER,
+    REFERENCE_LAYER,
     TILES_LAYER,
     is_reviewed,
 )
@@ -349,8 +350,22 @@ def _v3_to_v4(package: OldPackage) -> StepResult:
     return StepResult(translations, problems)
 
 
+def _v4_to_v5(package: OldPackage) -> StepResult:
+    """Name the reference layer of each copied reference road: a v4 package
+    copied only from ``REFERENCE_LAYER``.
+
+    Version 5's new layers come with the rebuild: the all-classes reference
+    roads are written fresh next to the zone GeoPackage."""
+    copies = package.reference_copies
+    if copies is not None:
+        copies["reference_layer"] = REFERENCE_LAYER
+    return StepResult()
+
+
 # Package version -> the step that translates a package of that version to the next.
-VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4}
+VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {
+    1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5,
+}
 assert set(VERSION_STEPS) == set(range(1, PACKAGE_VERSION)), "every old version needs a step"
 
 

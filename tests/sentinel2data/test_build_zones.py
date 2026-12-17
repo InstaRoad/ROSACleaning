@@ -20,12 +20,14 @@ import numpy as np
 import pyogrio
 import pytest
 import rasterio
+import yaml
 from rasterio.windows import Window
 import shapely
 import shapely.affinity
 from shapely.geometry import LineString, Point
 from typer.testing import CliRunner
 
+from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH as DEFAULT_DETECTOR_CONFIG
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import (
     TEST_ZONE,
@@ -33,6 +35,7 @@ from tests.sentinel2data.synthetic_zone import (
     VAL_ZONE,
     SyntheticZone,
     train_pixels,
+    write_overture,
     write_overture_dense,
 )
 from tests.sentinel2data.test_generate import run_generate
@@ -101,10 +104,30 @@ def version_gpkg(folder, label_base="cdngi") -> Path:
     return folder / label_base / f"{folder.name}.gpkg"
 
 
+def write_detector_config(path, *, cdngi_full, overture_full) -> Path:
+    """The default detector config with ``cdngi_full`` and ``overture_full``
+    as the sources' full layers, written to ``path``."""
+    config = yaml.safe_load(DEFAULT_DETECTOR_CONFIG.read_text())
+    config["reference"]["cdngi"]["path"] = str(cdngi_full)
+    config["reference"]["overture"]["path"] = str(overture_full)
+    path = Path(path)
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
 def run_build(zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocation=None, expect_ok=True):
     """``build-zones``, with the synthetic zone's dense Overture layer unless
-    ``extra_args`` gives an ``--overture``."""
+    ``extra_args`` gives an ``--overture``. Unless ``extra_args`` gives a
+    ``--detector-config``, the full layers are the dense ones, so the
+    all-classes reference roads hold every class of the dense layers."""
     overture = [] if "--overture" in extra_args else ["--overture", str(zone.overture_path)]
+    if "--detector-config" not in extra_args:
+        args = list(extra_args)
+        overture_dense = args[args.index("--overture") + 1] if "--overture" in args else zone.overture_path
+        config = write_detector_config(
+            Path(tempfile.mkdtemp()) / "detectors.yaml", cdngi_full=zone.roads_path, overture_full=overture_dense,
+        )
+        overture += ["--detector-config", str(config)]
     result = CliRunner().invoke(
         app,
         [
@@ -187,9 +210,9 @@ def test_each_version_has_exactly_the_contract_layers_and_fields(packaged, label
 
 
 @pytest.mark.parametrize("label_base", ["cdngi", "overture"])
-def test_a_fresh_version_records_package_version_4_and_its_label_base(packaged, label_base):
+def test_a_fresh_version_records_package_version_5_and_its_label_base(packaged, label_base):
     metadata = pyogrio.read_dataframe(gpkg_path(packaged, label_base=label_base), layer="package_metadata")
-    assert metadata[["package_version", "label_base"]].values.tolist() == [[4, label_base]]
+    assert metadata[["package_version", "label_base"]].values.tolist() == [[5, label_base]]
 
 
 def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):
@@ -710,6 +733,65 @@ def test_the_overture_versions_reference_is_the_cdngi_versions_raw_labels(packag
     # road the clip split at its own vertices, so only the length matches.
     assert set(roads["road_class"]) == set(raw["road_class"])
     assert roads.length.sum() == pytest.approx(raw.length.sum())
+
+
+def read_all_classes(out, label_base):
+    return gpd.read_file(reference_path(out, label_base=label_base), layer="reference_roads_all")
+
+
+@pytest.mark.parametrize("label_base", ["cdngi", "overture"])
+def test_each_versions_reference_holds_the_reference_roads_and_the_all_classes_layer(packaged, label_base):
+    layers = [name for name, _ in pyogrio.list_layers(reference_path(packaged, label_base=label_base))]
+    assert sorted(layers) == ["reference_roads", "reference_roads_all"]
+
+
+def test_the_all_classes_layer_keeps_the_classes_the_reference_roads_leave_out(packaged, shared_synthetic_zone):
+    roads = read_all_classes(packaged, "cdngi")
+    assert roads.crs.to_string() == shared_synthetic_zone.crs
+    assert list(roads.columns) == ["road_class", "excluded", "geometry"]
+    # The track the reference roads leave out is in, marked excluded; the road
+    # outside the zone is not.
+    assert sorted(zip(roads["road_class"], roads["excluded"])) == [
+        ("primary", False), ("residential", False), ("track", True),
+    ]
+    assert not roads.geometry.has_z.any()
+    # CDNGI's Track and Slipway, which the baseline excluded.
+    assert {"Track", "Slipway"} <= set(read_all_classes(packaged, "overture")["road_class"])
+    assert not {"Track", "Slipway"} & set(read_reference(packaged, "overture")["road_class"])
+
+
+def test_the_all_classes_layer_comes_from_the_full_layer_the_detector_config_names(
+    shared_synthetic_zone, baseline, overture, tmp_path
+):
+    # A footway, which only the full Overture layer has.
+    full = write_overture(tmp_path / "overture_full.parquet", [("footway", OVERTURE_INSIDE)])
+    config = write_detector_config(
+        tmp_path / "detectors.yaml", cdngi_full=shared_synthetic_zone.roads_path, overture_full=full,
+    )
+    out = tmp_path / "out"
+    run_build(
+        shared_synthetic_zone, baseline, out, "--zone", TRAIN_ZONE,
+        "--overture", str(overture), "--detector-config", str(config),
+    )
+    roads = read_all_classes(out, "cdngi")
+    assert list(zip(roads["road_class"], roads["excluded"])) == [("footway", True)]
+    assert sorted(read_reference(out, "cdngi")["road_class"]) == ["primary", "residential"]
+
+
+def test_a_missing_full_layer_falls_back_to_the_dense_layer_with_no_class_left_out(
+    shared_synthetic_zone, baseline, overture, tmp_path
+):
+    config = write_detector_config(
+        tmp_path / "detectors.yaml", cdngi_full=shared_synthetic_zone.roads_path,
+        overture_full=tmp_path / "missing.parquet",
+    )
+    out = tmp_path / "out"
+    result = run_build(
+        shared_synthetic_zone, baseline, out, "--zone", TRAIN_ZONE,
+        "--overture", str(overture), "--detector-config", str(config),
+    )
+    assert "no full overture road layer at" in result.output
+    assert sorted(read_all_classes(out, "cdngi")["road_class"]) == ["primary", "residential", "track"]
 
 
 # --- QGIS project ---------------------------------------------------------
