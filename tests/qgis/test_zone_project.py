@@ -380,12 +380,26 @@ def test_tile_grid_outlines_kept_hatches_no_road_and_greys_out_the_rest(project)
     assert not any(fields[f]["editable"] for f in ("tile_id", "row", "col", "status"))
 
 
-def test_chips_layer_has_dashed_outline_number_labels_and_green_reviewed_fill(project):
+def test_chips_layer_has_dashed_outline_chip_name_labels_and_green_reviewed_fill(
+    project,
+):
     chips = layer(project, "Chips")
     assert chips.id() == "rosa_zone_chips"
     assert chips.geometryType() == Qgis.GeometryType.Polygon
     assert chips.labelsEnabled()
-    assert chips.labeling().settings().fieldName == '"chip"'
+    settings = chips.labeling().settings()
+    assert settings.isExpression
+    # Each chip's map label is its chess-grid name; the first is the zone's
+    # north-west chip.
+    labels = []
+    for feature in chips.getFeatures():
+        context = QgsExpressionContext(
+            QgsExpressionContextUtils.globalProjectLayerScopes(chips)
+        )
+        context.setFeature(feature)
+        labels.append(QgsExpression(settings.fieldName).evaluate(context))
+    assert labels == [feature["chip"] for feature in chips.getFeatures()]
+    assert labels[:5] == ["A1", "B1", "C1", "D1", "A2"]
 
     renderer = chips.renderer()
     assert renderer.type() == "categorizedSymbol"
@@ -414,7 +428,9 @@ def test_chips_layer_has_dashed_outline_number_labels_and_green_reviewed_fill(pr
     reviewed_idx = chips.fields().indexOf("reviewed")
     assert chips.defaultValueDefinition(reviewed_idx).expression() == "false"
     assert fields["annotator"]["editable"]
-    assert not any(fields[f]["editable"] for f in ("tile_fid", "chip"))
+    assert not any(
+        fields[f]["editable"] for f in ("tile_fid", "chip", "grid_row", "grid_col")
+    )
 
 
 def test_flags_load_as_point_and_area_views_with_a_reviewed_checkbox(project):

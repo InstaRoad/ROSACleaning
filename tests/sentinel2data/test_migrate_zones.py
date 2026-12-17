@@ -337,11 +337,13 @@ def set_version(gpkg, version):
 
 def to_v4(folder: Path) -> Path:
     """Turn the zone folder ``folder``, as built now, into a v4 package: each
-    version stamped 4, its reference file holding only ``reference_roads``,
-    and its ``reference_copies`` log, if any, with no ``reference_layer``."""
+    version stamped 4, its chips numbered 1..16 within their tile, its
+    reference file holding only ``reference_roads``, and its
+    ``reference_copies`` log, if any, with no ``reference_layer``."""
     for label_base in ("cdngi", "overture"):
         gpkg = new_gpkg(folder, label_base)
         set_version(gpkg, 4)
+        number_chips_within_tiles(gpkg)
         with connect(gpkg) as con, con:
             if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'reference_copies'").fetchone():
                 con.execute("ALTER TABLE reference_copies DROP COLUMN reference_layer")
@@ -350,6 +352,21 @@ def to_v4(folder: Path) -> Path:
         reference.unlink()
         pyogrio.write_dataframe(roads, reference, layer="reference_roads", driver="GPKG")
     return folder
+
+
+def number_chips_within_tiles(gpkg):
+    """Give ``gpkg``'s chips their v4 fields: ``chip`` numbered 1..16 from the
+    tile's north-west corner, row by row, and no ``grid_row`` or ``grid_col``.
+    Fids are kept: a fresh layer numbers its rows in the order written."""
+    chips = pyogrio.read_dataframe(gpkg, layer="chips", fid_as_index=True)
+    tiles = pyogrio.read_dataframe(gpkg, layer="tiles", read_geometry=False, fid_as_index=True)
+    assert list(chips.index) == list(range(1, len(chips) + 1))
+    tile = tiles.loc[chips["tile_fid"]]
+    chip_row = chips["grid_row"].to_numpy() - tile["row"].to_numpy() * 4
+    chip_col = chips["grid_col"].to_numpy() - tile["col"].to_numpy() * 4
+    chips["chip"] = pd.array(chip_row * 4 + chip_col + 1, dtype="int64")
+    chips = chips.drop(columns=["grid_row", "grid_col"])
+    pyogrio.write_dataframe(chips, gpkg, layer="chips", driver="GPKG")
 
 
 def set_defect(gpkg, fid, defect):
@@ -1189,26 +1206,33 @@ def test_a_v3_flags_decision_becomes_reviewed_and_keeps_its_annotator(
         assert line in result.output, result.output
 
 
-def test_a_v4_zone_folder_carries_reviewed_chips_over(
+def test_a_v4_zone_folder_names_its_chips_and_carries_their_review_over(
     shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
 ):
     old = tmp_path / "old"
     folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
     old_gpkg = new_gpkg(folder)
-    chips_before = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
-    picked = [int(chips_before.index[2]), int(chips_before.index[20])]
+    built = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
+    to_v4(folder)
+    v4 = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
+    picked = [int(v4.index[2]), int(v4.index[20])]
+    # Tile r0_c0's chip 3 and tile r0_c1's chip 5, numbered within their tile.
+    assert [int(v4.at[fid, "chip"]) for fid in picked] == [3, 5]
     with connect(old_gpkg) as con, con:
         con.executemany(
             "UPDATE chips SET reviewed = 1, annotator = ? WHERE fid = ?",
             [("Thandi", picked[0]), ("Sipho", picked[1])],
         )
-    to_v4(folder)
     out = tmp_path / "out"
 
     run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
 
     chips_after = pyogrio.read_dataframe(new_gpkg(out / TRAIN_DIR), layer="chips", fid_as_index=True)
     assert len(chips_after) == 32
+    # Named on the zone grid as a fresh build names them.
+    columns = ["tile_fid", "chip", "grid_row", "grid_col"]
+    assert chips_after[columns].equals(built[columns])
+    assert [chips_after.at[fid, "chip"] for fid in picked] == ["C1", "E2"]
     assert (bool(chips_after.at[picked[0], "reviewed"]), chips_after.at[picked[0], "annotator"]) == (True, "Thandi")
     assert (bool(chips_after.at[picked[1], "reviewed"]), chips_after.at[picked[1], "annotator"]) == (True, "Sipho")
     rest = chips_after.drop(index=picked)

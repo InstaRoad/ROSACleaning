@@ -31,16 +31,32 @@ REFERENCE_LAYER = "reference_roads"
 REFERENCE_ALL_LAYER = "reference_roads_all"
 REFERENCE_LAYERS = (REFERENCE_LAYER, REFERENCE_ALL_LAYER)
 
-# Each kept tile is split into CHIP_ROWS x CHIP_COLUMNS chips, numbered from 1
-# at the north-west corner, row by row.
+# Each kept tile is split into CHIP_ROWS x CHIP_COLUMNS chips. A chip's
+# ``grid_row`` and ``grid_col`` count chips from the north-west corner of the
+# zone's full tile grid, kept or not: ``tile.row * CHIP_ROWS + chip_row`` and
+# ``tile.col * CHIP_COLUMNS + chip_col``. ``chip`` is its name (see ``chip_name``).
 CHIP_COLUMNS = 4
 CHIP_ROWS = 4
 CHIP_FIELDS = {
     "tile_fid": "int64",
-    "chip": "int64",
+    "chip": "string",
+    "grid_row": "int64",
+    "grid_col": "int64",
     "reviewed": "boolean",
     "annotator": "string",
 }
+
+
+def chip_name(grid_row: int, grid_col: int) -> str:
+    """A chip's chess-board name, such as ``K17``: its column in spreadsheet
+    letters (A..Z, AA, AB..) from the west, then its row number from 1 at the
+    north."""
+    letters = ""
+    n = grid_col + 1
+    while n:
+        n, rest = divmod(n - 1, 26)
+        letters = chr(ord("A") + rest) + letters
+    return f"{letters}{grid_row + 1}"
 
 # The road sources a zone's raw labels can come from. Each zone package holds
 # one version of the zone per road label base; the other source is its reference.

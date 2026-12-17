@@ -28,6 +28,8 @@ Into each version, given its old package:
    ``not_defect`` become reviewed; ``pending`` and ``needs_qgis`` do not)
    and tiles held ``reviewed``, ``note`` and ``annotator`` (each reviewed
    kept tile becomes 16 reviewed chips, and the tile review fields drop).
+   Up to version 4 a chip was numbered 1..16 within its tile; it is matched
+   to the staged chip by its place on the zone grid, which names it.
 
 Then it runs the detectors on each staged version. ``detect`` never changes a
 reviewed flag and adds no flag with a key one already has, so a reviewed flag
@@ -89,8 +91,11 @@ from sentinel2data.cleaning.review import ensure_review_tables
 
 # Up to version 3, tile fields that held an annotator's review.
 V3_TILE_WORK_FIELDS = ("reviewed", "note", "annotator")
-# Columns carried for chips, matched to the rebuilt chips by (tile_id, chip).
-CHIP_CARRY_COLUMNS = ("tile_id", "chip", "reviewed", "annotator")
+# Columns carried for chips, matched to the rebuilt chips by their place on the
+# zone grid. Version 4 chips are read as V4_CHIP_COLUMNS: numbered 1..16 within
+# their tile.
+CHIP_CARRY_COLUMNS = ("grid_row", "grid_col", "reviewed", "annotator")
+V4_CHIP_COLUMNS = ("tile_id", "chip", "reviewed", "annotator")
 # The column of ``OldPackage.labels`` and ``flags`` that holds each row's geometry blob.
 GEOMETRY = "__geometry__"
 # The review core's logs of what each flag's fix did to labels, by ``flag_fid``.
@@ -111,13 +116,14 @@ class OldPackage:
     version: int
     labels: pd.DataFrame
     raw: pd.DataFrame  # raw_id and GEOMETRY
-    tiles: pd.DataFrame  # tile_id, status (and V3_TILE_WORK_FIELDS up to version 3)
+    tiles: pd.DataFrame  # tile_id, row, col, status (and V3_TILE_WORK_FIELDS up to version 3)
     flags: pd.DataFrame
     # The largest labels fid the package ever used, deleted rows included.
     last_label_fid: int
     # Review log table -> its rows, for the ones the package has.
     logs: dict[str, pd.DataFrame] = field(default_factory=dict)
-    # Carried chip review rows: tile_id, chip, reviewed, annotator.
+    # Carried chip review rows: CHIP_CARRY_COLUMNS (V4_CHIP_COLUMNS until
+    # translated to version 5).
     chips: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=CHIP_CARRY_COLUMNS))
     # Copied reference roads log (keyed by label_fid/reference_fid, not flag_fid).
     reference_copies: pd.DataFrame | None = None
@@ -346,19 +352,34 @@ def _v3_to_v4(package: OldPackage) -> StepResult:
                     {"tile_id": tile_id, "chip": chip, "reviewed": True, "annotator": annotator}
                 )
             translations.append(f"reviewed tile {tile_id} -> {n_chips} reviewed chips")
-    package.chips = pd.DataFrame(chip_rows, columns=CHIP_CARRY_COLUMNS)
+    package.chips = pd.DataFrame(chip_rows, columns=V4_CHIP_COLUMNS)
     return StepResult(translations, problems)
 
 
 def _v4_to_v5(package: OldPackage) -> StepResult:
     """Name the reference layer of each copied reference road: a v4 package
-    copied only from ``REFERENCE_LAYER``.
+    copied only from ``REFERENCE_LAYER``. Place each chip, numbered 1..16
+    within its tile, on the zone grid.
 
     Version 5's new layers come with the rebuild: the all-classes reference
-    roads are written fresh next to the zone GeoPackage."""
+    roads are written fresh next to the zone GeoPackage, and the chips are
+    named from their place on the grid."""
     copies = package.reference_copies
     if copies is not None:
         copies["reference_layer"] = REFERENCE_LAYER
+    tile_at = package.tiles.set_index("tile_id")[["row", "col"]]
+    chips = package.chips
+    tile = tile_at.loc[chips["tile_id"]]
+    chip_row, chip_col = divmod(chips["chip"].astype(int).to_numpy() - 1, CHIP_COLUMNS)
+    package.chips = pd.DataFrame(
+        {
+            "grid_row": tile["row"].astype(int).to_numpy() * CHIP_ROWS + chip_row,
+            "grid_col": tile["col"].astype(int).to_numpy() * CHIP_COLUMNS + chip_col,
+            "reviewed": chips["reviewed"].to_numpy(),
+            "annotator": chips["annotator"].to_numpy(),
+        },
+        columns=CHIP_CARRY_COLUMNS,
+    )
     return StepResult()
 
 
@@ -649,14 +670,9 @@ def _read_old(gpkg, version) -> OldPackage:
             else None
         )
         chips = (
-            pd.read_sql_query(
-                f'SELECT c.fid, t.tile_id, c.chip, c.reviewed, c.annotator '
-                f'FROM "{CHIPS_LAYER}" AS c JOIN "{TILES_LAYER}" AS t ON t.fid = c.tile_fid',
-                con,
-                index_col="fid",
-            )
+            _read_chips(con, version)
             if version >= 4 and CHIPS_LAYER in tables
-            else pd.DataFrame(columns=CHIP_CARRY_COLUMNS)
+            else pd.DataFrame(columns=V4_CHIP_COLUMNS)
         )
         # GeoPackage fids only grow: sqlite_sequence holds the largest one ever used.
         sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (LABELS_LAYER,)).fetchone()
@@ -665,7 +681,9 @@ def _read_old(gpkg, version) -> OldPackage:
         if column not in flags:
             flags[column] = pd.Series(pd.NA, index=flags.index, dtype="object")
     last_fid = max([int(fid) for fid in labels.index] + [int(sequence[0]) if sequence else 0], default=0)
-    tile_cols = ["tile_id", "status", *V3_TILE_WORK_FIELDS] if version < 4 else ["tile_id", "status"]
+    tile_cols = ["tile_id", "row", "col", "status"]
+    if version < 4:
+        tile_cols += V3_TILE_WORK_FIELDS
     tiles = tiles.filter(items=tile_cols)
     return OldPackage(
         version,
@@ -678,6 +696,18 @@ def _read_old(gpkg, version) -> OldPackage:
         chips=chips,
         reference_copies=reference_copies,
     )
+
+
+def _read_chips(con, version) -> pd.DataFrame:
+    """The old package's chips, as the columns its version carries them in."""
+    if version >= 5:
+        query = f'SELECT fid, grid_row, grid_col, reviewed, annotator FROM "{CHIPS_LAYER}"'
+    else:
+        query = (
+            f'SELECT c.fid, t.tile_id, c.chip, c.reviewed, c.annotator '
+            f'FROM "{CHIPS_LAYER}" AS c JOIN "{TILES_LAYER}" AS t ON t.fid = c.tile_fid'
+        )
+    return pd.read_sql_query(query, con, index_col="fid")
 
 
 def _tile_statuses(gpkg) -> dict[str, str | None]:
@@ -747,8 +777,8 @@ def _sql(value):
 
 
 def _write_chips(gpkg, chips: pd.DataFrame):
-    """Copy each carried chip's review onto the staged chip matching its
-    ``tile_id`` and ``chip`` number."""
+    """Copy each carried chip's review onto the staged chip at the same
+    ``grid_row`` and ``grid_col``."""
     if chips.empty:
         return
     worked = chips[chips["reviewed"].fillna(0).astype(bool) | chips["annotator"].notna()]
@@ -756,14 +786,12 @@ def _write_chips(gpkg, chips: pd.DataFrame):
         return
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
-        tile_fids = dict(con.execute(f'SELECT tile_id, fid FROM "{TILES_LAYER}"').fetchall())
         con.executemany(
-            f'UPDATE "{CHIPS_LAYER}" SET reviewed = ?, annotator = ? WHERE tile_fid = ? AND chip = ?',
+            f'UPDATE "{CHIPS_LAYER}" SET reviewed = ?, annotator = ? WHERE grid_row = ? AND grid_col = ?',
             [
-                (int(bool(_sql(reviewed))), _sql(annotator), tile_fids[tile_id], int(chip))
-                for tile_id, chip, reviewed, annotator in zip(
-                    worked["tile_id"], worked["chip"], worked["reviewed"], worked["annotator"]
+                (int(bool(_sql(reviewed))), _sql(annotator), int(grid_row), int(grid_col))
+                for grid_row, grid_col, reviewed, annotator in zip(
+                    worked["grid_row"], worked["grid_col"], worked["reviewed"], worked["annotator"]
                 )
-                if tile_id in tile_fids
             ],
         )

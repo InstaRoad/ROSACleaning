@@ -19,8 +19,6 @@ import shapely
 
 from sentinel2data.cleaning import gpkg_geometry, proposals, review_history
 from sentinel2data.cleaning.contract import (
-    CHIP_COLUMNS,
-    CHIP_ROWS,
     CHIPS_LAYER,
     DETECTOR_RUNS_LAYER,
     FLAG_DELETIONS_LAYER,
@@ -144,10 +142,11 @@ class FlagItem:
     rejected: bool
     location: tuple[float, float]  # a point on the flag
     extent: Extent
-    # The chip nearest the flag's representative point. Ties go to the first
-    # in row, column, chip number order. None when the zone has no chips.
+    # The chip nearest the flag's representative point, and its name. Ties go
+    # to the first in grid row, then grid column order. None when the zone has
+    # no chips.
     chip_fid: int | None
-    chip: int | None
+    chip: str | None
 
     @property
     def kind(self) -> str:
@@ -165,9 +164,9 @@ class ChipItem:
     fid: int
     tile_fid: int
     tile_id: str
-    row: int
-    col: int
-    chip: int
+    chip: str  # its name, such as ``K17``
+    grid_row: int
+    grid_col: int
     reviewed: bool
     extent: Extent
 
@@ -177,7 +176,7 @@ class ChipReview:
     """What marking or unmarking one chip changed."""
 
     chip_fid: int
-    chip: int
+    chip: str
     reviewed: bool
     flags_reviewed: int
     proposals_rejected: int
@@ -283,17 +282,15 @@ def order_chips(
     chip_items: list[ChipItem] | tuple[ChipItem, ...],
     chip_order: str = DEFAULT_CHIP_ORDER,
 ) -> list[ChipItem]:
-    """Order ``chip_items`` across the zone's whole chip grid (tiles by row and
-    column, each with its 4x4 chips), skipping non-kept tiles."""
+    """Order ``chip_items`` across the zone's whole chip grid by their
+    ``grid_row`` and ``grid_col``; non-kept tiles have no chips to visit."""
     if chip_order not in CHIP_ORDERS:
         raise ValueError(
             f"chip order must be one of {CHIP_ORDERS}, got {chip_order!r}"
         )
 
     def key(chip: ChipItem) -> tuple[int, int, int]:
-        cr, cc = divmod(chip.chip - 1, CHIP_COLUMNS)
-        gr = chip.row * CHIP_ROWS + cr
-        gc = chip.col * CHIP_COLUMNS + cc
+        gr, gc = chip.grid_row, chip.grid_col
         if chip_order == "rows":
             return (gr, gc, chip.fid)
         if chip_order == "snake_rows":
@@ -357,9 +354,8 @@ def hidden_detectors(gpkg) -> set[str]:
 def _all_items_and_chips(
     gpkg, flags, *, chip_order: str = DEFAULT_CHIP_ORDER
 ) -> tuple[list[FlagItem], list[ChipItem]]:
-    tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, fid_as_index=True)
+    tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, columns=["tile_id"], read_geometry=False, fid_as_index=True)
     chips_df = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, fid_as_index=True)
-    tiles = tiles.sort_values(["row", "col"], kind="stable")
     fixed, rejected = _logged_fixes(gpkg)
 
     canonical_chips, ordered_chips = _ordered_chips(chips_df, tiles)
@@ -421,21 +417,20 @@ def _all_items_and_chips(
 
 
 def _ordered_chips(chips_df, tiles):
-    """Return ``(ChipItem list, sorted GeoDataFrame)`` in ``(row, col, chip)``
-    order."""
+    """Return ``(ChipItem list, sorted GeoDataFrame)`` in ``(grid_row,
+    grid_col)`` order."""
     if chips_df.empty:
         return [], chips_df
-    tile_meta = tiles[["tile_id", "row", "col"]]
-    joined = chips_df.join(tile_meta, on="tile_fid")
-    ordered = joined.sort_values(["row", "col", "chip"], kind="stable")
+    joined = chips_df.join(tiles[["tile_id"]], on="tile_fid")
+    ordered = joined.sort_values(["grid_row", "grid_col"], kind="stable")
     # Whole columns as Python lists, as for flags in ``_all_items_and_chips``.
     columns = zip(
         ordered.index.astype(int).tolist(),
         ordered["tile_fid"].astype(int).tolist(),
         ordered["tile_id"].astype(str).tolist(),
-        ordered["row"].astype(int).tolist(),
-        ordered["col"].astype(int).tolist(),
-        ordered["chip"].astype(int).tolist(),
+        ordered["chip"].astype(str).tolist(),
+        ordered["grid_row"].astype(int).tolist(),
+        ordered["grid_col"].astype(int).tolist(),
         is_reviewed(ordered).tolist(),
         shapely.bounds(ordered.geometry.to_numpy()).tolist(),
     )
@@ -444,13 +439,13 @@ def _ordered_chips(chips_df, tiles):
             fid=fid,
             tile_fid=tile_fid,
             tile_id=tile_id,
-            row=row,
-            col=col,
             chip=chip,
+            grid_row=grid_row,
+            grid_col=grid_col,
             reviewed=bool(reviewed),
             extent=tuple(extent),
         )
-        for fid, tile_fid, tile_id, row, col, chip, reviewed, extent in columns
+        for fid, tile_fid, tile_id, chip, grid_row, grid_col, reviewed, extent in columns
     ]
     return items, ordered
 
@@ -540,6 +535,16 @@ def go_to_chip(
         raise ValueError(f"{gpkg} has no chip with fid {fid}")
     _store_chip_position(gpkg, target.fid)
     return target
+
+
+def chip_named(snap: Snapshot, name: str) -> ChipItem:
+    """The chip called ``name`` (such as ``K17``, in any case). Refuses a name
+    no chip in the zone has."""
+    wanted = name.strip().upper()
+    chip = next((c for c in snap.chips if c.chip == wanted), None)
+    if chip is None:
+        raise NotInZone(f"No chip {name.strip()} in this zone")
+    return chip
 
 
 def set_chip_reviewed(
