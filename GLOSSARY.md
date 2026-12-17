@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields. Version 5 adds the reference roads (all classes) layer to each version's reference file and names the reference layer of each copied reference road.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields. Version 5 adds the reference roads (all classes) layer to each version's reference file, names the reference layer of each copied reference road, and replaces each chip's number within its tile with its chip name and its `grid_row` and `grid_col`.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -200,8 +200,12 @@ The flag and the chip an annotator is on, stored in the zone GeoPackage so that 
 _Avoid_: Cursor, bookmark
 
 **Chip**:
-One of the 16 squares, 4 across and 4 down, cut from each kept tile and stored in the zone GeoPackage's `chips` layer (`tile_fid`, `chip`, `reviewed`, `annotator`). It is the unit an annotator marks reviewed. Marking a chip reviewed marks every unreviewed flag in it reviewed and rejects every pending proposal in it. Progress counts reviewed chips out of all chips in the zone.
+One of the 16 squares, 4 across and 4 down, cut from each kept tile and stored in the zone GeoPackage's `chips` layer (`tile_fid`, `chip`, `grid_row`, `grid_col`, `reviewed`, `annotator`). `chip` holds its chip name. It is the unit an annotator marks reviewed. Marking a chip reviewed marks every unreviewed flag in it reviewed and rejects every pending proposal in it. Progress counts reviewed chips out of all chips in the zone.
 _Avoid_: Subtile, cell
+
+**Chip name**:
+A chip's zone-wide name, such as `K17`, read like a square on a chess board. The column letters count from the west: A to Z, then AA, AB and on. The row number counts from 1 at the north. Columns and rows count chips over the zone's full tile grid, dropped and untiled tiles included, so a name always points to the same ground and the names of a zone can have gaps. The `chips` layer stores the 0-based `grid_row` and `grid_col` next to the name, and chip orders sort on those.
+_Avoid_: Chip number, chip 7 of 16
 
 **Hidden detector**:
 A detector whose flags the flag list and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.

@@ -35,11 +35,11 @@ A project that is not a zone project leaves the panel idle. It shows "Open a zon
 The panel has these parts, from top to bottom:
 
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
-- **Chips.** The tile, the chip number and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
+- **Chips.** The tile, the chip name and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
 - **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
 - **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
-- **Search.** Find a label, raw label or flag by its number, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
+- **Search.** Find a label, raw label or flag by its number, or a chip by its name, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The view buttons and the **Roads**, **Flags** and **Show selection highlight** checkboxes. See [Switch the view](#switch-the-view).
 - **Snapping.** Shows **Snapping on** or **Snapping off**. Click it to turn the project's snapping on or off.
 - **Undo.** **Undo (`Z`)** and **Redo (`Shift+Z`)** take back the panel's last action and put it in again. See [Saving and undo](#saving-and-undo).
@@ -97,7 +97,7 @@ Below the filters, the panel lists any hidden detectors. The team lead hides a d
 
 ## Step through the flag list
 
-The flag list goes in the chip order, then north to south, then west to east inside each chip. Proposals are not put first. Each entry shows the flag's number, type and chip, for example `3. #12 stub, chip 7`. A proposal reads `#3 gap (proposal)`. A reviewed flag ends in ✓ and is grey.
+The flag list goes in the chip order, then north to south, then west to east inside each chip. Proposals are not put first. Each entry shows the flag's number, type and chip, for example `3. #12 stub, chip K17`. A proposal reads `#3 gap (proposal)`. A reviewed flag ends in ✓ and is grey.
 
 - Press `.` for the next flag in the list and `,` for the previous one. The status bar tells you when you reach the first or last flag.
 - Pick an entry, and the panel goes straight to that flag. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. While you type in the list, the panel's keys type letters. Picking an entry moves focus back to the panel, and the keys work again.
@@ -114,7 +114,7 @@ When you open the zone again, the panel returns to the chip and the flag you wer
 
 `migrate-zones` and `check-zones` name the rows they refuse, for example `label fid 123: illegal reason: 'wrong' is not in the label layer standard (at 512.3, 880.1)` or `raw_id 55: removed raw road`. To go to one of them, use the **Search** section.
 
-- **One feature.** Type `label 123`, `raw 55` or `flag 12` in the search box and press Enter. A bare number, such as `123`, is a label. The map zooms to the feature, with a 50 m margin, and selects it on **Labels**, **Raw labels** or the flag layers. A flag found this way becomes the panel's selected flag even when a filter leaves it out of the list. If no feature has that number, the panel says so, for example "No label 123 in this zone", and the map stays where it is.
+- **One feature.** Type `label 123`, `raw 55` or `flag 12` in the search box and press Enter. A bare number, such as `123`, is a label. The map zooms to the feature, with a 50 m margin, and selects it on **Labels**, **Raw labels** or the flag layers. A flag found this way becomes the panel's selected flag even when a filter leaves it out of the list. If no feature has that number, the panel says so, for example "No label 123 in this zone", and the map stays where it is. Type a chip name, such as `K17` or `chip K17`, to make that chip the current chip, as `]` would. The map zooms to it.
 - **A list.** Paste the report's lines into the field below the search box and click **Step through the list**. The panel goes to the first feature named. A split-overlap report adds both label fids as well as the raw label. **Previous** and **Next** step through the list, and the panel shows your place, for example "3 of 12: label 123". You can also type a list, such as `label 12 14 raw 55` or `flag 3, 4`. A number belongs to the kind before it, and numbers before any kind are labels. Tile lines are skipped.
 
 `raw 55` means the raw label with `raw_id` 55, the number the reports print. The panel keeps the list until you click **Clear**, open another zone or switch the road label base.
@@ -200,7 +200,7 @@ Every kept tile is cut into 16 chips, 4 across and 4 down, stored in the **Chips
 
 1. Press `]` or `[` to step through the chips in the chip order. The map zooms to the current chip and outlines it in yellow on the **Chips** layer.
 2. Check the chip against the imagery. Fix any roads that need it, and act on any flags or proposals you want to accept or delete (for example from the map's right-click menu).
-3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. The panel marks every unreviewed flag assigned to the chip and rejects every pending proposal assigned to it, including one whose flag you already marked reviewed. A flag outside the kept tiles belongs to its nearest chip. Flags you already reviewed keep their original annotator. The status bar reports the counts, such as `Chip 7 reviewed: 9 flags, 2 proposals rejected`.
+3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. The panel marks every unreviewed flag assigned to the chip and rejects every pending proposal assigned to it, including one whose flag you already marked reviewed. A flag outside the kept tiles belongs to its nearest chip. Flags you already reviewed keep their original annotator. The status bar reports the counts, such as `Chip K17 reviewed: 9 flags, 2 proposals rejected`.
 4. Press `]` to move to the next chip.
 
 The **Chip order** list sets the order `]` and `[` follow, across the zone's whole chip grid:
@@ -212,9 +212,9 @@ The **Chip order** list sets the order `]` and `[` follow, across the zone's who
 
 Chips of dropped tiles don't exist, so the order skips them. The flag list follows the same order. The panel remembers your choice in your own QGIS settings, not in the zone, so it stays after QGIS restarts and doesn't change a teammate's order.
 
-Inside a tile, chips are numbered 1 to 16 from its north-west corner, row by row, and each shows its number on the map. The panel shows where you are, for example `Tile r2c3, chip 7 of 16 (not reviewed). 41/640 chips reviewed.`.
+Each chip has a name, such as `K17`, read like a square on a chess board. The letters name the column, counted from the west: A to Z, then AA, AB and on. The number names the row, counted from 1 at the north. Both count over the zone's whole tile grid, dropped tiles included, so a name always points to the same ground, and some names are missing where tiles were dropped. The map labels each chip with its name, and the panel shows it next to the tile, for example `Chip K17 of tile r4_c2.` when you step to it. To send a teammate to a chip, give them its name. They type it in the search box, as [Find a label a report names](#find-a-label-a-report-names) describes.
 
-Pressing `H` again on a reviewed chip unmarks only the chip (`Chip 7 unmarked.`). Flags and proposals inside it stay as they were. To take back the whole chip mark, with the flags it reviewed and the proposals it rejected, press `Z` straight after it.
+Pressing `H` again on a reviewed chip unmarks only the chip (`Chip K17 unmarked.`). Flags and proposals inside it stay as they were. To take back the whole chip mark, with the flags it reviewed and the proposals it rejected, press `Z` straight after it.
 
 !!! note "Screenshot: a tile cut into 16 chips, the first few washed green as reviewed"
 
@@ -390,7 +390,7 @@ If QGIS cannot save your edits, the panel writes nothing and shows QGIS's errors
 
 Every write records your computer account's full name as the annotator. If the account has no full name, the panel refuses to write and says so. [Setup](setup.md) shows how to set one.
 
-To take back the panel's last action, press `Z` or click **Undo**. The button names the action, for example **Undo: chip 7 reviewed**, and is greyed when there is nothing to undo. Press `Z` again for the action before it. `Shift+Z`, or **Redo**, puts the last undone action back. A new action clears what you could redo.
+To take back the panel's last action, press `Z` or click **Undo**. The button names the action, for example **Undo: chip K17 reviewed**, and is greyed when there is nothing to undo. Press `Z` again for the action before it. `Shift+Z`, or **Redo**, puts the last undone action back. A new action clears what you could redo.
 
 Undo puts every row the action wrote back as it was: the roads, the flag's or chip's **reviewed** and annotator, and the logs. Then the panel goes back to that flag or chip.
 

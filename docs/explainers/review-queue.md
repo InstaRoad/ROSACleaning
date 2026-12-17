@@ -10,21 +10,21 @@ Each kept tile has 16 chips, and the flag list follows the same order as the ann
 
 ## How it works
 
-1. **Order the chips.** `order_chips` lays each kept tile's 4 × 4 chips on the zone grid. Choose rows, columns, or either pattern with alternating direction. Snake rows is the default. Dropped tiles leave gaps in the sweep.
+1. **Order the chips.** `order_chips` sorts the chips by their stored `grid_row` and `grid_col`. Choose rows, columns, or either pattern with alternating direction. Snake rows is the default. Dropped tiles leave gaps in the sweep.
 2. **Build the flag list.** `build_queue` reads the flags, tiles and chips. It sorts flags by their assigned chip, then north to south, then west to east, then by fid. The list excludes flags from hidden detectors and applies the [queue filters](#filters-and-hidden-detectors).
 3. **Find the current flag.** `current_item` is the stored flag position when that flag is in the list. Otherwise it is the first flag not reviewed, or None when all are.
 4. **Give its extent.** Each flag item carries a map extent: the flag's bounds grown by `FLAG_MARGIN_M`, 50 m, on every side. Each chip item carries the chip's own bounds.
 5. **Act on a flag.** Apply fix or Reject changes the labels and marks the flag reviewed. Mark reviewed changes only the flag. Undo fix restores the label changes from the logs. The write records the annotator. [The fix preview](#the-fix-preview) shows the affected rows.
 6. **Move through the list.** `go_previous_flag` and `go_next_flag` step through the filtered list. `select_flag` stores the selected flag. Direct search can select any flag in the zone. After an action, the service calls `go_past` to select the next unreviewed flag, or falls back to the first unreviewed flag. An action sent with `stay` keeps the flag selected even if a filter excludes it.
-7. **Step through and review chips.** `go_previous_chip`, `go_next_chip` and `go_to_chip` store a chip position independently of the flag position. Without a stored position, the current chip is the first unreviewed chip or the first chip when all are reviewed.
+7. **Step through and review chips.** `go_previous_chip`, `go_next_chip` and `go_to_chip` store a chip position independently of the flag position. `go_to_chip` takes a chip fid. The service also takes a chip name such as `K17` and looks it up with `chip_named`. Without a stored position, the current chip is the first unreviewed chip or the first chip when all are reviewed.
 8. **Report progress.** `progress` counts reviewed chips out of all chips and reviewed flags out of flags from visible detectors. The chip count is the headline number.
 
 ## Chips and flag assignment
 
-Each kept tile has 16 polygon rows in `chips`, numbered 1 to 16 from the north-west corner, row by row.
+Each kept tile has 16 polygon rows in `chips`. Each row holds its place on the zone's chip grid, `grid_row` and `grid_col`, and its chip name, such as `K17`, in `chip`. The grid counts every tile, dropped and untiled ones too, so the names of a zone have gaps.
 
 - **The representative point determines the chip.** `_assign_chips` uses a Shapely spatial index to find the chip closest to each flag's representative point. A point inside a chip has zero distance to it.
-- **Ties follow tile row, column and chip number.** This applies on shared boundaries and between equally distant chips. The annotator's chip traversal order has no effect on assignment.
+- **Ties follow grid row, then grid column.** This applies on shared boundaries and between equally distant chips. The annotator's chip traversal order has no effect on assignment.
 - **Zones without chips.** A zone without kept tiles has no chips. Its flags stay in the zone list with an empty `chip_fid`.
 - **Marking a chip reviewed.** In one SQLite transaction, `set_chip_reviewed` marks the chip and its unreviewed visible flags with the annotator, and rejects pending proposals from visible detectors. A proposal can still be pending after someone marked its flag reviewed with V. The chip mark rejects that proposal and keeps the flag's original annotator. If a flag changed since the read, the entire write rolls back.
 - **Chip review returns two counts.** `ChipReview` counts the flags it newly marked and the proposal rows it removed.
@@ -157,7 +157,7 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - `cleaning/review.py`, `CHIP_ORDERS`, `DEFAULT_CHIP_ORDER`, `order_chips`: the four chip orders.
 - `cleaning/review.py`, `chips`, `ChipItem`, `ChipReview`, `_assign_chips`, `set_chip_reviewed`: chips in chip order, flag-to-chip assignment and marking a chip reviewed.
 - `cleaning/review.py`, `QueueFilter`, `SCOPES`, `hidden_detectors`: filters and hiding.
-- `cleaning/review.py`, `current_item`, `go_previous_flag`, `go_next_flag`, `select_flag`, `go_past`, `stay_on`, `current_chip`, `go_previous_chip`, `go_next_chip`, `go_to_chip`, `_store_position`: flag and chip positions, stored in `review_position`.
+- `cleaning/review.py`, `current_item`, `go_previous_flag`, `go_next_flag`, `select_flag`, `go_past`, `stay_on`, `current_chip`, `go_previous_chip`, `go_next_chip`, `go_to_chip`, `chip_named`, `_store_position`: flag and chip positions, stored in `review_position`.
 - `cleaning/review.py`, `snapshot`, `Snapshot`: one read of the zone, from which the flag list, chips, current items and progress come. The single-purpose functions each take their own snapshot.
 - `cleaning/review.py`, `progress`, `Progress`: reviewed chips out of chips, and reviewed flags out of queued flags.
 - `cleaning/review.py`, `apply_fix`, `reject`, `set_reviewed`, `undo_fix`, `_mark`: the four actions on a flag.
@@ -170,6 +170,6 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - `cleaning/review.py`, `_writing`: the SQLite write path.
 - `cleaning/contract.py`, `parse_raw_ids`, `is_reviewed`: read a flag's `raw_ids` and `reviewed` fields.
 - `cli.py`, `progress`: the command. `_packaged_zones` picks the zones for it and for `detect`.
-- `tests/sentinel2data/test_review_service.py`: flag actions, chip orders, the flag list's order, entries and filters, moves, resume after a restart, chip review, `select_flag`, `roads`, refusals and the fix preview, through the review service on the packaged synthetic zone after `detect`.
+- `tests/sentinel2data/test_review_service.py`: flag actions, chip orders, going to a chip by name, the flag list's order, entries and filters, moves, resume after a restart, chip review, `select_flag`, `roads`, refusals and the fix preview, through the review service on the packaged synthetic zone after `detect`.
 - `tests/sentinel2data/test_review.py`: the current flag, progress, hidden detectors, `stay_on` and the `progress` command, on the same zone. Area flags are hand-written rows.
 - `tests/sentinel2data/test_review_proposals.py`: accepting, rejecting and undoing proposals, through the review service.
