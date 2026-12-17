@@ -138,18 +138,29 @@ def build_zones(
         typer.Option(help="Rebuild zones whose GeoPackage already holds cleaning work, losing it "
                           "(old file kept as .bak)"),
     ] = False,
+    detector_config: Annotated[
+        Path | None,
+        typer.Option(help="Detector config whose reference full layers the all-classes reference roads "
+                          "come from (default src/sentinel2data/configs/detectors.yaml)"),
+    ] = None,
 ):
     """Build fresh zone packages into one folder per annotator: per copy, a CDNGI and an Overture
     version of the zone and one QGIS project. The road label base starts as Overture for _Urban zones and
     CDNGI otherwise."""
+    from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
     from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, package_zone
 
+    try:
+        config = DetectorConfig.read(detector_config or DEFAULT_CONFIG_PATH)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--detector-config") from exc
     zones, plan = _build_inputs(imagery_dir, allocation, overture)
     names = list(zone) if zone else sorted(zones)
     unknown = [n for n in names if n not in zones]
     if unknown:
         raise typer.BadParameter(f"No zone COG under {imagery_dir} for: {', '.join(unknown)}")
 
+    all_classes_roads = _all_classes_roads(config, roads, overture.expanduser())
     refused = []
     for name in names:
         for copy in plan.copies(name):
@@ -157,7 +168,7 @@ def build_zones(
             try:
                 folder = package_zone(
                     zones[name], roads_path=roads, overture_path=overture.expanduser(),
-                    dataset_dir=dataset_dir, output_dir=output_dir / copy.relative_dir.parent,
+                    all_classes_roads=all_classes_roads, dataset_dir=dataset_dir, output_dir=output_dir / copy.relative_dir.parent,
                     overwrite=overwrite,
                 )
             except (ZoneHasCleaningWork, ZoneIsOpen) as exc:
@@ -169,6 +180,14 @@ def build_zones(
     if refused:
         typer.echo(f"{len(refused)} zone(s) not rebuilt (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
         raise typer.Exit(1)
+
+
+def _all_classes_roads(config: "DetectorConfig", roads: Path, overture: Path) -> dict[str, Path]:
+    """Each road label base's layer for the all-classes reference roads: the
+    full layer ``config`` names, or the dense one when that is missing."""
+    from sentinel2data.cleaning.packager import all_classes_road_layers
+
+    return all_classes_road_layers(config.full_road_layers(), {"cdngi": roads, "overture": overture})
 
 
 @app.command()
@@ -241,6 +260,7 @@ def migrate_zones(
             param_hint="--out",
         )
 
+    all_classes_roads = _all_classes_roads(config, roads, overture.expanduser())
     old_copies = find_old_copies(old, annotator)
     refused: dict[str, list[str]] = {}
     written = 0
@@ -252,6 +272,7 @@ def migrate_zones(
             problems = _migrate_one(
                 copy, zones[copy.zone], old_copies.get(copy.zone, []), Path(staging), out, config,
                 roads_path=roads, dataset_dir=dataset_dir, overture_path=overture.expanduser(),
+                all_classes_roads=all_classes_roads,
             )
             if problems:
                 refused[label] = problems
@@ -288,6 +309,7 @@ def _migrate_one(
     roads_path: Path,
     dataset_dir: Path,
     overture_path: Path,
+    all_classes_roads: dict[str, Path],
 ) -> list[str]:
     """Migrate ``copy`` of ``zone`` from its one old copy in ``old_candidates``
     (none for a fresh build) through ``staging`` and, if it has no problems,
@@ -305,6 +327,7 @@ def _migrate_one(
     migration = migrate_zone(
         zone, old_zone, staging / copy.relative_dir.parent, config,
         roads_path=roads_path, dataset_dir=dataset_dir, overture_path=overture_path,
+        all_classes_roads=all_classes_roads,
     )
     typer.echo(f"{copy.relative_dir.as_posix()}:")
     for line in migration.report():

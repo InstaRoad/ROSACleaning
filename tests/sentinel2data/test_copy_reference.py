@@ -9,16 +9,25 @@ from contextlib import closing
 import pandas as pd
 import pyogrio
 import pytest
-import yaml
 
-from sentinel2data.cleaning.contract import REFERENCE_COPIES_LAYER, REFERENCE_LAYER
+from sentinel2data.cleaning.contract import (
+    REFERENCE_ALL_LAYER,
+    REFERENCE_COPIES_LAYER,
+    REFERENCE_LAYER,
+)
 from sentinel2data.cleaning.detect import reference_path
 from sentinel2data.cleaning.packager import ZoneFolder, zone_cleaning_work
 from sentinel2data.cleaning.zone_check import check_zone_folder
 from tests.sentinel2data.synthetic_zone import TRAIN_ZONE
 from tests.sentinel2data.test_build_zones import version_gpkg, zone_dir
-from tests.sentinel2data.test_detect import base_config, gpkg, run_detect
-from tests.sentinel2data.test_migrate_zones import TRAIN_DIR, new_gpkg, run_migrate
+from tests.sentinel2data.test_detect import gpkg, run_detect
+from tests.sentinel2data.test_migrate_zones import (
+    TRAIN_DIR,
+    new_gpkg,
+    run_migrate,
+    set_version,
+    write_migrate_config,
+)
 from tests.sentinel2data.test_review import assert_same_rows, read
 from tests.sentinel2data.test_review_service import ask, refused
 
@@ -235,8 +244,9 @@ def test_copied_reference_roads_count_as_work_pass_check_zones_and_migrate_clean
     assert "1 copied reference road(s)" in zone_cleaning_work(overture_gpkg)
     assert check_zone_folder(ZoneFolder(folder, folder.name)) == []
 
-    config_path = tmp_path / "detectors.yaml"
-    config_path.write_text(yaml.safe_dump(base_config()))
+    config_path = write_migrate_config(
+        tmp_path / "detectors.yaml", shared_synthetic_zone
+    )
     out = tmp_path / "migrated"
     result = run_migrate(shared_synthetic_zone, baseline, config_path, old, out)
     assert "warning:" not in result.output
@@ -275,3 +285,117 @@ def test_copied_reference_roads_count_as_work_pass_check_zones_and_migrate_clean
             migrated, "copy_reference", reference_fids=[ref_fid], annotator="Thandi"
         )
         assert repeat["error_type"] == "ReferenceAlreadyCopied"
+
+
+def all_classes_roads(zone_gpkg):
+    return pyogrio.read_dataframe(
+        reference_path(zone_gpkg), layer=REFERENCE_ALL_LAYER, fid_as_index=True
+    )
+
+
+def test_copy_reference_copies_an_excluded_class_road_from_the_all_classes_layer(
+    overture_zone,
+):
+    track = first_fid_of_class(all_classes_roads(overture_zone), "Track")
+
+    answer = ask(
+        overture_zone,
+        "copy_reference",
+        reference_fids=[track],
+        layer=REFERENCE_ALL_LAYER,
+        annotator="Thandi",
+    )
+
+    (label_fid,) = answer["copied"]
+    row = read(overture_zone, "labels").loc[label_fid]
+    # Track is not in the CDNGI-to-Overture class map, so it takes the default.
+    assert (row["status"], row["reason"], row["annotator"], row["data_source"]) == (
+        "added",
+        "additional_reference_road",
+        "Thandi",
+        "cdngi",
+    )
+    assert (row["road_class"], row["scale_class"], row["buffer"]) == (
+        "unclassified",
+        "medium",
+        5.0,
+    )
+    track_line = all_classes_roads(overture_zone).loc[track].geometry
+    assert row.geometry.equals_exact(track_line, 0)
+    log = read_copies(overture_zone)
+    assert list(
+        zip(log["label_fid"], log["reference_layer"], log["reference_fid"])
+    ) == [(label_fid, REFERENCE_ALL_LAYER, track)]
+
+
+def test_a_copy_from_one_reference_layer_does_not_block_the_same_fid_in_the_other(
+    zone,
+):
+    fid = int(reference_roads(zone).index[0])
+    ask(zone, "copy_reference", reference_fids=[fid], annotator="Thandi")
+
+    other = ask(
+        zone,
+        "copy_reference",
+        reference_fids=[fid],
+        layer=REFERENCE_ALL_LAYER,
+        annotator="Thandi",
+    )
+    assert len(other["copied"]) == 1
+
+    repeat = refused(
+        zone,
+        "copy_reference",
+        reference_fids=[fid],
+        layer=REFERENCE_ALL_LAYER,
+        annotator="Thandi",
+    )
+    assert repeat["error_type"] == "ReferenceAlreadyCopied"
+    log = read_copies(zone)
+    assert list(zip(log["reference_layer"], log["reference_fid"])) == [
+        (REFERENCE_LAYER, fid),
+        (REFERENCE_ALL_LAYER, fid),
+    ]
+
+
+def test_copy_reference_refuses_a_layer_that_is_not_a_reference_layer(zone):
+    before = read(zone, "labels")
+    answer = refused(
+        zone, "copy_reference", reference_fids=[1], layer="labels", annotator="Thandi"
+    )
+    assert answer["error_type"] == "ValueError"
+    assert_same_rows(read(zone, "labels"), before)
+
+
+def test_a_v4_packages_copies_come_out_as_copies_from_the_reference_roads(
+    shared_synthetic_zone, baseline, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    folder = old / TRAIN_DIR
+    shutil.copytree(zone_dir(packaged, TRAIN_ZONE), folder)
+    cdngi_gpkg = version_gpkg(folder, "cdngi")
+    ref_fid = first_fid_of_class(reference_roads(cdngi_gpkg), "motorway")
+    (label_fid,) = ask(
+        cdngi_gpkg, "copy_reference", reference_fids=[ref_fid], annotator="Thandi"
+    )["copied"]
+    # A v4 package's log has no reference_layer: it only copied from reference_roads.
+    with closing(sqlite3.connect(cdngi_gpkg)) as con, con:
+        con.execute(
+            f'ALTER TABLE "{REFERENCE_COPIES_LAYER}" DROP COLUMN reference_layer'
+        )
+    for label_base in ("cdngi", "overture"):
+        set_version(version_gpkg(folder, label_base), 4)
+
+    config = write_migrate_config(tmp_path / "detectors.yaml", shared_synthetic_zone)
+    out = tmp_path / "migrated"
+    run_migrate(shared_synthetic_zone, baseline, config, old, out)
+
+    log = read_copies(new_gpkg(out / TRAIN_DIR))
+    assert list(
+        zip(
+            log["label_fid"],
+            log["reference_layer"],
+            log["reference_fid"],
+            log["annotator"],
+        )
+    ) == [(label_fid, REFERENCE_LAYER, ref_fid, "Thandi")]

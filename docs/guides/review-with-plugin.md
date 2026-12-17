@@ -278,7 +278,7 @@ A red area where the reference source has a road and the labels have none within
 
 Most of these flags are proposals: see [Proposals](#proposals). A flag placed before the detector proposed roads has no dashed line:
 
-- **The aerial imagery shows a road.** If the line in **Reference roads** matches the imagery, copy it through the panel (select it on **Reference roads** and press `O`, or right-click it and choose **Copy this road**). Otherwise press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form, which starts on `reason = additional_reference_road`. Then press `A`. Never copy-paste or trace the reference geometry by hand outside the panel.
+- **The aerial imagery shows a road.** If the line in **Reference roads** or **Reference roads (all classes)** matches the imagery, copy it through the panel (select it and press `O`, or right-click it and choose **Copy this road**). Otherwise press `L` and draw it from the aerial imagery: click each vertex, right-click to finish, then click **OK** in the form, which starts on `reason = additional_reference_road`. Then press `A`. Never copy-paste or trace the reference geometry by hand outside the panel.
 
     `A` is refused until an `added` or `modified` road meets the flag's area, and the panel says so in red. An existing road you reshaped onto the missing road counts too.
 - **No road is there, or it is a faint vehicle track.** Press `V`.
@@ -343,7 +343,7 @@ The buttons in the **Selected roads** section cut a road and delete or keep a pi
 | `D` | Delete piece | Set the picked piece to `deleted`, with the reason in the **Delete reason** list |
 | `K` | Keep piece | Make a deleted piece a road again |
 | `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The form starts on the reason in the **Add reason** list, and you can pick another `added` reason in it |
-| `O` | Copy to labels | Copy every road selected on **Reference roads** whole into **Labels** as `added` (`additional_reference_road`), mapping its class and recording `data_source` |
+| `O` | Copy to labels | Copy every road selected on **Reference roads** or **Reference roads (all classes)** whole into **Labels** as `added` (`additional_reference_road`), mapping its class and recording `data_source` |
 
 To delete part of a road:
 
@@ -362,9 +362,11 @@ A cut works only on a road, not on a deleted or proposed row. A click on a road'
 
 To copy one or more reference roads into **Labels**:
 
-1. Either select the roads on **Reference roads** and press `O` (or click **Copy to labels**), or right-click one reference road on the map with **Labels** active and pick **Copy this road**.
+1. Either select the roads on **Reference roads** or **Reference roads (all classes)** and press `O` (or click **Copy to labels**), or right-click one reference road on the map with **Labels** active and pick **Copy this road**. Select on one of the two layers at a time.
 2. Each road is copied whole as an `added` row with `reason = additional_reference_road`, `data_source` set to the reference source (`overture` on CDNGI, `cdngi` on Overture), and its `road_class`, `scale_class` and `buffer` mapped into the zone's road label base. Existing rows in **Labels** are untouched.
-3. Copying a reference road that was already copied into this zone is refused, and the panel shows the error in red without writing anything.
+3. Copying a reference road that was already copied from the same layer into this zone is refused, and the panel shows the error in red without writing anything. The two layers hold the same kept roads, so don't copy a road from one layer that you already copied from the other.
+
+**Reference roads (all classes)** is hidden at start. Turn it on in the **Layers** panel to see every road of the reference source, including the classes **Reference roads** leaves out, such as tracks, footpaths and service roads. Those are drawn as a thin grey dashed line. If the imagery shows that one of them is a real car road, copy it as above. It takes the default class of your road label base, `Other Road` on CDNGI or `unclassified` on Overture, unless the reference class maps to another. If the class is wrong, fix it in the form.
 
 Copying goes straight through the review service, so the panel saves your unsaved hand edits first and reloads **Labels** afterwards without moving the map. Never copy-paste or trace reference roads by hand outside the panel, because that drops the `data_source` attribution and copy log.
 

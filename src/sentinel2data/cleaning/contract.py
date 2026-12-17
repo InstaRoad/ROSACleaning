@@ -24,8 +24,12 @@ REFERENCE_COPIES_LAYER = "reference_copies"
 LABEL_REASONS_LAYER = "label_reasons"
 ADDED_ROAD_CLASSES_LAYER = "added_road_classes"
 PACKAGE_METADATA_LAYER = "package_metadata"
-# The one layer of <zone>_reference.gpkg, a separate file from the zone GeoPackage.
+# The layers of <zone>_reference.gpkg, a separate file from the zone GeoPackage:
+# the reference source's roads less the classes its raw labels leave out (what
+# the detectors read), and the same roads with every class.
 REFERENCE_LAYER = "reference_roads"
+REFERENCE_ALL_LAYER = "reference_roads_all"
+REFERENCE_LAYERS = (REFERENCE_LAYER, REFERENCE_ALL_LAYER)
 
 # Each kept tile is split into CHIP_ROWS x CHIP_COLUMNS chips, numbered from 1
 # at the north-west corner, row by row.
@@ -86,7 +90,9 @@ LABEL_REASONS = {
 # The package format the code writes. A package with no package_metadata
 # table is version 1, which had ``defect`` where v2 has ``reason``. Version 4
 # names the road label base ``label_base`` where v3 named it ``basemap``.
-PACKAGE_VERSION = 4
+# Version 5 adds the all-classes reference layer, ``REFERENCE_ALL_LAYER``, and
+# names the reference layer of each ``reference_copies`` row.
+PACKAGE_VERSION = 5
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
 # rows; write single-part geometries).

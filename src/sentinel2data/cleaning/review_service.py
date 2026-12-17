@@ -201,6 +201,7 @@ def _dispatch(
                 gpkg,
                 request["reference_fids"],
                 annotator=request["annotator"],
+                layer=request.get("layer", review.REFERENCE_LAYER),
                 record=record,
             )
             answer["copied"] = list(copied)

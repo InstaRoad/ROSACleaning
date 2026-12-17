@@ -481,6 +481,36 @@ def test_reference_roads_are_a_read_only_line_of_circles(project):
     assert project.layerTreeRoot().findLayer(reference.id()).isVisible()
 
 
+def test_reference_roads_all_classes_is_read_only_hidden_and_mutes_the_excluded_classes(
+    project,
+):
+    roads = layer(project, "Reference roads (all classes)")
+    assert roads.readOnly()
+    assert roads.source().startswith(str(project.homePath()) + "/cdngi/")
+    assert not project.layerTreeRoot().findLayer(roads.id()).isVisible()
+    # The two Overture roads of Reference roads, and the track it leaves out.
+    by_class = {f["road_class"]: bool(f["excluded"]) for f in roads.getFeatures()}
+    assert by_class == {"primary": False, "residential": False, "track": True}
+    renderer = roads.renderer()
+    assert renderer.type() == "categorizedSymbol"
+    cats = renderer.categories()  # keeps the symbols alive
+    looks = {str(c.value()): c.symbol() for c in cats}
+    assert sorted(looks) == ["excluded", "kept"]
+    assert symbol_info(looks["kept"]) == [{"type": "MarkerLine", "marker": "Circle"}]
+    (muted,) = looks["excluded"].symbolLayers()
+    assert (
+        muted.layerType() == "SimpleLine" and muted.penStyle() == Qt.PenStyle.DashLine
+    )
+    assert muted.color().alpha() < 255
+    category = QgsExpression(renderer.classAttribute())
+    context = QgsExpressionContext()
+    for feat in roads.getFeatures():
+        context.setFeature(feat)
+        assert category.evaluate(context) == (
+            "excluded" if feat["excluded"] else "kept"
+        )
+
+
 def test_snapping_never_uses_reference_roads_or_chips(project):
     snapping = project.snappingConfig()
     assert not snapping.enabled()  # off until the annotator turns it on
@@ -489,6 +519,7 @@ def test_snapping_never_uses_reference_roads_or_chips(project):
         lyr.name(): s.enabled() for lyr, s in snapping.individualLayerSettings().items()
     }
     assert per_layer["Reference roads"] is False
+    assert per_layer["Reference roads (all classes)"] is False
     assert per_layer["Chips"] is False
     assert per_layer["Labels"] is True
 

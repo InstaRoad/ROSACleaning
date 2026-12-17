@@ -39,6 +39,10 @@ FINAL_PREVIEW = "rosa_zone_final_preview"
 LEGACY_FINAL_PREVIEW = "rosa_zone_labels_preview"
 RAW_LABELS = "rosa_zone_raw_labels"
 REFERENCE = "rosa_zone_reference"
+REFERENCE_ALL = "rosa_zone_reference_all"
+# Each reference layer's id -> its layer in ``<zone>_reference.gpkg``, as the
+# review service's ``copy_reference`` names it (``contract.REFERENCE_LAYERS``).
+REFERENCE_LAYERS = {REFERENCE: "reference_roads", REFERENCE_ALL: "reference_roads_all"}
 FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
 TILES = "rosa_zone_tiles"
@@ -614,12 +618,13 @@ class Zone:
             and layer.isInScaleRange(canvas.scale())
         )
 
-    def reference_at(self, point: QgsPointXY, tolerance: float) -> int | None:
-        """The fid of the reference road nearest ``point``, in the zone's CRS,
-        within ``tolerance``. None when no reference road lies within it."""
-        layer = self.project.mapLayer(REFERENCE)
-        if not isinstance(layer, QgsVectorLayer) or not self.layer_visible(REFERENCE):
-            return None
+    def reference_at(
+        self, point: QgsPointXY, tolerance: float
+    ) -> tuple[str, int] | None:
+        """The layer id and fid of the reference road nearest ``point``, in
+        the zone's CRS, within ``tolerance``, on the first shown layer of
+        ``REFERENCE_LAYERS`` that has one. None when no shown reference road
+        lies within it."""
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(
             point.x() - tolerance,
@@ -628,14 +633,21 @@ class Zone:
             point.y() + tolerance,
         )
         request = QgsFeatureRequest().setFilterRect(near).setNoAttributes()
-        hits = [
-            f
-            for f in layer.getFeatures(request)
-            if f.hasGeometry() and f.geometry().distance(here) <= tolerance
-        ]
-        if not hits:
-            return None
-        return min(hits, key=lambda f: (f.geometry().distance(here), f.id())).id()
+        for layer_id in REFERENCE_LAYERS:
+            layer = self.project.mapLayer(layer_id)
+            if not isinstance(layer, QgsVectorLayer) or not self.layer_visible(
+                layer_id
+            ):
+                continue
+            hits = [
+                f
+                for f in layer.getFeatures(request)
+                if f.hasGeometry() and f.geometry().distance(here) <= tolerance
+            ]
+            if hits:
+                nearest = min(hits, key=lambda f: (f.geometry().distance(here), f.id()))
+                return layer_id, nearest.id()
+        return None
 
     def zoom(self, canvas, extent: QgsRectangle):
         """Zoom ``canvas`` to ``extent``, given in the zone's CRS."""

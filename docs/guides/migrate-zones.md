@@ -4,14 +4,14 @@ Rebuild one annotator's zones with the current code and carry their cleaning wor
 
 Follow this page when a detector, the packager or the package format has changed and an annotator's zones already hold cleaning work. `build-zones` refuses such zones. `migrate-zones` rebuilds them and keeps the work. Terms such as zone package, cleaning work and package version are defined in the [glossary](../glossary.md).
 
-!!! note "Version-3 zones need migrating"
-    The code on `main` writes package version 4. A version-3 zone can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code, so migrate it first.
+!!! note "Older zones need migrating"
+    The code writes package version 5. A zone of an older version can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code, so migrate it first.
 
 ## What you need
 
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
 - The annotator's old zones, for example the folder they handed back. A zone can be a package from before the road label base choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `label_base` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
-- A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file.
+- A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file. Its `reference` section names the full CDNGI and Overture road layers, which also give each version its **Reference roads (all classes)** layer. If a full layer is missing, the command warns and uses the dense one, which lacks the excluded classes.
 - A folder for the result that does not hold any of the annotator's zones yet, unless you [resume a run](#fix-and-resume). If it holds any and you did not pass `--resume`, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
 
 Close every old zone in QGIS first. The command refuses a zone whose GeoPackage has a `-wal` file.
