@@ -66,6 +66,7 @@ from rosa_review_queue.zone import (
     LABELS,
     RAW_LABELS,
     REFERENCE,
+    REFERENCE_ALL,
     S2_RGB,
     TILES,
     Zone,
@@ -2441,6 +2442,81 @@ def test_right_click_copy_this_road_works_with_labels_active_without_moving(
     trigger_menu(canvas, mid, "Copy this road", qgis_app)
     assert labels.featureCount() == before_count + 1
     assert "already copied" in panel.status.text
+
+
+def press_o(panel, qgis_app):
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_O)
+    qgis_app.processEvents()
+
+
+def test_o_key_copies_roads_selected_on_reference_roads_all_classes(
+    project, zone, labels, panel, qgis_app
+):
+    every = project.mapLayer(REFERENCE_ALL)
+    assert isinstance(every, QgsVectorLayer)
+    road = next(every.getFeatures())
+    every.selectByIds([road.id()])
+    before_count = labels.featureCount()
+
+    press_o(panel, qgis_app)
+
+    assert labels.featureCount() == before_count + 1
+    ((label_fid, layer, ref_fid),) = stored(
+        zone, "SELECT label_fid, reference_layer, reference_fid FROM reference_copies"
+    )
+    assert (layer, ref_fid) == ("reference_roads_all", road.id())
+    feat = labels.getFeature(label_fid)
+    assert (plain(feat["status"]), plain(feat["reason"])) == (
+        "added",
+        "additional_reference_road",
+    )
+    assert feat.geometry().equals(road.geometry())
+
+
+def test_o_key_refuses_roads_selected_on_both_reference_layers(
+    project, zone, labels, panel, qgis_app
+):
+    project.mapLayer(REFERENCE).selectByIds([1])
+    project.mapLayer(REFERENCE_ALL).selectByIds([1])
+    before_count = labels.featureCount()
+
+    press_o(panel, qgis_app)
+
+    assert labels.featureCount() == before_count
+    assert "one reference layer" in panel.status.text
+
+
+def test_right_click_copy_this_road_on_reference_roads_all_classes(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    qgis_app.processEvents()
+    root = project.layerTreeRoot()
+    root.findLayer(REFERENCE).setItemVisibilityChecked(False)
+    root.findLayer(REFERENCE_ALL).setItemVisibilityChecked(True)
+    every = project.mapLayer(REFERENCE_ALL)
+    road = max(every.getFeatures(), key=lambda f: f.geometry().length())
+    mid = road.geometry().interpolate(road.geometry().length() / 2).asPoint()
+    canvas.setExtent(
+        QgsRectangle(mid.x() - 300, mid.y() - 300, mid.x() + 300, mid.y() + 300)
+    )
+    qgis_app.processEvents()
+    pixel = canvas.getCoordinateTransform().transform(mid)
+    mid = canvas.getCoordinateTransform().toMapCoordinates(
+        round(pixel.x()), round(pixel.y())
+    )
+    here = QgsGeometry.fromPointXY(mid)
+    nearest = min(
+        every.getFeatures(), key=lambda f: (f.geometry().distance(here), f.id())
+    )
+
+    trigger_menu(canvas, mid, "Copy this road", qgis_app)
+
+    assert stored(
+        zone, "SELECT reference_layer, reference_fid FROM reference_copies"
+    ) == [("reference_roads_all", nearest.id())]
 
 
 # --- Show selection highlight toggle ----------------------------------------

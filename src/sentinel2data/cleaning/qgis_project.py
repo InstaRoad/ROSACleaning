@@ -21,6 +21,10 @@ kept. Layers, top to bottom:
 * Reference roads: the reference source's roads, read-only, drawn as a line
   of circles. Snapping never uses it, so an annotator can't copy its geometry
   into a label by accident.
+* Reference roads (all classes): the same source's roads with the classes
+  Reference roads leaves out, read-only and hidden at start. Kept classes are
+  drawn as Reference roads draws them, excluded ones as a muted dashed line.
+  Snapping never uses it.
 * Tiles: read-only; kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
 * Chips: the 16 review chips of each kept tile, dashed outline, numbered 1 to 16,
   green fill when reviewed. Snapping never uses it.
@@ -58,6 +62,7 @@ from sentinel2data.cleaning.contract import (
     LABEL_STATUSES,
     LABELS_LAYER,
     RAW_LABELS_LAYER,
+    REFERENCE_ALL_LAYER,
     REFERENCE_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
@@ -106,6 +111,10 @@ FLAG_LABEL = (
 CHIP_STYLE_KEY = "if(coalesce(\"reviewed\", false), 'reviewed', 'unreviewed')"
 CHIP_OUTLINE = "255,255,255,200"
 CHIP_REVIEWED_FILL = "46,160,67,90"
+
+# The all-classes reference roads: a road the reference layer leaves out.
+EXCLUDED_REFERENCE_KEY = "if(coalesce(\"excluded\", false), 'excluded', 'kept')"
+EXCLUDED_REFERENCE_COLOUR = "110,110,110,170"
 
 # The Final preview draws a road at its training mask's width, in metres.
 PREVIEW_COLOUR = "255,255,0,150"
@@ -584,6 +593,14 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
                        source=f"{_relative(reference, path.parent)}|layername={REFERENCE_LAYER}")
     _single(ml, lambda s, n: _circle_line_symbol(s, n, "0,0,0,255"))
     add(ml)
+    ml = _vector_layer(layers, layer_id="reference_all", name="Reference roads (all classes)", crs=crs,
+                       geometry="Line", wkb_type="LineString", read_only=True,
+                       source=f"{_relative(reference, path.parent)}|layername={REFERENCE_ALL_LAYER}")
+    _categorized(ml, EXCLUDED_REFERENCE_KEY, [
+        ("kept", lambda s, n: _circle_line_symbol(s, n, "0,0,0,255")),
+        ("excluded", lambda s, n: _line_symbol(s, n, EXCLUDED_REFERENCE_COLOUR, 0.5, style="dash")),
+    ])
+    add(ml)
 
     # Tiles: read-only reference grid.
     ml = _vector_layer(layers, layer_id="tiles", name="Tiles", crs=crs, geometry="Polygon",
@@ -636,7 +653,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     add(_raster_layer(layers, layer_id="ngi_aerial", name="NGI aerial", source=xyz,
                       provider="wms", crs=CRS.from_epsg(3857)))
 
-    _snapping(root, ["labels", "raw_labels"], ["reference", "final_preview", "chips"])
+    _snapping(root, ["labels", "raw_labels"], ["reference", "reference_all", "final_preview", "chips"])
     _map_themes(root)
 
     lo = _el(root, "layerorder")

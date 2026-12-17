@@ -25,6 +25,7 @@ PROJECT_LAYERS = [
     "Final preview",
     "Raw labels",
     "Reference roads",
+    "Reference roads (all classes)",
     "Tiles",
     "Chips",
     "Sentinel-2 RGB",

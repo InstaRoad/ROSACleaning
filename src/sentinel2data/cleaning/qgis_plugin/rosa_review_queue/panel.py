@@ -12,6 +12,7 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsSettings,
     QgsTolerance,
+    QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QEvent, QPoint, Qt, QTimer
 from qgis.PyQt.QtGui import QColor
@@ -59,6 +60,7 @@ from .zone import (
     LABELS,
     MAP_THEMES,
     REFERENCE,
+    REFERENCE_LAYERS,
     HandEditsNotSaved,
     Zone,
 )
@@ -1038,16 +1040,16 @@ class ReviewPanel(QDockWidget):
                         "select_found_flag", zoom=False, fid=f
                     )
                 )
-        ref_fid = self.zone.reference_at(point, tolerance)
-        if ref_fid is not None:
+        ref = self.zone.reference_at(point, tolerance)
+        if ref is not None:
             if menu.actions():
                 menu.addSeparator()
             copy_action = menu.addAction("Copy this road")
             copy_action.setProperty(hints.MENU_HINT, hints.COPY_ROAD)
             copy_action.triggered.connect(
-                lambda _=False, f=ref_fid: self._copy_reference([f])
+                lambda _=False, r=ref: self._copy_reference(r[0], [r[1]])
             )
-        if hits or ref_fid is not None:
+        if hits or ref is not None:
             self.status.register_menu(menu)
 
     def _context_act(self, op: str, fid: int, **args):
@@ -1055,21 +1057,41 @@ class ReviewPanel(QDockWidget):
         stays on it and the map does not move."""
         self._send(op, writes=True, zoom=False, fid=fid, stay=True, **args)
 
-    def _copy_reference(self, fids: list[int]):
-        """Copy reference roads ``fids`` into labels through the review service,
-        without moving the map or changing the current flag."""
-        if not fids:
-            self._say(
-                "Select one or more roads on Reference roads first, then press O.",
-                error=True,
-            )
-            return
+    def _copy_reference(self, layer_id: str, fids: list[int]):
+        """Copy roads ``fids`` of reference layer ``layer_id`` into labels
+        through the review service, without moving the map or changing the
+        current flag."""
         self._send(
             "copy_reference",
             writes=True,
             zoom=False,
             reference_fids=sorted(fids),
+            layer=REFERENCE_LAYERS[layer_id],
         )
+
+    def _copy_selected_reference(self, project):
+        """Copy the roads selected on one reference layer of ``project`` (O)."""
+        selected = {}
+        for layer_id in REFERENCE_LAYERS:
+            layer = project.mapLayer(layer_id)
+            if isinstance(layer, QgsVectorLayer) and layer.selectedFeatureIds():
+                selected[layer_id] = layer.selectedFeatureIds()
+        if not selected:
+            self._say(
+                "Select one or more roads on Reference roads or Reference roads "
+                "(all classes) first, then press O.",
+                error=True,
+            )
+            return
+        if len(selected) > 1:
+            self._say(
+                "Roads are selected on both reference layers. Select on one reference "
+                "layer at a time, then press O.",
+                error=True,
+            )
+            return
+        ((layer_id, fids),) = selected.items()
+        self._copy_reference(layer_id, fids)
 
     def _chip_order_picked(self, _index: int):
         """Remember the chip order picked as the annotator's own setting, and
@@ -1179,11 +1201,10 @@ class ReviewPanel(QDockWidget):
             self._draw()
             return
         if key == "O":
-            reference = self.zone.project.mapLayer(REFERENCE)
-            if reference is None:
+            if self.zone.project.mapLayer(REFERENCE) is None:
                 self._say("This project has no Reference roads layer.", error=True)
                 return
-            self._copy_reference(reference.selectedFeatureIds())
+            self._copy_selected_reference(self.zone.project)
             return
         if key in MAP_TOOL_KEYS:
             tool = self.tools.get(key)
