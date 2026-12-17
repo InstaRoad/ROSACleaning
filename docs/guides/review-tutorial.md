@@ -45,10 +45,10 @@ You can also right-click a visible flag with **Pan Map** to see its actions. If 
 
 ## Finish the chip
 
-1. In **Chips**, choose **Snake rows** in **Chip order**. Press `]` to go from chip 1 to chip 2 of tile `r0_c0`. The map zooms to the chip you selected, with a yellow outline around it.
+1. In **Chips**, choose **Snake rows** in **Chip order**. Press `]` to go from chip `A1` to chip `B1`, both in tile `r0_c0`. The map zooms to the chip you selected, with a yellow outline around it.
 2. Set **Scope** to **Current chip**. The flag list shows the reviewed gap **#3**. On a real zone, check the whole chip for defects before closing it.
 3. Press `H` or click **Mark chip reviewed**. The chip turns green and the reviewed chip count increases. This action also marks any remaining flags in that chip reviewed and rejects its pending proposals.
-4. Press `]` to move to the next chip. Press `[` to return. Chip 2 still shows as reviewed.
+4. Press `]` to move to the next chip. Press `[` to return. Chip `B1` still shows as reviewed.
 5. Close and reopen the project. The review progress is still there because the plugin saved each review action in the zone GeoPackage.
 
 ## Try the road tools

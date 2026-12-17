@@ -26,8 +26,8 @@ kept. Layers, top to bottom:
   drawn as Reference roads draws them, excluded ones as a muted dashed line.
   Snapping never uses it.
 * Tiles: read-only; kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
-* Chips: the 16 review chips of each kept tile, dashed outline, numbered 1 to 16,
-  green fill when reviewed. Snapping never uses it.
+* Chips: the 16 review chips of each kept tile, dashed outline, labelled with their
+  chess-grid name (such as K17), green fill when reviewed. Snapping never uses it.
 * Sentinel-2 RGB and Sentinel-2 false colour (NIR, red, green), two views of
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
@@ -632,10 +632,12 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
             s, n, "0,0,0,0", CHIP_OUTLINE, 0.3, style="no", outline_style="dash"
         )),
     ])
-    _labels(ml, '"chip"', 4)  # horizontal, inside the chip
+    _labels(ml, '"chip"', 4)  # its name, horizontal, inside the chip
     _field_config(ml, {
         "tile_fid": {"readonly": True},
         "chip": {"readonly": True},
+        "grid_row": {"readonly": True},
+        "grid_col": {"readonly": True},
         "reviewed": {"readonly": True, "widget": ("CheckBox", None), "default": ("false", False)},
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
     })

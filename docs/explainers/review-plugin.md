@@ -21,7 +21,7 @@ The QGIS panel shows the current chip, the selected flag and the roads its fix a
 
 - **Panel keys.** The [review guide](../guides/review-with-plugin.md) lists the keys for navigation, review, road tools and view changes.
 - **Undo fix.** Its button is enabled when the flag has an applied fix or a rejected proposal in the logs.
-- **Chip review.** The panel sends chip moves and marks through the service. The Chips layer shows each chip's number and fills reviewed chips green. Its reviewed field is read-only in QGIS.
+- **Chip review.** The panel sends chip moves and marks through the service. The Chips layer labels each chip with its chip name, such as `K17`, and fills reviewed chips green. The panel's chip details, its chip messages and each flag's details name the chip the same way. The layer's reviewed field is read-only in QGIS.
 - **Panel shortcuts take priority when the panel has focus.** Text fields and unassigned keys keep their usual behaviour. Ctrl+Z goes to QGIS.
 - **The status bar shows shortcut focus and action results.** The focus badge distinguishes review shortcuts, typing in the panel, and QGIS focus. Clicking it focuses the panel. Clicking a status message opens the full text. Hover hints temporarily replace routine feedback. Errors stay visible until the next action.
 - **Panel details follow the current review state.** Selected road details reflect edits and rollbacks before saving. Long zone and tile IDs keep their suffix visible and offer the full ID to copy. Each section has inline help. The mouse wheel over a closed list scrolls the panel.
@@ -50,6 +50,7 @@ The QGIS panel shows the current chip, the selected flag and the roads its fix a
 - **Area flag and chip selections use outlines.** A yellow 0.8 mm outline keeps the imagery inside the polygon visible.
 - **Show selection highlight changes selection styling.** Selected features draw with their normal symbols when the checkbox is off. Their selections and the cyan fix highlight still work. The setting persists within a zone, including across road label base switches.
 - **Searching by fid can select a flag outside the list.** `select_found_flag` makes a found flag current, and the panel keeps the filtered list as it was. For labels and raw labels, `find` returns the feature's extent with a 50 m margin. The panel selects the row in QGIS and zooms to it.
+- **A chip is searched by name.** `search.parse` reads a word of one to three letters followed by a number from 1, such as `K17`, as a chip name, wherever it stands in the line. The panel sends it to `go_to_chip`, so the chip found becomes the current chip, as `]` would make it. The word `chip` names no numbers, so `chip 7` finds nothing.
 - **`raw 55` matches `raw_id`.** The migration reports print this number. Labels and Raw labels both carry it.
 - **Pasted reports can name several features per line.** `search.parse` reads the report subject and label fids explicitly listed in split reports. It skips tile subjects, measurements and coordinates in those lines. It also accepts typed lists such as `label 12 14 raw 55` and drops repeats.
 - **A closed panel does not move the map.** Opening a zone with the panel closed leaves the project's saved view.
@@ -80,6 +81,7 @@ The QGIS panel shows the current chip, the selected flag and the roads its fix a
 - **Opening another zone loses the history.** Observed in the code. The service keeps the history of one GeoPackage only, so opening zone B and going back to zone A clears A's history.
 - **A failed save can leave edits half saved.** Observed in the code. The panel saves layer by layer, so if the second layer fails, the first is already saved. The action is not written, and the panel shows QGIS's errors.
 - **Only the panel fixes the selection style.** Observed. A zone opened without the plugin still draws a selected area flag or chip as a white box. The packager could write the selection symbol into the project, but repackaging refuses zones with cleaning work, so the plugin sets it at run time.
+- **A pasted line can hold a word that looks like a chip name.** Suspected, not observed. A typed or pasted list reads any word such as `v5` or `ab12` as a chip, and the panel then says "No chip V5 in this zone". Report lines are not affected, because they are read by their subject.
 - **Show selection highlight affects every canvas layer.** The checkbox also changes selection styling on layers the annotator added. Closing the zone or unloading the plugin restores the prior QGIS setting.
 - **Each call blocks QGIS.** The service rebuilds the spatial index that assigns flags to chips on each request. Larger zones can take longer.
 - **Every answer carries the whole flag list.** The panel's list needs it. On the Johannesburg test zone, that is 605 KB of JSON per key. Measured: QGIS's Python parses a list that size in 3 ms, and the panel rewrites only the entries that changed, so the size costs little.
@@ -119,7 +121,7 @@ The QGIS panel shows the current chip, the selected flag and the roads its fix a
 - `cleaning/qgis_plugin/rosa_review_queue/status.py` displays shortcut focus, action results and hover hints.
 - `cleaning/qgis_plugin/rosa_review_queue/docks.py`, `tabs`, `split`, `labels_table`: the Tabs and Split arrangements and the Labels table.
 - `cleaning/review.py`, `find`, `FIND_KINDS`, `NotInZone`, and `review_service.py`'s `find` op: fid search.
-- `cleaning/qgis_plugin/rosa_review_queue/search.py`, `parse`, and `panel.py`, `ReviewPanel.find`, `ReviewPanel.load_fid_list`, and `zone.py`, `Zone.show_found`: the Search section and the pasted list.
+- `cleaning/qgis_plugin/rosa_review_queue/search.py`, `parse`, `CHIP_NAME`, and `panel.py`, `ReviewPanel.find`, `ReviewPanel.load_fid_list`, and `zone.py`, `Zone.show_found`: the Search section and the pasted list.
 - `cleaning/qgis_plugin/rosa_review_queue/roads.py`, `ClickTool`, `road_at`, `cut`, `mark_deleted`, `mark_kept`, `fill_drawn`, `set_default_reason`: the road tools.
 - `cleaning/qgis_plugin/rosa_review_queue/plugin.py`, `ReviewQueuePlugin`: the menu entry, the dock, and rebinding when a project opens or closes.
 - `cleaning/plugin_install.py`, `install`, and `cli.py`, `install_qgis_plugin`: copy the plugin into a QGIS profile.

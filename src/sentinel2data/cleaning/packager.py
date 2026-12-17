@@ -67,6 +67,7 @@ from sentinel2data.cleaning.contract import (
     ROAD_FIELDS,
     TILES_LAYER,
     added_road_classes,
+    chip_name,
     default_label_base,
     is_pending_detector_output,
     is_reviewed,
@@ -395,21 +396,26 @@ def chip_boxes(bounds) -> list:
 
 def chip_grid(tiles: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """The 4x4 review chips of every ``kept`` tile in ``tiles`` (indexed by its
-    GeoPackage fid), ordered by tile ``row``, ``col``, then chip 1..16."""
+    GeoPackage fid), ordered by tile ``row``, ``col``, then from the
+    north-west chip, row by row. Each is named and placed on the zone grid."""
     kept = tiles[tiles["status"] == "kept"].sort_values(["row", "col"], kind="stable")
     if kept.empty:
         return gpd.GeoDataFrame(_empty_table(CHIP_FIELDS), geometry=gpd.GeoSeries([], crs=tiles.crs))
-    tile_fids, numbers, geometries = [], [], []
+    tile_fids, grid_rows, grid_cols, geometries = [], [], [], []
     for tile_fid, tile in kept.iterrows():
-        for number, box in enumerate(chip_boxes(tile.geometry.bounds), start=1):
+        for number, box in enumerate(chip_boxes(tile.geometry.bounds)):
+            chip_row, chip_col = divmod(number, CHIP_COLUMNS)
             tile_fids.append(int(tile_fid))
-            numbers.append(number)
+            grid_rows.append(int(tile["row"]) * CHIP_ROWS + chip_row)
+            grid_cols.append(int(tile["col"]) * CHIP_COLUMNS + chip_col)
             geometries.append(box)
     n = len(geometries)
     return gpd.GeoDataFrame(
         {
             "tile_fid": pd.array(tile_fids, dtype="int64"),
-            "chip": pd.array(numbers, dtype="int64"),
+            "chip": pd.array([chip_name(r, c) for r, c in zip(grid_rows, grid_cols)], dtype="string"),
+            "grid_row": pd.array(grid_rows, dtype="int64"),
+            "grid_col": pd.array(grid_cols, dtype="int64"),
             "reviewed": [False] * n,
             "annotator": pd.array([None] * n, dtype="string"),
         },

@@ -243,9 +243,13 @@ def _dispatch(
             moved = _on_chip(snap, chip)
         case "go_to_chip":
             snap = review.snapshot(gpkg, chip_order=chip_order)
-            chip = review.go_to_chip(
-                gpkg, request["fid"], chip_order=chip_order, snap=snap
+            # A chip by fid, or by the name an annotator typed.
+            fid = (
+                review.chip_named(snap, request["name"]).fid
+                if "name" in request
+                else request["fid"]
             )
+            chip = review.go_to_chip(gpkg, fid, chip_order=chip_order, snap=snap)
             moved = _on_chip(snap, chip)
         case "set_chip_reviewed":
             fid = request["fid"]

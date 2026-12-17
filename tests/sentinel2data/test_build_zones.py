@@ -27,6 +27,7 @@ import shapely.affinity
 from shapely.geometry import LineString, Point
 from typer.testing import CliRunner
 
+from sentinel2data.cleaning.contract import chip_name
 from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH as DEFAULT_DETECTOR_CONFIG
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import (
@@ -52,7 +53,7 @@ CONTRACT = {
     "raw_labels": ["raw_id", *LABEL_ROAD_FIELDS],
     "labels": ["raw_id", "status", "reason", "annotator", *LABEL_ROAD_FIELDS],
     "tiles": ["tile_id", "row", "col", "status"],
-    "chips": ["tile_fid", "chip", "reviewed", "annotator"],
+    "chips": ["tile_fid", "chip", "grid_row", "grid_col", "reviewed", "annotator"],
     "flags": ["flag_key", "type", "detector", "source", "raw_ids", "proposal_fid", "reviewed", "annotator"],
     "detector_runs": ["run_at", "config"],
     "label_reasons": ["status", "reason"],
@@ -341,7 +342,7 @@ def test_tiles_layer_matches_the_tile_status_table_including_untiled_strips(pack
     assert (train["status"] == "untiled").sum() == 5
 
 
-def test_chips_layer_has_sixteen_chips_per_kept_tile_in_nw_row_order(packaged):
+def test_chips_layer_has_sixteen_chess_named_chips_per_kept_tile(packaged):
     path = gpkg_path(packaged)
     with sqlite3.connect(path) as con:
         row = con.execute(
@@ -365,23 +366,48 @@ def test_chips_layer_has_sixteen_chips_per_kept_tile_in_nw_row_order(packaged):
     assert not chips["reviewed"].astype(bool).any()
     assert chips["annotator"].isna().all()
 
-    expected_order = [(int(fid), n) for fid in kept.index for n in range(1, 17)]
-    actual_order = list(zip(chips["tile_fid"].astype(int), chips["chip"].astype(int)))
+    # Kept tiles by row and column, each with its chips from the north-west, row by row.
+    expected_order = [
+        (int(fid), tile.row * 4 + r, tile.col * 4 + c)
+        for fid, tile in kept.iterrows()
+        for r in range(4)
+        for c in range(4)
+    ]
+    actual_order = list(
+        zip(chips["tile_fid"].astype(int), chips["grid_row"].astype(int), chips["grid_col"].astype(int))
+    )
     assert actual_order == expected_order
 
     # Non-kept tiles (dropped, untiled) get no chips.
     assert set(chips["tile_fid"].astype(int)) == set(kept.index.astype(int))
 
-    # Chip 1 is NW, chip 4 is NE, chip 13 is SW, chip 16 is SE; together they tile the kept tile.
-    first_fid = int(kept.index[0])
-    minx, miny, maxx, maxy = kept.geometry.loc[first_fid].bounds
+    # grid_row and grid_col place each chip on the zone's full tile grid: its
+    # north-west corner is grid_col chip widths east and grid_row chip heights
+    # south of the grid's north-west corner, which is tile r0_c0's.
+    first = kept.iloc[0]
+    assert (first.row, first.col) == (0, 0)
+    minx, miny, maxx, maxy = first.geometry.bounds
     dx, dy = (maxx - minx) / 4, (maxy - miny) / 4
-    by_num = chips[chips["tile_fid"] == first_fid].set_index("chip")
-    assert by_num.geometry.loc[1].equals(shapely.box(minx, maxy - dy, minx + dx, maxy))
-    assert by_num.geometry.loc[4].equals(shapely.box(maxx - dx, maxy - dy, maxx, maxy))
-    assert by_num.geometry.loc[13].equals(shapely.box(minx, miny, minx + dx, miny + dy))
-    assert by_num.geometry.loc[16].equals(shapely.box(maxx - dx, miny, maxx, miny + dy))
-    assert shapely.union_all(by_num.geometry.values).equals(kept.geometry.loc[first_fid])
+    for box, grid_row, grid_col in zip(chips.geometry, chips["grid_row"], chips["grid_col"]):
+        x, y = minx + grid_col * dx, maxy - grid_row * dy
+        assert box.equals(shapely.box(x, y - dy, x + dx, y))
+
+    # The name is the column's letters and the row's number from 1.
+    names = dict(zip(zip(chips["grid_row"].astype(int), chips["grid_col"].astype(int)), chips["chip"]))
+    assert names[(0, 0)] == "A1"
+    assert names[(0, 7)] == "H1"
+    assert names[(3, 2)] == "C4"
+    assert names[(2, 5)] == "F3"
+    assert len(set(chips["chip"])) == len(chips)
+
+
+@pytest.mark.parametrize(
+    "grid_row, grid_col, name",
+    [(0, 0, "A1"), (16, 10, "K17"), (0, 25, "Z1"), (4, 26, "AA5"), (0, 27, "AB1"), (0, 51, "AZ1"),
+     (0, 52, "BA1"), (99, 701, "ZZ100"), (0, 702, "AAA1")],
+)
+def test_a_chip_name_is_spreadsheet_column_letters_and_a_row_number_from_one(grid_row, grid_col, name):
+    assert chip_name(grid_row, grid_col) == name
 
 
 def test_flags_layer_is_empty_and_holds_points_or_areas(packaged):

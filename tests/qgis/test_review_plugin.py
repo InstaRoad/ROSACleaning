@@ -3,6 +3,7 @@ of the train zone after ``detect``, with a real review service behind them."""
 
 import os
 import pickle
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -895,9 +896,9 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
     tile_id = kept[0]["tile_id"]
     total_chips = 16 * len(kept)
 
-    # Starts on the first chip in tile (row, col), chip order, outlined on the Chips layer.
+    # Starts on the zone's north-west chip, outlined on the Chips layer.
     assert panel.state["chip"]["tile_id"] == tile_id
-    assert panel.state["chip"]["chip"] == 1
+    assert panel.state["chip"]["chip"] == "A1"
     assert panel.state["progress"]["chips_total"] == total_chips
     assert panel.state["progress"]["chips_reviewed"] == 0
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
@@ -905,14 +906,15 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
 
     # ] steps forward and [ steps back through the service, zooming and outlining.
     press(Qt.Key.Key_BracketRight)
-    assert panel.state["chip"]["chip"] == 2
+    assert panel.state["chip"]["chip"] == "B1"
+    assert panel.status.text == f"Chip B1 of tile {tile_id}."
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
     assert canvas.extent().contains(QgsRectangle(*panel.state["chip"]["extent"]))
     press(Qt.Key.Key_BracketLeft)
-    assert panel.state["chip"]["chip"] == 1
+    assert panel.state["chip"]["chip"] == "A1"
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
     press(Qt.Key.Key_BracketLeft)
-    assert panel.state["chip"]["chip"] == 1
+    assert panel.state["chip"]["chip"] == "A1"
     assert panel.status.text == "That is the zone's first chip."
 
     # Find a chip that holds an unreviewed flag (or proposal) and step to it.
@@ -1058,17 +1060,17 @@ def test_comma_and_period_step_the_flag_list_and_brackets_follow_the_chip_order(
         press_in(panel, qgis_app, key)
     assert panel.state["item"]["fid"] == listed[0]
 
-    # Snake rows by default: ] goes east along the tile's top row of chips.
+    # Snake rows by default: ] goes east along the zone's top row of chips.
     assert panel.chip_order.currentData() == "snake_rows"
     press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
-    assert panel.state["chip"]["chip"] == 2
+    assert panel.state["chip"]["chip"] == "B1"
     pick(panel.chip_order, qgis_app, "columns")
     while panel.status.text != "That is the zone's first chip.":
         press_in(panel, qgis_app, Qt.Key.Key_BracketLeft)
-    assert panel.state["chip"]["chip"] == 1
-    # Columns: ] goes south down the tile's first column of chips.
+    assert panel.state["chip"]["chip"] == "A1"
+    # Columns: ] goes south down the zone's first column of chips.
     press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
-    assert panel.state["chip"]["chip"] == 5
+    assert panel.state["chip"]["chip"] == "A2"
 
 
 def test_the_chip_order_is_the_annotators_setting_and_survives_a_plugin_reload(
@@ -1091,7 +1093,7 @@ def test_the_chip_order_is_the_annotators_setting_and_survives_a_plugin_reload(
     try:
         assert reloaded.chip_order.currentData() == "snake_columns"
         reloaded.chip_key("]")
-        assert reloaded.state["chip"]["chip"] == 5
+        assert reloaded.state["chip"]["chip"] == "A2"
     finally:
         reloaded.release_tools()
 
@@ -1797,6 +1799,26 @@ def test_a_search_zooms_to_and_selects_a_label_or_raw_label(
     view = canvas.extent()
     search(panel, qgis_app, "label 999999")
     assert panel.status.text == "No label 999999 in this zone"
+    assert canvas.extent() == view
+
+
+@pytest.mark.parametrize("typed", ["chip C3", "c3"])
+def test_a_chip_found_by_name_becomes_the_current_chip(
+    project, zone, canvas, panel, qgis_app, typed
+):
+    assert panel.state["chip"]["chip"] != "C3"
+    search(panel, qgis_app, typed)
+    chip = panel.state["chip"]
+    assert chip["chip"] == "C3"
+    assert panel.chip_details["chip"].text() == "C3"
+    assert project.mapLayer(CHIPS).selectedFeatureIds() == [chip["fid"]]
+    assert canvas.extent().contains(QgsRectangle(*chip["extent"]))
+    assert panel.status.text == f"Chip C3 of tile {chip['tile_id']}."
+
+    view = canvas.extent()
+    search(panel, qgis_app, "Z9")
+    assert panel.status.text == "No chip Z9 in this zone"
+    assert panel.state["chip"]["chip"] == "C3"
     assert canvas.extent() == view
 
 
@@ -3003,7 +3025,7 @@ def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
     chip = panel.state["chip"]
     total = panel.state["progress"]["chips_total"]
     assert panel.chip_details["tile"].accessibleName() == chip["tile_id"]
-    assert panel.chip_details["chip"].text() == f"{chip['chip']} of 16"
+    assert panel.chip_details["chip"].text() == chip["chip"] == "A1"
     assert panel.chip_details["status"].text() == "Not reviewed"
     assert panel.progress_label.text().startswith(f"0/{total} chips reviewed")
     panel.chip_key("H")
@@ -3015,6 +3037,9 @@ def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
     assert panel.flag_details["flag"].text() == f"#{item['fid']} (Proposal)"
     assert panel.flag_details["type"].text() == item["type"]
     assert panel.flag_details["status"].text() == "Not reviewed"
+    # The flag's chip by its name, such as B3.
+    assert panel.flag_details["chip"].text() == item["chip"]
+    assert re.fullmatch(r"[A-H][1-4]", item["chip"])
     assert panel.fix_label.text() == panel.state["fix"]["text"]
 
     road = long_kept_road(labels)

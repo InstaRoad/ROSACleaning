@@ -25,7 +25,7 @@ from tests.sentinel2data.test_migrate_zones import (
     TRAIN_DIR,
     new_gpkg,
     run_migrate,
-    set_version,
+    to_v4,
     write_migrate_config,
 )
 from tests.sentinel2data.test_review import assert_same_rows, read
@@ -379,12 +379,7 @@ def test_a_v4_packages_copies_come_out_as_copies_from_the_reference_roads(
         cdngi_gpkg, "copy_reference", reference_fids=[ref_fid], annotator="Thandi"
     )["copied"]
     # A v4 package's log has no reference_layer: it only copied from reference_roads.
-    with closing(sqlite3.connect(cdngi_gpkg)) as con, con:
-        con.execute(
-            f'ALTER TABLE "{REFERENCE_COPIES_LAYER}" DROP COLUMN reference_layer'
-        )
-    for label_base in ("cdngi", "overture"):
-        set_version(version_gpkg(folder, label_base), 4)
+    to_v4(folder)
 
     config = write_migrate_config(tmp_path / "detectors.yaml", shared_synthetic_zone)
     out = tmp_path / "migrated"
