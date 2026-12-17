@@ -42,7 +42,7 @@ The road source a zone's raw labels come from: CDNGI or Overture. Each zone pack
 _Avoid_: Basemap (its old name; in GIS a basemap is background imagery), label source, base layer, reference imagery (that is the aerial image)
 
 **Reference source**:
-The road source that is not a zone version's road label base: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. Its geometry enters the labels only through an accepted proposal or when copied through the review panel (`copy_reference`), always with its `data_source` (see ADR 0003 and ADR 0005).
+The road source that is not a zone version's road label base: Overture for the CDNGI version, CDNGI for the Overture one. Its dense roads, less the classes its raw labels leave out, are the zone's reference roads layer, and the reference-source detectors compare the labels with its full layer. The reference roads (all classes) layer holds the same source's roads with every class, tracks and footpaths included, read from that full layer. Its geometry enters the labels only through an accepted proposal or when copied through the review panel (`copy_reference`), always with its `data_source` (see ADR 0003 and ADR 0005).
 _Avoid_: Second source (its old name), alternative labels
 
 **Cleaned label**:
@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields. Version 5 adds the reference roads (all classes) layer to each version's reference file and names the reference layer of each copied reference road.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:

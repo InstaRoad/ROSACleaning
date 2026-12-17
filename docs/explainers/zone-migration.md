@@ -2,7 +2,7 @@
 
 How `sentinel2data.cli migrate-zones` rebuilds one annotator's zone packages with the current code and carries the cleaning work of their old packages over.
 
-> **Status.** Migration rebuilds packages in version 4. See the [migration guide](../guides/migrate-zones.md) for inputs and instructions.
+> **Status.** Migration rebuilds packages in version 5. See the [migration guide](../guides/migrate-zones.md) for inputs and instructions.
 
 ## Core idea
 
@@ -41,7 +41,8 @@ The guide's [Confirm or fix](../guides/migrate-zones.md#confirm-or-fix) lists ev
   - **Road label base name.** Version 4 renames `basemap` to `label_base` in the zone folder's file and in `package_metadata`. The rebuild writes both fresh, and `_old_label_base` reads the `label_base` file if there is one, else the `basemap` file.
   - **Flag decisions become `reviewed`.** A version 3 flag has a `decision` column instead of `reviewed`. `real` and `not_defect` become `reviewed = 1` and keep their annotator, while `pending` and `needs_qgis` become `reviewed = 0`.
   - **Reviewed kept tiles become 16 reviewed chips.** For each version 3 kept tile with `reviewed` set, `_v3_to_v4` creates 16 carried chip entries (chips 1 to 16) marked `reviewed = 1` with that tile's `annotator`. Tile `reviewed`, `note` and `annotator` are dropped because version 4 tiles have no review fields.
-- **Version 4 to version 4 carries chips directly.** When the old package is already version 4, `_read_old` reads its `chips` rows joined with `tiles` by `tile_id`, and step 9 writes every chip that has `reviewed` or an `annotator` onto the matching `(tile_id, chip)` row in the staged GeoPackage.
+- **The v4 to v5 step.** `_v4_to_v5` sets `reference_layer = reference_roads` on each carried `reference_copies` row, since a version 4 package could only copy from that layer. The new `reference_roads_all` layer needs no step: the rebuild writes it.
+- **Version 4 and 5 carry chips directly.** When the old package is version 4 or later, `_read_old` reads its `chips` rows joined with `tiles` by `tile_id`, and step 9 writes every chip that has `reviewed` or an `annotator` onto the matching `(tile_id, chip)` row in the staged GeoPackage.
 - **The flat-layout step.** A flat package's flags name the `overture` detector and the `overture` source, which compare the labels with the reference source now. `_flat_to_folder` renames both to `reference`, and the detector part of each flag key, and lists each rename with its fids. It runs after the version steps, for a flat package of any version, because a version-3 package can be flat too: KEL-100 made version 3 before KEL-102 added the road label base versions.
 - **Translation runs before the raw check.** A zone with a raw mismatch also reports its untranslatable values, so a single rerun can fix both.
 - **New fids come after every old one.** The AUTOINCREMENT counter goes to the larger of the old `sqlite_sequence` value and the largest fid in the old `labels`. A proposal that an earlier `detect` run deleted, or a road deleted in QGIS, used a fid that is no longer in the table. A new proposal never gets that fid. A test deletes a row before the migration and checks this.
@@ -99,7 +100,7 @@ The guide's [Confirm or fix](../guides/migrate-zones.md#confirm-or-fix) lists ev
 - `cleaning/migration.py`, `find_old_copies` and `OldZone`: find the annotator's old copy of each zone, as its versions and road label base.
 - `cleaning/migration.py`, `migrate_zone`: stages one copy, translates and carries each version over, then runs the detectors on both. `ZoneMigration` holds a `VersionMigration` per road label base. `_keep_found_flags` drops the reviewed flags the run did not find.
 - `cleaning/detect.py`, `detect_zone`: runs the detectors and returns a `DetectorRun` with the counts and the keys found.
-- `cleaning/migration.py`, `VERSION_STEPS`, `_v1_to_v2`, `_v2_to_v3` and `_v3_to_v4`: the version steps. `_old_label_base`: an old folder's road label base, from its `label_base` or `basemap` file. `_flat_to_folder`: the detector and source rename for a flat package.
+- `cleaning/migration.py`, `VERSION_STEPS`, `_v1_to_v2`, `_v2_to_v3`, `_v3_to_v4` and `_v4_to_v5`: the version steps. `_old_label_base`: an old folder's road label base, from its `label_base` or `basemap` file. `_flat_to_folder`: the detector and source rename for a flat package.
 - `cleaning/migration.py`, `summarise_labels`: the per-zone summary.
 - `cleaning/migration_checks.py`, `check_carried`: the checks on the carried labels and tiles.
 - `cleaning/zone_check.py`, `reason_problems`: the status and reason check that `check-zones` shares.

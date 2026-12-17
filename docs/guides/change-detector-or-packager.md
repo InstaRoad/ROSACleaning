@@ -16,7 +16,7 @@ You need the full data, not only a zone package. The [Data Description](../guide
 - The baseline dataset directory that `generate` wrote. The packager reads its `tile_status/` tables and its `generation_report.yaml`.
 - The allocation, `src/sentinel2data/configs/allocation.csv` in the repo. It gives each zone's split, its owner (`A`, `B` or `C`) and whether it is shared.
 
-Running the `reference` and `invalid_car_reference_road` detectors also reads the two full layers, `<data-dir>/cdngi_full.parquet` and `<data-dir>/overture_full.parquet`, unless you disable both detectors. To build them, run `roads --cdngi <data-dir>/<cdngi> --all-classes --out <data-dir>/cdngi_full.parquet` and `roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet` with `.venv/bin/python -m sentinel2data.cli`.
+`build-zones`, and the `reference` and `invalid_car_reference_road` detectors, also read the two full layers, `<data-dir>/cdngi_full.parquet` and `<data-dir>/overture_full.parquet`, The packager falls back to the dense layers with a warning when they are missing; the detectors need them unless you disable both. To build them, run `roads --cdngi <data-dir>/<cdngi> --all-classes --out <data-dir>/cdngi_full.parquet` and `roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet` with `.venv/bin/python -m sentinel2data.cli`.
 
 Use the same roads parquet and imagery root that `generate` used. The packager does not check this, and a different parquet gives raw labels that no longer match the tiles.
 
@@ -36,6 +36,8 @@ Run `build-zones` from `<repo>`:
   --overture <data-dir>/overture_dense.parquet \
   --zone <zone filename stem>
 ```
+
+Each version's **Reference roads (all classes)** layer comes from the full road layers that the detector config names under `reference` (`cdngi_full.parquet` and `overture_full.parquet`). Pass `--detector-config <file>` to use another config. If a full layer is missing, the command prints a warning and builds the layer from the dense one, with no class left out but without the classes the dense file never had.
 
 The command writes one folder per annotator, split by the allocation:
 

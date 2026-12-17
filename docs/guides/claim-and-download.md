@@ -39,6 +39,7 @@ The project shows these layers, from top to bottom:
 - **Labels**: the layer you edit, coloured by `status`.
 - **Raw labels**: the frozen raw labels, read-only, drawn as a yellow casing under the labels.
 - **Reference roads**: the reference source, the one that is not your road label base, read-only.
+- **Reference roads (all classes)**: the same reference source with every road class, tracks and footpaths included, read-only and hidden when the project opens.
 - **Tiles**: kept tiles outlined in cyan. You edit only inside kept tiles.
 - **Sentinel-2 RGB** and **Sentinel-2 false colour**: hidden when the project opens.
 - **NGI aerial**: the reference imagery, loaded from the web.
