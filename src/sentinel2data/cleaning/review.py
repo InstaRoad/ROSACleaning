@@ -33,6 +33,7 @@ from sentinel2data.cleaning.contract import (
     RAW_LABELS_LAYER,
     REFERENCE_COPIES_LAYER,
     REFERENCE_LAYER,
+    REFERENCE_LAYERS,
     REVIEW_POSITION_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
@@ -1302,9 +1303,10 @@ def ensure_review_tables(con):
         "status TEXT, reason TEXT, annotator TEXT",
         # At most one row per layer (flags, chips): the item the annotator moved to.
         REVIEW_POSITION_LAYER: "layer TEXT NOT NULL, item_fid INTEGER NOT NULL",
-        # One row per reference road copied into labels through the panel.
-        REFERENCE_COPIES_LAYER: "label_fid INTEGER NOT NULL, reference_fid INTEGER NOT NULL, "
-        "annotator TEXT",
+        # One row per reference road copied into labels through the panel, with
+        # the reference layer it came from: fids are per layer.
+        REFERENCE_COPIES_LAYER: "label_fid INTEGER NOT NULL, reference_layer TEXT NOT NULL, "
+        "reference_fid INTEGER NOT NULL, annotator TEXT",
     }
     for name, columns in (tables | proposals.TABLES).items():
         con.execute(
@@ -1380,19 +1382,23 @@ def copy_reference(
     reference_fids,
     *,
     annotator: str,
+    layer: str = REFERENCE_LAYER,
     record: review_history.Recording | None = None,
 ) -> tuple[int, ...]:
-    """Copy reference roads ``reference_fids`` whole from ``<zone>_reference.gpkg``
-    into ``gpkg``'s ``labels`` as ``added`` rows with reason
-    ``additional_reference_road``.
+    """Copy reference roads ``reference_fids`` of ``layer``, one of the
+    ``REFERENCE_LAYERS`` of ``<zone>_reference.gpkg``, whole into ``gpkg``'s
+    ``labels`` as ``added`` rows with reason ``additional_reference_road``.
 
     Each copy takes ``data_source`` from the zone's reference source, its
     ``road_class``, ``scale_class`` and ``buffer`` from the reference-to-label
-    class map, and is logged in ``reference_copies``. Existing label rows are
-    untouched. Copying a ``reference_fid`` already logged for this zone raises
-    ``ReferenceAlreadyCopied`` without writing anything.
+    class map, and is logged in ``reference_copies`` with its layer. Existing
+    label rows are untouched. Copying a ``reference_fid`` of ``layer`` already
+    logged for this zone raises ``ReferenceAlreadyCopied`` without writing
+    anything.
     """
     annotator = _checked_annotator(annotator)
+    if layer not in REFERENCE_LAYERS:
+        raise ValueError(f"{layer!r} is not a reference layer; expected one of {', '.join(REFERENCE_LAYERS)}")
     fids = [int(f) for f in reference_fids]
     if not fids:
         raise ValueError("Select at least one reference road to copy.")
@@ -1409,9 +1415,7 @@ def copy_reference(
         raise FileNotFoundError(f"No reference roads file at {ref_path}")
 
     where = f"fid IN ({', '.join(str(f) for f in fids)})"
-    ref = pyogrio.read_dataframe(
-        ref_path, layer=REFERENCE_LAYER, fid_as_index=True, where=where
-    )
+    ref = pyogrio.read_dataframe(ref_path, layer=layer, fid_as_index=True, where=where)
     missing = [f for f in fids if f not in ref.index]
     if missing:
         raise ValueError(f"{ref_path} has no reference road with fid {missing}")
@@ -1442,8 +1446,9 @@ def copy_reference(
             int(r[0])
             for r in con.execute(
                 f'SELECT reference_fid FROM "{REFERENCE_COPIES_LAYER}" '
-                f"WHERE reference_fid IN ({placeholders}) ORDER BY reference_fid",
-                fids,
+                f"WHERE reference_layer = ? AND reference_fid IN ({placeholders}) "
+                "ORDER BY reference_fid",
+                [layer, *fids],
             ).fetchall()
         ]
         if already:
@@ -1465,8 +1470,8 @@ def copy_reference(
             label_fid = int(cursor.lastrowid)
             con.execute(
                 f'INSERT INTO "{REFERENCE_COPIES_LAYER}" '
-                "(label_fid, reference_fid, annotator) VALUES (?, ?, ?)",
-                (label_fid, ref_fid, annotator),
+                "(label_fid, reference_layer, reference_fid, annotator) VALUES (?, ?, ?, ?)",
+                (label_fid, layer, ref_fid, annotator),
             )
             copied.append(label_fid)
     return tuple(copied)
