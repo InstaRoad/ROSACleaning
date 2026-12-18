@@ -55,12 +55,14 @@ from .status import (
     ReviewStatusBar,
 )
 from .zone import (
+    FINAL_PREVIEW_THEME,
     FLAG_LAYERS,
     LABEL_BASES,
     LABELS,
-    MAP_THEMES,
     REFERENCE,
     REFERENCE_LAYERS,
+    REVIEW_THEMES,
+    ROAD_CATEGORIES_THEME,
     HandEditsNotSaved,
     Zone,
 )
@@ -85,7 +87,25 @@ FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
 HISTORY_KEYS = {"Z": "undo", "Shift+Z": "redo"}
 
 # View key -> the review view or preview it opens.
-VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate((*MAP_THEMES, GRAPH_PREVIEW))}
+VIEW_KEYS = {
+    str(n + 1): theme
+    for n, theme in enumerate(
+        (*REVIEW_THEMES, FINAL_PREVIEW_THEME, GRAPH_PREVIEW, ROAD_CATEGORIES_THEME)
+    )
+}
+
+# Category key -> the scale it reclassifies the picked roads to.
+CATEGORY_KEYS = {"Shift+1": "large", "Shift+2": "medium", "Shift+3": "small"}
+# What Shift and a digit type on common keyboard layouts, so Shift+1 works
+# whatever the layout sends.
+SHIFTED_DIGITS = {"!": "1", "@": "2", '"': "2", "#": "3", "\u00a3": "3"}
+# Shown once a session per zone version when the chip sweep starts before
+# the category pass is done.
+CATEGORIES_WARNING = (
+    "Warning: the category pass of this road label base is not done. Check "
+    "categories first: Road categories (6), Shift+1, 2 or 3 on each wrong "
+    "road, then Categories done."
+)
 
 # Chip key -> button label.
 CHIP_KEYS = {
@@ -184,6 +204,15 @@ SECTION_HELP = {
         "reason, Draw (L) starts Add Line Feature, and Copy (O) copies "
         "selected Reference roads into Labels."
     ),
+    "Categories": (
+        "The category pass, done before the chip sweep. Road categories (6) "
+        "draws large and medium roads bold and small roads faded. Pick or "
+        "select roads on Labels and press Shift+1, Shift+2 or Shift+3 to make "
+        "them the road label base's large, medium or small class; scale_class "
+        "and buffer follow. A kept road becomes modified, reclassified. Press "
+        "Categories done when the pass is finished. Each road label base keeps "
+        "its own."
+    ),
     "Search": (
         "Jump to a feature by typing label 123, raw 55, flag 12 or a chip "
         "name such as K17 (a bare number searches Labels) and pressing Enter. "
@@ -196,8 +225,8 @@ SECTION_HELP = {
         "overlays, and Show selection highlight controls how selected "
         "features are drawn. Final preview (4) draws saved roads at training "
         "mask width. Graph preview (5) shows the training road graph for the "
-        "current chip's parent tile. Your review overlays return when you "
-        "leave either preview."
+        "current chip's parent tile. Road categories (6) draws the labels by "
+        "category. Your review overlays return when you leave a preview."
     ),
     "Snapping": (
         "Toggles QGIS's project snapping on or off while keeping the "
@@ -265,6 +294,24 @@ class ReviewPanel(QDockWidget):
             self.label_base.addItem(LABEL_BASE_NAMES[label_base], label_base)
         self.label_base.activated.connect(self._switch_label_base)
         zone_form.addRow("Road label base", self.label_base)
+
+        # Categories: the category pass, before the chip sweep.
+        category_box = self._section(layout, "Categories")
+        category_buttons = QHBoxLayout()
+        self.category_buttons = {}
+        for key, scale in CATEGORY_KEYS.items():
+            button = QPushButton(f"{scale.capitalize()} ({key})")
+            button.clicked.connect(lambda _=False, s=scale: self.reclassify(s))
+            category_buttons.addWidget(button)
+            self.category_buttons[scale] = button
+        category_box.addLayout(category_buttons)
+        self.categories_done_button = QPushButton("Categories done")
+        self.categories_done_button.clicked.connect(
+            lambda _=False: self.toggle_categories_done()
+        )
+        category_box.addWidget(self.categories_done_button)
+        # The zone versions the chip sweep has warned about this session.
+        self._categories_warned: set[str] = set()
 
         # Chips: step through every kept tile's 16 chips and mark them reviewed.
         chip_box = self._section(layout, "Chips")
@@ -563,14 +610,17 @@ class ReviewPanel(QDockWidget):
             *((self.buttons[k], hint) for k, hint in hints.ACTIONS.items()),
             *((self.chip_buttons[k], hint) for k, hint in hints.CHIPS.items()),
             *((self.road_buttons[k], hint) for k, hint in hints.ROADS.items()),
+            *((self.category_buttons[s], hint) for s, hint in hints.CATEGORIES.items()),
+            (self.categories_done_button, hints.CATEGORIES_DONE),
             *((self.layout_buttons[m], hint) for m, hint in hints.LAYOUTS.items()),
             *((self.list_buttons[n], hint) for n, hint in hints.LIST_STEPS.items()),
             *(
                 (self.view_buttons[theme], hints.view(theme, key))
                 for key, theme in VIEW_KEYS.items()
-                if theme != GRAPH_PREVIEW
+                if theme not in (GRAPH_PREVIEW, ROAD_CATEGORIES_THEME)
             ),
             (self.view_buttons[GRAPH_PREVIEW], hints.GRAPH_PREVIEW),
+            (self.view_buttons[ROAD_CATEGORIES_THEME], hints.ROAD_CATEGORIES),
             (self.reload_button, hints.RELOAD),
             (self.undo_fix_button, hints.UNDO_FIX),
             (self.snapping, hints.SNAPPING),
@@ -685,6 +735,8 @@ class ReviewPanel(QDockWidget):
             return lambda: self.chip_key(key)
         if key in ROAD_KEYS:
             return lambda: self.road(key)
+        if key in CATEGORY_KEYS:
+            return lambda: self.reclassify(CATEGORY_KEYS[key])
         if key in ACTIONS:
             return lambda: self.act(key)
         if key in HISTORY_KEYS:
@@ -1109,20 +1161,58 @@ class ReviewPanel(QDockWidget):
         if self.zone is None or self.state is None:
             return
         if key == "[":
-            self._send_chip("previous_chip", zoom=True)
+            sent = self._send_chip("previous_chip", zoom=True)
         elif key == "]":
-            self._send_chip("next_chip", zoom=True)
-        elif key == "H":
+            sent = self._send_chip("next_chip", zoom=True)
+        else:
             chip = self.state.get("chip")
             if chip is None:
                 return
-            self._send_chip(
+            sent = self._send_chip(
                 "set_chip_reviewed",
                 writes=True,
                 zoom=False,
                 fid=chip["fid"],
                 reviewed=not chip["reviewed"],
             )
+        if sent:
+            self._warn_categories_not_done()
+
+    def _warn_categories_not_done(self):
+        """Once a session per zone version, warn that the chip sweep started
+        before the category pass was done. The sweep goes on."""
+        assert self.zone is not None and self.state is not None
+        if (
+            self.state["progress"]["categories_done"]
+            or self.zone.gpkg in self._categories_warned
+        ):
+            return
+        self._categories_warned.add(self.zone.gpkg)
+        # After the chip action's own message, so the annotator still sees it.
+        self._say(f"{self.status.text} {CATEGORIES_WARNING}".strip(), error=True)
+
+    def reclassify(self, scale: str):
+        """Make the roads picked or selected on Labels the road label base's
+        ``scale`` class, in one undo step (Shift+1, Shift+2, Shift+3)."""
+        if self.zone is None or self.state is None:
+            return
+        labels = self.zone.project.mapLayer(LABELS)
+        fids = sorted(labels.selectedFeatureIds()) if labels is not None else []
+        if not fids:
+            self._say(
+                "Pick (P) or select one or more roads on Labels first, then "
+                "press Shift+1, Shift+2 or Shift+3.",
+                error=True,
+            )
+            return
+        self._send("reclassify", writes=True, zoom=False, fids=fids, scale=scale)
+
+    def toggle_categories_done(self):
+        """Record the category pass as done, or clear it."""
+        if self.zone is None or self.state is None:
+            return
+        done = not self.state["progress"]["categories_done"]
+        self._send("set_categories_done", writes=True, zoom=False, done=done)
 
     def _send_chip(
         self, op: str, writes: bool = False, zoom: bool = True, **args
@@ -1183,7 +1273,8 @@ class ReviewPanel(QDockWidget):
         self.progress_label.setText(
             f"{p['chips_reviewed']}/{p['chips_total']} chips reviewed, "
             f"{p['remaining']} remaining\n"
-            f"{p['flags_reviewed']}/{p['flags_total']} flags reviewed"
+            f"{p['flags_reviewed']}/{p['flags_total']} flags reviewed\n"
+            f"{'Categories done' if p['categories_done'] else 'Categories not done'}"
         )
         if chip is None:
             self.chip_details["tile"].setText("This zone has no kept tiles.")
@@ -1194,6 +1285,14 @@ class ReviewPanel(QDockWidget):
         self.chip_details["chip"].setText(chip["chip"])
         self.chip_details["status"].setText(
             "Reviewed" if chip["reviewed"] else "Not reviewed"
+        )
+
+    def _render_categories(self):
+        done = bool(self.state and self.state["progress"]["categories_done"])
+        for button in (*self.category_buttons.values(), self.categories_done_button):
+            button.setEnabled(self.state is not None)
+        self.categories_done_button.setText(
+            "Clear categories done" if done else "Categories done"
         )
 
     def road(self, key: str):
@@ -1652,6 +1751,20 @@ class ReviewPanel(QDockWidget):
                 f"Copied {len(copied)} reference {noun} into labels ({rows} {_ids(copied)}).",
                 done=True,
             )
+        elif op == "reclassify":
+            changed = answer["reclassified"]
+            scale = args["scale"]
+            self._say(
+                f"Made road row(s) {_ids(changed)} {scale}."
+                if changed
+                else f"The selected roads are already {scale}.",
+                done=bool(changed),
+            )
+        elif op == "set_categories_done":
+            self._say(
+                "Categories done." if args["done"] else "Categories done cleared.",
+                done=True,
+            )
         elif op in (*MOVES, "select_flag", "select_found_flag") and (
             item := answer["state"]["item"]
         ):
@@ -1718,6 +1831,7 @@ class ReviewPanel(QDockWidget):
             button.setToolTip(f"{op.capitalize()} the panel's last write ({key})")
             button.setEnabled(name is not None)
         self._render_chip()
+        self._render_categories()
         self._render_jump(state)
         self._render_selected_roads()
         for key, button in self.road_buttons.items():
@@ -1993,7 +2107,10 @@ def _key_name(event) -> str:
     text = event.text().upper()
     if not text.strip():
         return ""
-    shifted = bool(modifiers & Qt.KeyboardModifier.ShiftModifier) and text.isalpha()
+    shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+    if shift and (text.isdigit() or text in SHIFTED_DIGITS):
+        return f"Shift+{SHIFTED_DIGITS.get(text, text)}"
+    shifted = shift and text.isalpha()
     return f"Shift+{text}" if shifted else text
 
 

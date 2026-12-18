@@ -28,6 +28,15 @@ ROADS = {
     "O": "Copy the selected Reference roads into Labels as added roads (O).",
 }
 
+CATEGORIES = {
+    "large": "Make the picked roads the road label base's large class (Shift+1).",
+    "medium": "Make the picked roads the road label base's medium class (Shift+2).",
+    "small": "Make the picked roads the road label base's small class (Shift+3).",
+}
+CATEGORIES_DONE = (
+    "Record the category pass of this road label base as done, or clear it."
+)
+
 LAYOUTS = {
     "tabs": "Show the panel as one full-height tab of the right dock area.",
     "split": "Show the panel above a docked Labels attribute table.",
@@ -37,6 +46,7 @@ RELOAD = "Rebuild the flag list from the zone's GeoPackage."
 UNDO_FIX = "Put back what Apply fix or Reject did on this flag."
 SNAPPING = "Turn the project's snapping on or off. QGIS's S key does the same."
 GRAPH_PREVIEW = "Show the training graph for the current chip's parent tile (5)."
+ROAD_CATEGORIES = "Show the labels by category over NGI aerial: large and medium bold, small faded (6)."
 LOAD_LIST = "Go to the first label, raw label or flag named in the pasted text."
 LIST_STEPS = {
     "previous": "Go to the previous entry of the pasted list.",

@@ -343,9 +343,9 @@ def test_choosing_an_added_roads_class_sets_its_scale_and_buffer(labels):
         default["buffer"],
     ) == (
         "added",
-        "Other Road",
-        "medium",
-        5.0,
+        "Street",
+        "small",
+        4.0,
     )
     assert default["raw_id"] is None
 
@@ -548,6 +548,40 @@ def test_four_map_themes_each_show_the_review_layers_over_one_imagery(project):
         assert sorted(lyr.name() for lyr in layers) == sorted(shown), name
 
 
+def test_the_road_categories_theme_draws_large_and_medium_roads_bold_and_small_faded(
+    project, labels
+):
+    themes, root = project.mapThemeCollection(), project.layerTreeRoot()
+    constraint = labels.fields().field("reason").constraints().constraintExpression()
+    themes.applyTheme("Road categories", root, QgsLayerTreeModel(root))
+    try:
+        renderer = labels.renderer()
+        assert renderer.type() == "categorizedSymbol"
+        # Each category's symbol lives as long as the categories list.
+        listed = renderer.categories()
+        looks = {str(c.value()): c.symbol() for c in listed}
+        assert sorted(looks) == ["large", "medium", "small"]
+        width = {k: s.width() for k, s in looks.items()}
+        alpha = {k: s.color().alpha() for k, s in looks.items()}
+        assert width["large"] >= width["medium"] > width["small"]
+        assert alpha["small"] < alpha["medium"] == alpha["large"]
+        # Only the roads: deleted and proposed rows are not drawn.
+        context = QgsRenderContext()
+        renderer.startRender(context, labels.fields())
+        deleted = next(labels.getFeatures())
+        deleted["status"] = "deleted"
+        assert renderer.symbolForFeature(deleted, context) is None
+        renderer.stopRender(context)
+        # The form's rules stay as they are.
+        assert (
+            labels.fields().field("reason").constraints().constraintExpression()
+            == constraint
+        )
+    finally:
+        themes.applyTheme("NGI aerial", root, QgsLayerTreeModel(root))
+    assert labels.renderer().classAttribute() == "status"
+
+
 def test_the_project_opens_as_the_ngi_aerial_theme(project):
     root = project.layerTreeRoot()
     shown = [n.name() for n in root.findLayers() if n.isVisible()]
@@ -735,7 +769,7 @@ def test_splitting_a_label_keeps_its_raw_id_and_attributes_on_both_pieces(labels
     assert (pieces[0]["raw_id"], pieces[0]["status"]) == (1, "kept")
 
 
-def test_existing_roads_cannot_be_reclassified_and_added_roads_take_an_allowed_class(
+def test_existing_roads_keep_their_raw_class_or_take_an_added_class_and_added_roads_take_an_allowed_class(
     labels,
 ):
     idx = labels.fields().indexOf("road_class")
@@ -750,6 +784,8 @@ def test_existing_roads_cannot_be_reclassified_and_added_roads_take_an_allowed_c
         labels, context=labels.createExpressionContext()
     )
     assert ok(existing, "Other Road")
-    assert not ok(existing, "Street")
+    # The category pass reclassifies a road to one of the added classes.
+    assert ok(existing, "Street")
+    assert not ok(existing, "National Road")
     assert ok(added, "Main Road")
     assert not ok(added, "National Road")

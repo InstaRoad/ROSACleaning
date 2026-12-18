@@ -338,8 +338,10 @@ def set_version(gpkg, version):
 def to_v4(folder: Path) -> Path:
     """Turn the zone folder ``folder``, as built now, into a v4 package: each
     version stamped 4, its chips numbered 1..16 within their tile, its
-    reference file holding only ``reference_roads``, and its
-    ``reference_copies`` log, if any, with no ``reference_layer``."""
+    reference file holding only ``reference_roads``, its
+    ``reference_copies`` log, if any, with no ``reference_layer``, no
+    ``reclassified`` reason, no ``category_pass`` table, and its added-road
+    classes listed medium, large, small."""
     for label_base in ("cdngi", "overture"):
         gpkg = new_gpkg(folder, label_base)
         set_version(gpkg, 4)
@@ -347,11 +349,27 @@ def to_v4(folder: Path) -> Path:
         with connect(gpkg) as con, con:
             if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'reference_copies'").fetchone():
                 con.execute("ALTER TABLE reference_copies DROP COLUMN reference_layer")
+            con.execute("DELETE FROM label_reasons WHERE reason = 'reclassified'")
+            con.execute('DROP TABLE "category_pass"')
+            for table in ("gpkg_contents", "gpkg_ogr_contents"):
+                con.execute(f"DELETE FROM {table} WHERE table_name = 'category_pass'")
+            con.execute("DELETE FROM added_road_classes")
+            con.executemany(
+                "INSERT INTO added_road_classes (road_class, scale_class, buffer) VALUES (?, ?, ?)",
+                V4_ADDED_ROAD_CLASSES[label_base],
+            )
         reference = gpkg.with_name(f"{gpkg.stem}_reference.gpkg")
         roads = pyogrio.read_dataframe(reference, layer="reference_roads")
         reference.unlink()
         pyogrio.write_dataframe(roads, reference, layer="reference_roads", driver="GPKG")
     return folder
+
+
+# A v4 package's added-road classes, the medium default first.
+V4_ADDED_ROAD_CLASSES = {
+    "cdngi": [("Other Road", "medium", 5.0), ("Main Road", "large", 8.0), ("Street", "small", 4.0)],
+    "overture": [("unclassified", "medium", 5.0), ("primary", "large", 8.0), ("residential", "small", 4.0)],
+}
 
 
 def number_chips_within_tiles(gpkg):

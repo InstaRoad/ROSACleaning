@@ -121,7 +121,7 @@ When you open the zone again, the panel returns to the chip and the flag you wer
 
 ## Switch the view
 
-Use keys `1` to `5` or the **View** buttons to switch views. The first four are also available under **Map Themes** above the **Layers** panel.
+Use keys `1` to `6` or the **View** buttons to switch views. All but **Graph preview** are also available under **Map Themes** above the **Layers** panel.
 
 | Key | View | What shows |
 | --- | --- | --- |
@@ -130,6 +130,7 @@ Use keys `1` to `5` or the **View** buttons to switch views. The first four are 
 | `3` | **Sentinel-2 false colour** | The same layers over the Sentinel-2 image with NIR shown as red |
 | `4` | **Final preview** | Only the roads that will ship, over Sentinel-2 RGB |
 | `5` | **Graph preview** | The current chip's parent tile outline and label graph over Sentinel-2 RGB |
+| `6` | **Road categories** | The labels drawn by category over the aerial imagery: large roads bold red, medium roads bold orange, small roads faded. See [Check road categories](#check-road-categories) |
 
 **Final preview** shows how the labels will look in the training mask. It draws the `kept`, `modified` and `added` rows only, each as wide as the road is in the mask: twice its `buffer`, in metres. An `Other Road`, with a `buffer` of 5 m, draws 10 m wide, one Sentinel-2 pixel. Flags, deleted rows, chips and proposals are hidden. Use it to check that the roads sit on the road pixels. It draws as soon as you pick it, at the same place on the map. It shows saved edits only. A hand edit shows after you save the Labels layer or after the panel's next action. Your unsaved edits stay unsaved when you open it.
 
@@ -193,6 +194,27 @@ If a visible reference road is within reach, **Copy this road** copies it whole 
 QGIS shows this right-click menu with **Pan Map** and **Select Features by Area or Single Click**. It does not show it with **Identify Features** or **Select Features by Polygon**.
 
 !!! note "Screenshot: the map right-click menu open over a flag, with reviewed flags grey around it"
+
+## Check road categories
+
+Do the category pass once per zone, before the chip sweep. Every road's class sets its `buffer`, and so how wide it is in the training mask, and many sources mislabel large and medium roads.
+
+1. Press `6` for **Road categories**. Only the labels show, over the aerial imagery: large roads in bold red, medium roads in bold orange and small roads faded white. Deleted and proposed rows are hidden.
+2. Look over the whole zone for a road whose category is wrong, for example a main road drawn faded, or a residential street drawn bold.
+3. Pick it with `P`, or select it on **Labels** with QGIS's select tools. Select every piece of a road made of several rows to fix them in one step.
+4. Press `Shift+1` for large, `Shift+2` for medium or `Shift+3` for small, or click **Large**, **Medium** or **Small** in the **Categories** section. The road takes the road label base's class for that scale, and its `scale_class` and `buffer` follow:
+
+    | Road label base | `Shift+1` large | `Shift+2` medium | `Shift+3` small |
+    | --- | --- | --- | --- |
+    | CDNGI | Main Road, 8 m | Other Road, 5 m | Street, 4 m |
+    | Overture | primary, 8 m | unclassified, 5 m | residential, 4 m |
+
+    A `kept` road becomes `modified` with reason `reclassified`. An `added` road stays `added` with its reason, and a `modified` road keeps its reason. A road already of that class is left as it is. **Raw labels** keeps the source's class. One key press is one step for `Z`.
+5. When the whole zone is checked, click **Categories done**. Progress in the **Chips** section shows `Categories done`. Click **Clear categories done** to go back to the pass.
+
+Each road label base keeps its own **Categories done**: switching base shows the other version's pass. If you start the chip sweep with `[`, `]` or `H` before categories are done, the status bar warns you once. The sweep goes on.
+
+A road you draw by hand starts as the small class, so check its category too.
 
 ## Check tiles chip by chip
 
@@ -317,7 +339,8 @@ When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, o
 | `V` | Proposal or flag | Mark reviewed, or unmark a reviewed one. Changes no road |
 | `,` | Any | Previous flag in the flag list |
 | `.` | Any | Next flag in the flag list |
-| `1` `2` `3` `4` `5` | Any | Switch the view. See [Switch the view](#switch-the-view) |
+| `1` `2` `3` `4` `5` `6` | Any | Switch the view. See [Switch the view](#switch-the-view) |
+| `Shift+1` `Shift+2` `Shift+3` | Any | Make the picked roads large, medium or small. See [Check road categories](#check-road-categories) |
 | `[` | Any | Previous chip in the chip order, zooms to it and outlines it in yellow |
 | `H` | Any | Mark the current chip reviewed (closing its unreviewed flags and rejecting pending proposals), or unmark the chip. See [Check tiles chip by chip](#check-tiles-chip-by-chip) |
 | `]` | Any | Next chip in the chip order, zooms to it and outlines it in yellow |
@@ -381,7 +404,7 @@ There are two undos, and each takes back only its own changes:
 | Undo | Takes back | Where it works |
 | --- | --- | --- |
 | ++ctrl+z++ | Your hand edits in a layer: cuts, deletes and keeps from the road tools, drawn roads, attribute changes | Anywhere in QGIS, while the edit is unsaved |
-| `Z`, or the **Undo** button | The panel's actions: Apply fix, Reject, Mark or unmark reviewed, Undo fix, a chip mark or unmark, and Copy to labels | While the panel has focus |
+| `Z`, or the **Undo** button | The panel's actions: Apply fix, Reject, Mark or unmark reviewed, Undo fix, a chip mark or unmark, Copy to labels, a reclassification, and Categories done or its clearing | While the panel has focus |
 
 !!! warning "An action clears QGIS's undo history"
     Saving clears QGIS's undo history for those layers. After an action, Ctrl+Z cannot undo an edit you made before it, and `Z` cannot either: it takes back only the panel's own actions.

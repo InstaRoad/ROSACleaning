@@ -88,7 +88,10 @@ REVIEW_THEMES = (
     "Sentinel-2 false colour",
 )
 FINAL_PREVIEW_THEME = "Final preview"
-MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW_THEME)
+# Labels in their Road categories style, for the category pass. Like Final
+# preview it is a preview: leaving it restores the review overlays.
+ROAD_CATEGORIES_THEME = "Road categories"
+MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW_THEME, ROAD_CATEGORIES_THEME)
 
 # The road sources a zone version's raw labels can come from, as the
 # packager names the version folders (``contract.LABEL_BASES``).
@@ -482,6 +485,12 @@ class Zone:
         if cleanup is not None:
             cleanup()
 
+    def _default_labels_style(self):
+        labels = self.project.mapLayer(LABELS)
+        if isinstance(labels, QgsVectorLayer):
+            labels.styleManager().setCurrentStyle("default")
+            labels.triggerRepaint()
+
     def apply_theme(self, name: str, canvas=None) -> bool:
         """Show map theme ``name``. Review views preserve stored review overlay
         visibility (Roads, Flags, Chips, Tiles); Final preview controls its own
@@ -492,6 +501,14 @@ class Zone:
             return self.enter_preview(
                 FINAL_PREVIEW_THEME,
                 lambda: self._apply_map_theme(FINAL_PREVIEW_THEME, canvas),
+            )
+        if name == ROAD_CATEGORIES_THEME:
+            # The theme gives Labels its Road categories style; leaving puts
+            # the status style back whichever view comes next.
+            return self.enter_preview(
+                ROAD_CATEGORIES_THEME,
+                lambda: self._apply_map_theme(ROAD_CATEGORIES_THEME, canvas),
+                cleanup=self._default_labels_style,
             )
         if name in REVIEW_THEMES:
             themes = self.project.mapThemeCollection()

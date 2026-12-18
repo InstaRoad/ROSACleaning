@@ -150,25 +150,25 @@ Add a road when the reference imagery shows a road that the labels do not have.
 1. Turn editing on for **Labels**.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
 3. Click **Add Line Feature** and draw the road along its centre in the **NGI aerial** layer. Start and end on a vertex of the road it joins.
-4. Right-click to finish. The form opens with `status = added` and the road label base's default `road_class` already set: **Other Road** on CDNGI, **unclassified** on Overture.
+4. Right-click to finish. The form opens with `status = added` and the road label base's default `road_class`, its small class, already set: **Street** on CDNGI, **residential** on Overture.
 5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_reference_road` for one a reference flag pointed you to, or `gap` for a short connector. A road that only the 2020 Sentinel-2 image shows is also `identified_satellite_road`.
-6. If the road is clearly a main road or a street, change `road_class` to the large or small class in the list. `scale_class` and `buffer` follow `road_class` by themselves.
+6. If the road is wider than a street, change `road_class` to the medium or large class in the list. `scale_class` and `buffer` follow `road_class` by themselves.
 7. Click **OK**, then save layer edits.
 
 The classes come from your road label base, so a road you add matches the rest of the zone:
 
 | Road label base | `road_class` | `scale_class` | `buffer` |
 | --- | --- | --- | --- |
+| CDNGI | Street | small | 4 m |
 | CDNGI | Other Road | medium | 5 m |
 | CDNGI | Main Road | large | 8 m |
-| CDNGI | Street | small | 4 m |
+| Overture | residential | small | 4 m |
 | Overture | unclassified | medium | 5 m |
 | Overture | primary | large | 8 m |
-| Overture | residential | small | 4 m |
 
 If the new road meets another road in the middle of a segment, the other road has no vertex there. Add one with the [Vertex tool](#reshape-a-road-with-the-vertex-tool) at the junction, on top of your road's end. Leave that road's `status` as it is. The vertex lies on its line, so a `kept` road is still `kept`. The plugin does the same when it accepts a gap connector.
 
-!!! note "Screenshot: a new road drawn with snapping on, and the form that opens with status = added and road_class = Other Road"
+!!! note "Screenshot: a new road drawn with snapping on, and the form that opens with status = added and road_class = Street"
 
 ## Delete a road
 
@@ -258,10 +258,12 @@ A flag keeps its colour until someone reviews it. To list the flags left, right-
 
 ### QGIS refuses to save a road class change
 
-The form or the save shows a constraint message: *Existing roads keep their raw class; added roads are Other Road, Main Road, Street.*
+The form or the save shows a constraint message: *A road takes one of the road label base's added road classes; an existing road may keep its raw class.*
 
-- For a row with a `raw_id`, set `road_class` back to its raw value. To see the raw value, click the road with **Identify Features** and look at the **Raw labels** result.
-- For a road you added, pick one of **Other Road**, **Main Road** or **Street**.
+- Pick one of the classes in the drop-down list: **Street**, **Other Road** or **Main Road** on CDNGI.
+- For a row with a `raw_id`, you can also set `road_class` back to its raw value. To see the raw value, click the road with **Identify Features** and look at the **Raw labels** result.
+
+To change a road's category, use the [category pass](review-with-plugin.md#check-road-categories) in the review panel instead of the form: it also sets the row's `status` and `reason`.
 
 Some existing roads have a class, such as National Road, that is not in the drop-down list. That is expected. Leave the value as it is.
 

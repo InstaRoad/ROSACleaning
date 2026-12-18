@@ -33,7 +33,7 @@ from sentinel2data.cleaning.contract import (
     RAW_LABELS_LAYER,
     REFERENCE_LAYER,
     TILES_LAYER,
-    added_road_classes,
+    added_road_class,
     is_pending_detector_output,
 )
 from sentinel2data.cleaning.detectors import DETECTORS, DetectorConfig, Zone
@@ -319,14 +319,14 @@ def _write_proposals(gpkg, proposals: list[ProposedRoad], crs, after, label_base
     """Append ``proposals`` to labels as ``proposed`` rows and return their
     fids, in order. ``after`` is the largest labels fid before the write.
 
-    A proposal is a road an annotator would add, so it takes the ``label_base``'s
-    default added road class. It has no ``raw_id``, ``reason`` or ``annotator``: a proposal
+    A proposal takes the ``label_base``'s medium added-road class: a detector
+    can't tell a road's category, and the category pass corrects it. It has no ``raw_id``, ``reason`` or ``annotator``: a proposal
     takes its reason when it is accepted. Its ``data_source`` names where its
     geometry came from, if not from the labels.
     """
     if not proposals:
         return []
-    road_class, scale, buffer = added_road_classes(label_base)[0]
+    road_class, scale, buffer = added_road_class(label_base, "medium")
     values = {
         "status": ["proposed"] * len(proposals),
         "road_class": [road_class] * len(proposals),

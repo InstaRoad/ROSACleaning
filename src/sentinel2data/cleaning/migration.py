@@ -23,8 +23,8 @@ Into each version, given its old package:
    single ``kept`` row whose geometry differs from its raw road gets the raw
    geometry back.
 4. Writes the labels into the staged package with their fids, copies the
-   chips' ``reviewed`` and ``annotator``, and writes its reviewed flags with
-   their fids. Up to version 3 a flag held a ``decision`` (``real`` and
+   chips' ``reviewed`` and ``annotator`` and, from version 5, the category
+   pass record, and writes its reviewed flags with their fids. Up to version 3 a flag held a ``decision`` (``real`` and
    ``not_defect`` become reviewed; ``pending`` and ``needs_qgis`` do not)
    and tiles held ``reviewed``, ``note`` and ``annotator`` (each reviewed
    kept tile becomes 16 reviewed chips, and the tile review fields drop).
@@ -57,6 +57,7 @@ import pyogrio
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.allocation import annotator_of
 from sentinel2data.cleaning.contract import (
+    CATEGORY_PASS_LAYER,
     CHIP_COLUMNS,
     CHIP_ROWS,
     CHIPS_LAYER,
@@ -127,6 +128,9 @@ class OldPackage:
     chips: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=CHIP_CARRY_COLUMNS))
     # Copied reference roads log (keyed by label_fid/reference_fid, not flag_fid).
     reference_copies: pd.DataFrame | None = None
+    # The category pass record, from version 5; None before, so the rebuilt
+    # package's record, not done, stays.
+    category_pass: pd.DataFrame | None = None
 
     def reviewed_flags(self) -> pd.DataFrame:
         return self.flags.loc[is_reviewed(self.flags)]
@@ -362,8 +366,10 @@ def _v4_to_v5(package: OldPackage) -> StepResult:
     within its tile, on the zone grid.
 
     Version 5's new layers come with the rebuild: the all-classes reference
-    roads are written fresh next to the zone GeoPackage, and the chips are
-    named from their place on the grid."""
+    roads are written fresh next to the zone GeoPackage, the chips are named
+    from their place on the grid, the reasons list ``reclassified``, the
+    added-road classes list the small class first, and the category pass
+    starts not done."""
     copies = package.reference_copies
     if copies is not None:
         copies["reference_layer"] = REFERENCE_LAYER
@@ -610,6 +616,8 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: VersionMigration, fla
     migration.summary = summarise_labels(labels)
     migration.problems += _write_rows(new_gpkg, LABELS_LAYER, labels, last_fid=package.last_label_fid)
     _write_chips(new_gpkg, package.chips)
+    if package.category_pass is not None:
+        migration.problems += _write_rows(new_gpkg, CATEGORY_PASS_LAYER, package.category_pass)
     migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.reviewed_flags())
     return package
 
@@ -669,6 +677,7 @@ def _read_old(gpkg, version) -> OldPackage:
             if REFERENCE_COPIES_LAYER in tables
             else None
         )
+        category_pass = _read_table(con, CATEGORY_PASS_LAYER) if CATEGORY_PASS_LAYER in tables else None
         chips = (
             _read_chips(con, version)
             if version >= 4 and CHIPS_LAYER in tables
@@ -695,6 +704,7 @@ def _read_old(gpkg, version) -> OldPackage:
         logs,
         chips=chips,
         reference_copies=reference_copies,
+        category_pass=category_pass,
     )
 
 

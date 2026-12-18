@@ -74,7 +74,7 @@ from rosa_review_queue.zone import (
 )
 
 from tests.qgis.conftest import only_dir, open_copy
-from tests.sentinel2data.zone_expectations import MAP_THEMES
+from tests.sentinel2data.zone_expectations import MAP_THEMES, THEME_KEYS
 
 
 def plain(value):
@@ -907,7 +907,8 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
     # ] steps forward and [ steps back through the service, zooming and outlining.
     press(Qt.Key.Key_BracketRight)
     assert panel.state["chip"]["chip"] == "B1"
-    assert panel.status.text == f"Chip B1 of tile {tile_id}."
+    # The chip message leads; a warning that categories are not done follows.
+    assert panel.status.text.startswith(f"Chip B1 of tile {tile_id}.")
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
     assert canvas.extent().contains(QgsRectangle(*panel.state["chip"]["extent"]))
     press(Qt.Key.Key_BracketLeft)
@@ -969,11 +970,11 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
 # --- the flag list ------------------------------------------------------------
 
 
-def press_in(panel, qgis_app, key):
+def press_in(panel, qgis_app, key, modifier=Qt.KeyboardModifier.NoModifier):
     """Press ``key`` with focus in the panel, as an annotator does."""
     panel.body.setFocus()
     qgis_app.processEvents()
-    QTest.keyClick(QApplication.focusWidget(), key)
+    QTest.keyClick(QApplication.focusWidget(), key, modifier)
     qgis_app.processEvents()
 
 
@@ -1176,9 +1177,9 @@ def test_switching_the_label_base_repoints_every_zone_layer_with_its_style_and_r
     assert [
         f["road_class"] for f in project.mapLayer(config["Layer"]).getFeatures()
     ] == [
+        "residential",
         "unclassified",
         "primary",
-        "residential",
     ]
 
 
@@ -1263,12 +1264,12 @@ def test_the_chips_layer_follows_the_label_base_switch_to_each_versions_own_chip
     assert panel.state["progress"]["chips_reviewed"] == 1
 
 
-def test_keys_1_to_4_and_the_view_buttons_apply_the_map_themes(panel, qgis_app):
+def test_the_theme_keys_and_the_view_buttons_apply_the_map_themes(panel, qgis_app):
     project = panel.zone.project
-    for n, name in enumerate(MAP_THEMES):
+    for key, name in THEME_KEYS.items():
         panel.body.setFocus()
         qgis_app.processEvents()
-        QTest.keyClick(QApplication.focusWidget(), getattr(Qt.Key, f"Key_{n + 1}"))
+        QTest.keyClick(QApplication.focusWidget(), getattr(Qt.Key, f"Key_{key}"))
         qgis_app.processEvents()
         assert shown(project) == sorted(MAP_THEMES[name]), name
     for name in reversed(MAP_THEMES):
@@ -2958,6 +2959,7 @@ def test_wheel_over_closed_dropdowns_scrolls_panel_and_keeps_open_and_keyboard(
 def test_each_section_has_a_help_popover_that_a_second_click_closes(panel, qgis_app):
     assert tuple(panel.help_buttons) == (
         "Zone",
+        "Categories",
         "Chips",
         "Flags",
         "Selected flag",
@@ -3858,3 +3860,107 @@ def test_right_click_skips_flags_hidden_on_the_map(
     )
     areas.renderer().checkLegendSymbolItem(key, False)
     assert menu_labels(context_menu_at(canvas, click)) == []
+
+
+# --- the category pass --------------------------------------------------------
+
+SHIFT = Qt.KeyboardModifier.ShiftModifier
+
+
+def road_rows(zone, fids) -> list[tuple]:
+    marks = ", ".join("?" * len(fids))
+    return stored(
+        zone,
+        "SELECT status, reason, road_class, scale_class, buffer FROM labels "
+        f"WHERE fid IN ({marks}) ORDER BY fid",
+        *fids,
+    )
+
+
+def test_key_6_draws_labels_by_category_and_a_review_view_restores_the_status_style(
+    panel, labels, qgis_app
+):
+    project = panel.zone.project
+
+    press_in(panel, qgis_app, Qt.Key.Key_6)
+
+    assert shown(project) == sorted(MAP_THEMES["Road categories"])
+    assert "scale_class" in labels.renderer().classAttribute()
+
+    press_in(panel, qgis_app, Qt.Key.Key_2)
+
+    assert labels.renderer().classAttribute() == "status"
+    assert "Raw labels" in shown(project)
+
+
+def test_shift_1_2_3_reclassify_the_selected_roads_in_one_undo_step(
+    panel, labels, zone, qgis_app
+):
+    fids = sorted(
+        f.id()
+        for f in labels.getFeatures()
+        if f["status"] == "kept" and f["scale_class"] != "large"
+    )[:2]
+    labels.selectByIds(fids)
+
+    press_in(panel, qgis_app, Qt.Key.Key_1, SHIFT)
+
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Main Road", "large", 8.0)] * 2
+    )
+    assert panel.state["undo"] == "reclassify 2 labels large"
+    # A keyboard sends Shift+2 as "@", as most layouts do.
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_At, SHIFT)
+    qgis_app.processEvents()
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Other Road", "medium", 5.0)] * 2
+    )
+    press_in(panel, qgis_app, Qt.Key.Key_3, SHIFT)
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Street", "small", 4.0)] * 2
+    )
+
+    press_in(panel, qgis_app, Qt.Key.Key_Z)
+
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Other Road", "medium", 5.0)] * 2
+    )
+    assert sorted(labels.selectedFeatureIds()) == fids
+
+
+def test_reclassify_with_no_road_selected_says_how_to_pick_one(panel, labels, qgis_app):
+    labels.removeSelection()
+
+    press_in(panel, qgis_app, Qt.Key.Key_1, SHIFT)
+
+    assert panel.status.has_error and "Pick" in panel.status.text
+
+
+def test_the_chip_sweep_warns_once_until_categories_are_done(panel, zone, qgis_app):
+    first = panel.state["chip"]["fid"]
+
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+
+    # A warning, not a block: the sweep moved on.
+    assert panel.state["chip"]["fid"] != first
+    assert "category pass" in panel.status.text
+    assert panel.status.text.startswith("Chip ")
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+    assert "category pass" not in panel.status.text
+
+    panel.categories_done_button.click()
+    qgis_app.processEvents()
+
+    assert stored(zone, "SELECT done FROM category_pass") == [(1,)]
+    assert "Categories done" in panel.progress_label.text()
+    assert panel.categories_done_button.text() == "Clear categories done"
+
+    panel.categories_done_button.click()
+    qgis_app.processEvents()
+
+    assert stored(zone, "SELECT done FROM category_pass") == [(0,)]
+    assert "Categories not done" in panel.progress_label.text()

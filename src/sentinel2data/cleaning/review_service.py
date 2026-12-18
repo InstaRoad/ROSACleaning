@@ -106,7 +106,7 @@ class Service:
             moved = _at_flag(snap, flag)
         elif op == "select_found_flag":
             active_fid = request["fid"]
-        elif op in ("state", "copy_reference"):
+        elif op in ("state", "copy_reference", "reclassify", "set_categories_done"):
             active_fid = request.get("active_fid")
 
         state = self._state(gpkg, **listed, active_fid=active_fid, snap=moved)
@@ -211,6 +211,27 @@ def _dispatch(
                 else f"{len(copied)} reference roads"
             )
             action = Action(f"copy {roads}")
+        case "reclassify":
+            changed = review.reclassify(
+                gpkg,
+                request["fids"],
+                request["scale"],
+                annotator=request["annotator"],
+                record=record,
+            )
+            answer["reclassified"] = list(changed)
+            roads = (
+                f"label #{changed[0]}"
+                if len(changed) == 1
+                else f"{len(changed)} labels"
+            )
+            action = Action(f"reclassify {roads} {request['scale']}")
+        case "set_categories_done":
+            done = bool(request["done"])
+            review.set_categories_done(
+                gpkg, done, annotator=request["annotator"], record=record
+            )
+            action = Action("categories done" if done else "categories not done")
         case "previous_flag" | "next_flag" as op:
             go = (
                 review.go_previous_flag

@@ -46,6 +46,8 @@ from rasterio.enums import Resampling
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
+    CATEGORY_PASS_FIELDS,
+    CATEGORY_PASS_LAYER,
     CHIP_COLUMNS,
     CHIP_FIELDS,
     CHIP_ROWS,
@@ -463,6 +465,10 @@ def write_zone_gpkg(path, raw, tiles, label_base):
         pd.DataFrame({"package_version": [PACKAGE_VERSION], "label_base": [label_base]}),
         path, layer=PACKAGE_METADATA_LAYER, driver="GPKG",
     )
+    # The category pass starts not done; the review core sets and clears it.
+    pass_row = {name: pd.Series([None], dtype=dtype) for name, dtype in CATEGORY_PASS_FIELDS.items()}
+    pass_row["done"] = pd.Series([False], dtype="boolean")
+    pyogrio.write_dataframe(pd.DataFrame(pass_row), path, layer=CATEGORY_PASS_LAYER, driver="GPKG")
 
 
 # Zone COG bands written to the imagery file, in order, with their names.
@@ -556,14 +562,15 @@ def zone_cleaning_work(gpkg) -> list:
         reviewed = is_reviewed(flags)
         untouched = flags["annotator"].isna()
         with closing(sqlite3.connect(gpkg)) as con:
-            has_copies = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                (REFERENCE_COPIES_LAYER,),
-            ).fetchone()
+            tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             copied = (
                 int(con.execute(f'SELECT COUNT(*) FROM "{REFERENCE_COPIES_LAYER}"').fetchone()[0])
-                if has_copies
+                if REFERENCE_COPIES_LAYER in tables
                 else 0
+            )
+            # Older packages have no category pass.
+            categories_done = CATEGORY_PASS_LAYER in tables and bool(
+                con.execute(f'SELECT COUNT(*) FROM "{CATEGORY_PASS_LAYER}" WHERE done').fetchone()[0]
             )
     except Exception as exc:  # noqa: BLE001 - any failure means "don't touch it"
         return [f"not a readable zone GeoPackage: {exc}"]
@@ -595,6 +602,8 @@ def zone_cleaning_work(gpkg) -> list:
         work.append("chips with an annotator")
     if copied:
         work.append(f"{copied} copied reference road(s)")
+    if categories_done:
+        work.append("categories done")
     return work
 
 

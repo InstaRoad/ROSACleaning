@@ -194,16 +194,20 @@ def test_the_progress_command_prints_each_zones_progress(zones):
     review.set_chip_reviewed(zone, empty_chip.fid, True, annotator="Thandi")
     n_flags = len(queue)
 
-    result = CliRunner().invoke(
-        app, ["progress", "--zones-dir", str(zones), "--zone", TRAIN_ZONE]
-    )
+    def printed():
+        result = CliRunner().invoke(
+            app, ["progress", "--zones-dir", str(zones), "--zone", TRAIN_ZONE]
+        )
+        assert result.exit_code == 0, result.output
+        return result.output.splitlines()
 
-    assert result.exit_code == 0, result.output
     expected = (
         f"B/Train/{TRAIN_ZONE}/cdngi: 1/32 chips reviewed, 31 remaining "
-        f"(flags 1/{n_flags} reviewed)"
+        f"(flags 1/{n_flags} reviewed), categories not done"
     )
-    assert result.output.splitlines() == [expected]
+    assert printed() == [expected]
+    review.set_categories_done(zone, True, annotator="Thandi")
+    assert printed() == [expected.replace("categories not done", "categories done")]
 
 
 def detect_with_stub_hidden(zones):
