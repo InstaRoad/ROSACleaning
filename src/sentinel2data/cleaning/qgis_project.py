@@ -11,8 +11,9 @@ kept. Layers, top to bottom:
 * Labels: editable, styled by ``status``, with value lists for ``status``,
   ``reason`` and ``road_class``. The ``reason`` list offers only the reasons
   the row's status allows, and a constraint refuses any other pair. A new road
-  defaults to ``added`` and the road label base's first added road class, and its
-  ``scale_class`` and ``buffer`` follow its ``road_class``.
+  defaults to ``added`` and the road label base's first added road class, the
+  small one, and its ``scale_class`` and ``buffer`` follow its ``road_class``.
+  A second style, Road categories, draws the roads by ``scale_class``.
 * Final preview: a read-only view of the labels layer with only the rows
   that ship (``kept``, ``modified``, ``added``), each drawn as wide as its
   training mask: ``2 * buffer`` metres, since the label generator buffers a
@@ -32,11 +33,12 @@ kept. Layers, top to bottom:
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
 
-Four map themes switch what the labels are judged against: Sentinel-2 RGB,
+Five map themes switch what the labels are judged against: Sentinel-2 RGB,
 NGI aerial and Sentinel-2 false colour each show the review layers (flags,
-labels, raw labels, reference roads, tiles, chips) over that imagery, and Final
-preview shows the preview over Sentinel-2 RGB. The project opens as NGI
-aerial. The review plugin applies them on keys 1 to 4.
+labels, raw labels, reference roads, tiles, chips) over that imagery, Final
+preview shows the preview over Sentinel-2 RGB, and Road categories shows the
+labels in their Road categories style over NGI aerial. The project opens as NGI
+aerial. The review plugin applies them on keys 1 to 4 and 6.
 
 The ``label_reasons`` and ``added_road_classes`` tables are in the project
 for the ``reason`` and ``road_class`` lists but not in the layer tree. Both
@@ -132,12 +134,28 @@ REVIEW_LAYERS = (
     "chips",
 )
 FINAL_PREVIEW = "Final preview"
+ROAD_CATEGORIES = "Road categories"
 MAP_THEMES = {
     "Sentinel-2 RGB": (*REVIEW_LAYERS, "s2_rgb"),
     "NGI aerial": (*REVIEW_LAYERS, "ngi_aerial"),
     "Sentinel-2 false colour": (*REVIEW_LAYERS, "s2_false_colour"),
     FINAL_PREVIEW: ("final_preview", "s2_rgb"),
+    ROAD_CATEGORIES: ("labels", "ngi_aerial"),
 }
+# Map theme -> the layers it shows in a style of their own, not "default".
+THEME_STYLES = {ROAD_CATEGORIES: {"labels": ROAD_CATEGORIES}}
+
+# The Road categories style of the labels: (colour, width in mm) per
+# scale_class. Large and medium roads are bold so a wrong category stands
+# out; small roads are faded. Rows that are not roads now are not drawn.
+SCALE_CLASS_LOOKS = {
+    "large": ("230,0,0,255", 1.6),
+    "medium": ("255,140,0,255", 1.2),
+    "small": ("255,255,255,120", 0.4),
+}
+ROAD_CATEGORY_KEY = (
+    f"if(\"status\" IN ({', '.join(repr(s) for s in ROAD_STATUSES)}), \"scale_class\", NULL)"
+)
 # The theme the project opens as.
 START_THEME = "NGI aerial"
 
@@ -379,11 +397,12 @@ def _added_class(attribute):
 
 
 def _road_class_rule():
-    """Existing roads are never reclassified: a row with a raw_id keeps its raw
-    label's class. A road added by an annotator takes one of the road label base's
-    added road classes."""
+    """A row takes one of the road label base's added road classes, or, if it
+    has a raw_id, keeps its raw label's class. The category pass gives an
+    existing road an added class."""
     raw_class = f"attribute(get_feature('{_layer_id('raw_labels')}', 'raw_id', \"raw_id\"), 'road_class')"
-    return f'if("raw_id" IS NULL, {_added_class("road_class")} IS NOT NULL, "road_class" = {raw_class})'
+    return (f'{_added_class("road_class")} IS NOT NULL '
+            f'OR ("raw_id" IS NOT NULL AND "road_class" = {raw_class})')
 
 
 def _road_class_widget(gpkg_src):
@@ -416,8 +435,8 @@ def _road_fields(columns, gpkg_src):
             spec[col] = {
                 "widget": _road_class_widget(gpkg_src),
                 "default": (_first_added_class(), False),
-                "constraint": (_road_class_rule(), "Existing roads keep their raw class; "
-                               "added roads take one of the road label base's added road classes"),
+                "constraint": (_road_class_rule(), "A road takes one of the road label base's added "
+                               "road classes; an existing road may keep its raw class"),
             }
         elif col in ("buffer", "scale_class"):
             # Follows road_class on every save, so choosing a class sets it.
@@ -473,15 +492,32 @@ def _snapping(root, snap_layers, never_snap):
 
 
 def _map_themes(root):
-    """One map theme per ``MAP_THEMES`` entry, showing its layers only."""
+    """One map theme per ``MAP_THEMES`` entry, showing its layers only, each in
+    its ``THEME_STYLES`` style or its default one."""
     presets = _el(root, "visibility-presets")
     for name, keys in MAP_THEMES.items():
         preset = _el(presets, "visibility-preset", name=name,
                      **{"has-expanded-info": 1, "has-checked-group-info": 1})
+        styles = THEME_STYLES.get(name, {})
         for key in keys:
-            _el(preset, "layer", id=_layer_id(key), visible=1, style="default", expanded=1)
+            _el(preset, "layer", id=_layer_id(key), visible=1, style=styles.get(key, "default"), expanded=1)
         for tag in ("expanded-legend-nodes", "checked-group-nodes", "expanded-group-nodes"):
             _el(preset, tag)
+
+
+def _road_categories_style(layer, fields: dict):
+    """Give the labels ``layer`` a second named style, ``ROAD_CATEGORIES``,
+    beside its default one. A style replaces the layer's whole style when
+    applied, so it repeats the form's ``fields`` config with its renderer."""
+    manager = _el(layer, "map-layer-style-manager", current="default")
+    _el(manager, "map-layer-style", name="default")
+    style = _el(_el(manager, "map-layer-style", name=ROAD_CATEGORIES), "qgis", version=QGIS_VERSION,
+                styleCategories="AllStyleCategories")
+    _categorized(style, ROAD_CATEGORY_KEY, [
+        (scale, lambda s, n, look=look: _line_symbol(s, n, *look))
+        for scale, look in SCALE_CLASS_LOOKS.items()
+    ])
+    _field_config(style, fields)
 
 
 def _relative(path, folder) -> str:
@@ -549,7 +585,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
                                               "dash" if st in ("deleted", "proposed") else "solid"))
         for st in LABEL_STATUSES
     ])
-    _field_config(ml, {
+    label_fields = {
         "raw_id": {"readonly": True},
         "status": {"widget": _value_map(LABEL_STATUSES), "default": ("'added'", False)},
         "reason": {
@@ -559,7 +595,9 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
         },
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
         **_road_fields(road_columns, gpkg_src),
-    })
+    }
+    _field_config(ml, label_fields)
+    _road_categories_style(ml, label_fields)
     add(ml)
 
     # Final preview: the rows that ship, as wide as their training masks.

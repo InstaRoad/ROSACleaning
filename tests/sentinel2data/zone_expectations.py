@@ -33,7 +33,8 @@ PROJECT_LAYERS = [
     "Sentinel-2 false colour",
     "NGI aerial",
 ]
-# The layers each map theme shows, on the review panel's keys 1 to 4, in order.
+# The layers each map theme shows, by the review panel's key for it (key 5 is
+# the graph preview, not a theme).
 REVIEW_LAYERS = [
     "Flags (points)",
     "Flags (areas)",
@@ -48,6 +49,14 @@ MAP_THEMES = {
     "NGI aerial": [*REVIEW_LAYERS, "NGI aerial"],
     "Sentinel-2 false colour": [*REVIEW_LAYERS, "Sentinel-2 false colour"],
     "Final preview": ["Final preview", "Sentinel-2 RGB"],
+    "Road categories": ["Labels", "NGI aerial"],
+}
+THEME_KEYS = {
+    "1": "Sentinel-2 RGB",
+    "2": "NGI aerial",
+    "3": "Sentinel-2 false colour",
+    "4": "Final preview",
+    "6": "Road categories",
 }
 # The methodology's label layer standard: status -> the reasons allowed with it.
 # kept and proposed rows have no reason.

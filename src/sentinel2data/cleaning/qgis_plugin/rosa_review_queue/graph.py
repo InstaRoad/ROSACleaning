@@ -22,7 +22,7 @@ from .zone import S2_RGB
 
 GRAPH_PREVIEW = "Graph preview"
 # Service actions that can change the saved roads in the graph.
-ROAD_WRITES = {"apply_fix", "undo_fix", "copy_reference", "undo", "redo"}
+ROAD_WRITES = {"apply_fix", "undo_fix", "copy_reference", "reclassify", "undo", "redo"}
 MARKERS = {
     "vertex": ("circle", "1.5"),
     "dead end": ("square", "2.4"),
