@@ -110,6 +110,7 @@ def test_state_gives_the_current_item_chip_and_progress(zone):
         "flags_total": p.flags_total,
         "chips_reviewed": 0,
         "chips_total": 32,
+        "categories_done": False,
     }
 
 

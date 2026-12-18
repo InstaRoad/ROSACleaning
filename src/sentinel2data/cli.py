@@ -511,7 +511,8 @@ def progress(
         typer.echo(
             f"{name}: {p.chips_reviewed}/{p.chips_total} chips reviewed, "
             f"{p.remaining} remaining "
-            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed)"
+            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed), "
+            f"categories {'done' if p.categories_done else 'not done'}"
         )
 
 

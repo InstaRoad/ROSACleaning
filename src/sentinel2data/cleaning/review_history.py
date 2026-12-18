@@ -15,6 +15,7 @@ from dataclasses import dataclass
 
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.contract import (
+    CATEGORY_PASS_LAYER,
     CHIPS_LAYER,
     CONNECTOR_VERTICES_LAYER,
     FLAG_DELETIONS_LAYER,
@@ -34,6 +35,7 @@ TABLES = (
     PROPOSAL_ROWS_LAYER,
     CONNECTOR_VERTICES_LAYER,
     REFERENCE_COPIES_LAYER,
+    CATEGORY_PASS_LAYER,
 )
 
 # How a refusal names a row of each table.
@@ -41,6 +43,7 @@ ROW_NAMES = {
     LABELS_LAYER: "label",
     FLAGS_LAYER: "flag",
     CHIPS_LAYER: "chip fid",
+    CATEGORY_PASS_LAYER: "categories done",
 }
 
 Row = tuple  # one row's values, in its table's column order

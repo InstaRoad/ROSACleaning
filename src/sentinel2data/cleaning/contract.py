@@ -24,6 +24,10 @@ REFERENCE_COPIES_LAYER = "reference_copies"
 LABEL_REASONS_LAYER = "label_reasons"
 ADDED_ROAD_CLASSES_LAYER = "added_road_classes"
 PACKAGE_METADATA_LAYER = "package_metadata"
+# One row: whether the category pass of this zone version is done, and who
+# last set or cleared it, and when (ISO 8601, UTC). Packaged not done.
+CATEGORY_PASS_LAYER = "category_pass"
+CATEGORY_PASS_FIELDS = {"done": "boolean", "annotator": "string", "changed_at": "string"}
 # The layers of <zone>_reference.gpkg, a separate file from the zone GeoPackage:
 # the reference source's roads less the classes its raw labels leave out (what
 # the detectors read), and the same roads with every class.
@@ -99,15 +103,18 @@ LABEL_REASONS = {
         "duplicate",
     ),
     # ``moved``: the road itself changed shape. ``misalignment``: the label is
-    # off the road's position in the imagery.
-    "modified": ("misalignment", "crossing", "moved"),
+    # off the road's position in the imagery. ``reclassified``: the category
+    # pass gave the road another class.
+    "modified": ("misalignment", "crossing", "moved", "reclassified"),
 }
 
 # The package format the code writes. A package with no package_metadata
 # table is version 1, which had ``defect`` where v2 has ``reason``. Version 4
 # names the road label base ``label_base`` where v3 named it ``basemap``.
 # Version 5 adds the all-classes reference layer, ``REFERENCE_ALL_LAYER``, and
-# names the reference layer of each ``reference_copies`` row.
+# names the reference layer of each ``reference_copies`` row. It names chips on
+# the zone grid, adds the ``reclassified`` reason and the ``category_pass``
+# table, and lists the small added-road class first.
 PACKAGE_VERSION = 5
 
 # flags: point or polygon locations (the QGIS project shows Point and Polygon
@@ -166,10 +173,12 @@ DETECTOR_RUN_FIELDS = {
 }
 
 # Per road label base, the classes an annotator may give an added road; the first is
-# the default. One medium, one large and one small class of the source.
+# the default. One small, one medium and one large class of the source, in that
+# order, so a road drawn by hand starts small. The category pass reclassifies a
+# road to the one of these with the scale it picks.
 ADDED_ROAD_CLASSES = {
-    "cdngi": ("Other Road", "Main Road", "Street"),
-    "overture": ("unclassified", "primary", "residential"),
+    "cdngi": ("Street", "Other Road", "Main Road"),
+    "overture": ("residential", "unclassified", "primary"),
 }
 _CLASSIFICATIONS = {"cdngi": CDNGI_ROAD_CLASSIFICATION, "overture": OVERTURE_ROAD_CLASSIFICATION}
 
@@ -211,6 +220,15 @@ def added_road_classes(label_base: str) -> list[tuple[str, str, float]]:
     ``label_base`` version may take, the default first."""
     scale, buffer, _ = flatten_classification(_CLASSIFICATIONS[label_base])
     return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[label_base]]
+
+
+def added_road_class(label_base: str, scale_class: str) -> tuple[str, str, float]:
+    """``(road_class, scale_class, buffer)`` of the added-road class of a
+    ``label_base`` version with scale ``scale_class``: large, medium or small."""
+    for triplet in added_road_classes(label_base):
+        if triplet[1] == scale_class:
+            return triplet
+    raise ValueError(f"scale must be one of large, medium, small, got {scale_class!r}")
 
 
 def reference_label_class(

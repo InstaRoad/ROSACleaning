@@ -4,17 +4,18 @@ the QGIS tests in ``tests/qgis`` read them, so this module imports nothing."""
 NGI_AERIAL_URL = "https://aerial.openstreetmap.org.za/layer/ngi-aerial/{z}/{x}/{y}.png"
 LABEL_STATUSES = ["kept", "modified", "added", "deleted", "proposed"]
 # Per road label base, (road_class, scale_class, buffer) of each class an added road
-# may take, the default first.
+# may take, the default first: the small class, so a road drawn by hand
+# starts at the narrowest buffer.
 ADDED_ROAD_CLASSES = {
     "cdngi": [
+        ("Street", "small", 4.0),
         ("Other Road", "medium", 5.0),
         ("Main Road", "large", 8.0),
-        ("Street", "small", 4.0),
     ],
     "overture": [
+        ("residential", "small", 4.0),
         ("unclassified", "medium", 5.0),
         ("primary", "large", 8.0),
-        ("residential", "small", 4.0),
     ],
 }
 # Layer tree, top to bottom.
@@ -59,5 +60,5 @@ LABEL_REASONS = {
         "identified_satellite_no_road",
         "duplicate",
     ],
-    "modified": ["misalignment", "crossing", "moved"],
+    "modified": ["misalignment", "crossing", "moved", "reclassified"],
 }

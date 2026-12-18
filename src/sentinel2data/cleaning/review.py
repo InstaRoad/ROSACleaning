@@ -19,6 +19,7 @@ import shapely
 
 from sentinel2data.cleaning import gpkg_geometry, proposals, review_history
 from sentinel2data.cleaning.contract import (
+    CATEGORY_PASS_LAYER,
     CHIPS_LAYER,
     DETECTOR_RUNS_LAYER,
     FLAG_DELETIONS_LAYER,
@@ -35,6 +36,7 @@ from sentinel2data.cleaning.contract import (
     REVIEW_POSITION_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
+    added_road_class,
     is_reviewed,
     parse_raw_ids,
     reference_label_class,
@@ -214,13 +216,14 @@ class QueueFilter:
 
 @dataclass(frozen=True)
 class Progress:
-    """How far through its review a zone is: reviewed chips out of chips, and
-    reviewed flags out of queued flags."""
+    """How far through its review a zone is: reviewed chips out of chips,
+    reviewed flags out of queued flags, and whether the category pass is done."""
 
     flags_reviewed: int
     flags_total: int
     chips_reviewed: int
     chips_total: int
+    categories_done: bool = False
 
     @property
     def done(self) -> int:
@@ -247,6 +250,7 @@ class Snapshot:
     hidden: frozenset[str]
     position: tuple[str, int] | None
     chip_position: int | None = None
+    categories_done: bool = False
 
     def queue(self, queue_filter: QueueFilter | None = None) -> list[FlagItem]:
         """See ``build_queue``."""
@@ -275,6 +279,7 @@ class Snapshot:
             flags_total=len(flags),
             chips_reviewed=sum(c.reviewed for c in self.chips),
             chips_total=len(self.chips),
+            categories_done=self.categories_done,
         )
 
 
@@ -317,6 +322,7 @@ def _snapshot(gpkg, flags, chip_order: str = DEFAULT_CHIP_ORDER) -> Snapshot:
         hidden=frozenset(hidden_detectors(gpkg)),
         position=None if flag_fid is None else (FLAGS_LAYER, flag_fid),
         chip_position=positions.get(CHIPS_LAYER),
+        categories_done=categories_done(gpkg),
     )
 
 
@@ -1480,6 +1486,104 @@ def copy_reference(
             )
             copied.append(label_fid)
     return tuple(copied)
+
+
+class NotARoad(Exception):
+    """Reclassify of label rows that are not roads now: ``proposed`` or
+    ``deleted``."""
+
+    def __init__(self, rows: dict[int, str]):
+        self.rows = rows
+        listed = ", ".join(f"{fid} ({status})" for fid, status in sorted(rows.items()))
+        super().__init__(
+            f"Only roads can be reclassified; label {listed} "
+            f"{'is' if len(rows) == 1 else 'are'} not a road now. Nothing was written."
+        )
+
+
+def reclassify(
+    gpkg,
+    fids,
+    scale: str,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+) -> tuple[int, ...]:
+    """Give label rows ``fids`` the road label base's added-road class of
+    ``scale`` (large, medium or small), with its ``scale_class`` and
+    ``buffer``, and return the fids that changed.
+
+    A ``kept`` row becomes ``modified`` with reason ``reclassified``. An
+    ``added`` row stays ``added`` with its reason, and a ``modified`` row keeps
+    its reason, taking ``reclassified`` only if it had none. Each changed row
+    takes ``annotator``. A row already of that class is left as it is. Any
+    ``proposed`` or ``deleted`` row, or a fid not in labels, refuses the whole
+    request without writing anything.
+    """
+    annotator = _checked_annotator(annotator)
+    label_base = package_label_base(gpkg)
+    if label_base is None:
+        raise ValueError(f"{gpkg}: no label_base in package_metadata")
+    road_class, scale_class, buf = added_road_class(label_base, scale)
+    fids = sorted({int(f) for f in fids})
+    if not fids:
+        raise ValueError("Pick at least one road to reclassify.")
+    with _writing(gpkg, record=record) as con:
+        placeholders = ", ".join("?" * len(fids))
+        rows = {
+            int(fid): (status, reason, current)
+            for fid, status, reason, current in con.execute(
+                f'SELECT fid, status, reason, road_class FROM "{LABELS_LAYER}" '
+                f"WHERE fid IN ({placeholders})",
+                fids,
+            )
+        }
+        missing = [f for f in fids if f not in rows]
+        if missing:
+            raise ValueError(f"No label with fid {', '.join(map(str, missing))} in this zone.")
+        not_roads = {f: status for f, (status, _, _) in rows.items() if status not in ROAD_STATUSES}
+        if not_roads:
+            raise NotARoad(not_roads)
+        changed = []
+        for fid, (status, reason, current) in rows.items():
+            if current == road_class:
+                continue
+            if status == "kept":
+                status, reason = "modified", "reclassified"
+            elif status == "modified" and not reason:
+                reason = "reclassified"
+            con.execute(
+                f'UPDATE "{LABELS_LAYER}" SET status = ?, reason = ?, annotator = ?, '
+                "road_class = ?, scale_class = ?, buffer = ? WHERE fid = ?",
+                (status, reason, annotator, road_class, scale_class, float(buf), fid),
+            )
+            changed.append(fid)
+    return tuple(changed)
+
+
+def categories_done(gpkg) -> bool:
+    """Whether the category pass of this zone version is done."""
+    with closing(sqlite3.connect(gpkg)) as con:
+        row = con.execute(f'SELECT done FROM "{CATEGORY_PASS_LAYER}" LIMIT 1').fetchone()
+    return bool(row and row[0])
+
+
+def set_categories_done(
+    gpkg,
+    done: bool,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+):
+    """Record the category pass as done, or clear it, with who and when.
+    Setting it to what it already is writes nothing."""
+    annotator = _checked_annotator(annotator)
+    with _writing(gpkg, record=record) as con:
+        con.execute(
+            f'UPDATE "{CATEGORY_PASS_LAYER}" SET done = ?, annotator = ?, changed_at = ? '
+            "WHERE done IS NOT ?",
+            (bool(done), annotator, pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"), bool(done)),
+        )
 
 
 def progress(gpkg) -> Progress:

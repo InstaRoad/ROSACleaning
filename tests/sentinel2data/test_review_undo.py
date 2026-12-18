@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 
+import pyogrio
 import pytest
 
 from sentinel2data.cleaning import gpkg_geometry, review, review_history
@@ -26,6 +27,7 @@ WRITTEN_TABLES = (
     "proposal_rows",
     "connector_vertices",
     "reference_copies",
+    "category_pass",
 )
 
 
@@ -80,6 +82,18 @@ def test_apply_fix_undone_puts_the_zone_back_and_redone_applies_it_again(zone, s
 
 def first_reference_road(zone) -> int:
     return int(reference_roads(zone).index[0])
+
+
+def kept_roads_not_large(zone, n) -> list[int]:
+    labels = pyogrio.read_dataframe(
+        zone, layer="labels", fid_as_index=True, read_geometry=False
+    )
+    return [
+        int(f)
+        for f in labels.index[
+            (labels["status"] == "kept") & (labels["scale_class"] != "large")
+        ][:n]
+    ]
 
 
 def proposals_of(zone) -> list[review.FlagItem]:
@@ -191,6 +205,30 @@ ACTIONS = {
         "copy_reference",
         {"reference_fids": [first_reference_road(z)]},
         "copy reference road",
+    ),
+    "reclassify a road": lambda z: (
+        [],
+        "reclassify",
+        {"fids": (f := kept_roads_not_large(z, 1)), "scale": "large"},
+        f"reclassify label #{f[0]} large",
+    ),
+    "reclassify three roads in one step": lambda z: (
+        [],
+        "reclassify",
+        {"fids": kept_roads_not_large(z, 3), "scale": "large"},
+        "reclassify 3 labels large",
+    ),
+    "set categories done": lambda z: (
+        [],
+        "set_categories_done",
+        {"done": True},
+        "categories done",
+    ),
+    "clear categories done": lambda z: (
+        [("set_categories_done", {"done": True})],
+        "set_categories_done",
+        {"done": False},
+        "categories not done",
     ),
     "copy two reference roads": lambda z: (
         [],

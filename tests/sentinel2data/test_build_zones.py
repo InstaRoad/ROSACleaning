@@ -59,6 +59,7 @@ CONTRACT = {
     "label_reasons": ["status", "reason"],
     "added_road_classes": ["road_class", "scale_class", "buffer"],
     "package_metadata": ["package_version", "label_base"],
+    "category_pass": ["done", "annotator", "changed_at"],
 }
 # What each version of a zone folder holds, and the files next to them.
 VERSION_FILES = ["{zone}.gpkg", "{zone}_reference.gpkg"]
