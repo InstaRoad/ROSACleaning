@@ -17,7 +17,7 @@ Each kept tile has 16 chips, and the flag list follows the same order as the ann
 5. **Act on a flag.** Apply fix or Reject changes the labels and marks the flag reviewed. Mark reviewed changes only the flag. Undo fix restores the label changes from the logs. The write records the annotator. [The fix preview](#the-fix-preview) shows the affected rows.
 6. **Move through the list.** `go_previous_flag` and `go_next_flag` step through the filtered list. `select_flag` stores the selected flag. Direct search can select any flag in the zone. After an action, the service calls `go_past` to select the next unreviewed flag, or falls back to the first unreviewed flag. An action sent with `stay` keeps the flag selected even if a filter excludes it.
 7. **Step through and review chips.** `go_previous_chip`, `go_next_chip` and `go_to_chip` store a chip position independently of the flag position. `go_to_chip` takes a chip fid. The service also takes a chip name such as `K17` and looks it up with `chip_named`. Without a stored position, the current chip is the first unreviewed chip or the first chip when all are reviewed.
-8. **Report progress.** `progress` counts reviewed chips out of all chips and reviewed flags out of flags from visible detectors. The chip count is the headline number.
+8. **Report progress.** `progress` counts reviewed chips out of all chips and reviewed flags out of flags from visible detectors. The chip count is the headline number. It also says whether the [category pass](#the-category-pass) is done.
 
 ## Chips and flag assignment
 
@@ -29,6 +29,17 @@ Each kept tile has 16 polygon rows in `chips`. Each row holds its place on the z
 - **Marking a chip reviewed.** In one SQLite transaction, `set_chip_reviewed` marks the chip and its unreviewed visible flags with the annotator, and rejects pending proposals from visible detectors. A proposal can still be pending after someone marked its flag reviewed with V. The chip mark rejects that proposal and keeps the flag's original annotator. If a flag changed since the read, the entire write rolls back.
 - **Chip review returns two counts.** `ChipReview` counts the flags it newly marked and the proposal rows it removed.
 - **Unmarking a chip.** The panel clears the chip's `reviewed` field and keeps its annotator. The QGIS project makes the field read-only so chip review runs through the panel.
+
+## The category pass
+
+Before the chip sweep, the annotator checks every road's class across the zone. `reclassify` takes label fids and a scale, `large`, `medium` or `small`, and gives each row the road label base's added-road class of that scale from `added_road_class`: Main Road, Other Road or Street on CDNGI, primary, unclassified or residential on Overture. `scale_class` and `buffer` come with the class, so the mask width follows.
+
+- **The status depends on the row.** A `kept` row becomes `modified` with reason `reclassified`. An `added` row stays `added` and keeps its reason, so it still says where it came from. A `modified` row keeps its reason and takes `reclassified` only if it had none. Every changed row takes the annotator.
+- **Only roads.** A `proposed` or `deleted` row, or a fid not in `labels`, refuses the whole request with nothing written. `NotARoad` names each row and its status.
+- **A row already of that class is left alone.** It is not stamped, and a request that changes nothing adds no undo step.
+- **One request, one transaction.** Several fids, such as every piece of a long road, change together and undo together.
+- **Raw labels keep the source's class.** The comparison with the baseline still shows the change.
+- **"Categories done" is one row per zone version.** The packager writes `category_pass` with `done = False`. `set_categories_done` sets or clears `done` and stamps `annotator` and `changed_at` (ISO 8601, UTC). Setting it to what it already is writes nothing. `Snapshot.categories_done` reads it, and `Progress` carries it. A set pass counts as cleaning work, so `build-zones` refuses to overwrite it.
 
 ## Which rows Apply fix deletes
 
@@ -126,6 +137,8 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 
 ## Weak spots and ideas
 
+- **Reclassify reads its classes from the code, the form from the package.** Observed in the code. The QGIS form reads the same classes from the version's `added_road_classes` table. A package with a different table would offer the form one set and the pass another. Nothing checks that they agree. Today the packager writes the table from the same contract, so they match.
+- **A reclassified road can't go back to `kept`.** Observed in the code. Reclassifying a road back to its raw class leaves it `modified`, `reclassified`. Plugin undo puts it back. After that, only a hand edit does.
 - **An area flag spanning chips belongs to only one chip.** Observed in the code. Marking the chip that does not hold its representative point leaves the flag unreviewed; marking the chip that does hold it closes the flag even if the annotator has not checked the other half yet.
 - **A flag outside the kept tiles can be closed from another tile.** The closest chip gets the flag even if a gap separates them. The annotator can open the flag to check its location before reviewing the chip.
 - **The core has no batch undo for chip review.** The plugin can undo the whole write in one step. Core callers must undo proposal rejections and unmark flags individually. See [how the plugin keeps its history](review-plugin.md#details-that-matter).
@@ -159,7 +172,8 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - `cleaning/review.py`, `QueueFilter`, `SCOPES`, `hidden_detectors`: filters and hiding.
 - `cleaning/review.py`, `current_item`, `go_previous_flag`, `go_next_flag`, `select_flag`, `go_past`, `stay_on`, `current_chip`, `go_previous_chip`, `go_next_chip`, `go_to_chip`, `chip_named`, `_store_position`: flag and chip positions, stored in `review_position`.
 - `cleaning/review.py`, `snapshot`, `Snapshot`: one read of the zone, from which the flag list, chips, current items and progress come. The single-purpose functions each take their own snapshot.
-- `cleaning/review.py`, `progress`, `Progress`: reviewed chips out of chips, and reviewed flags out of queued flags.
+- `cleaning/review.py`, `progress`, `Progress`: reviewed chips out of chips, reviewed flags out of queued flags, and whether categories are done.
+- `cleaning/review.py`, `reclassify`, `NotARoad`, `categories_done`, `set_categories_done`: the category pass.
 - `cleaning/review.py`, `apply_fix`, `reject`, `set_reviewed`, `undo_fix`, `_mark`: the four actions on a flag.
 - `cleaning/review.py`, `flag_roads`: labels fids belonging to a flag.
 - `cleaning/review.py`, `_rows_to_delete`, `DELETING_FLAG_TYPES`: the deletion rule.
@@ -171,5 +185,6 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - `cleaning/contract.py`, `parse_raw_ids`, `is_reviewed`: read a flag's `raw_ids` and `reviewed` fields.
 - `cli.py`, `progress`: the command. `_packaged_zones` picks the zones for it and for `detect`.
 - `tests/sentinel2data/test_review_service.py`: flag actions, chip orders, going to a chip by name, the flag list's order, entries and filters, moves, resume after a restart, chip review, `select_flag`, `roads`, refusals and the fix preview, through the review service on the packaged synthetic zone after `detect`.
+- `tests/sentinel2data/test_category_pass.py`: `reclassify` on each status and both road label bases, "Categories done", cleaning work, `check-zones` and migration.
 - `tests/sentinel2data/test_review.py`: the current flag, progress, hidden detectors, `stay_on` and the `progress` command, on the same zone. Area flags are hand-written rows.
 - `tests/sentinel2data/test_review_proposals.py`: accepting, rejecting and undoing proposals, through the review service.

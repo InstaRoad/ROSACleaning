@@ -47,11 +47,11 @@ For each version with old work, the command:
     - From version 1 to 2, it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
     - From version 2 to 3, it renames `temporally_added` to `identified_satellite_road`, `temporally_removed` to `identified_satellite_no_road`, and each `*_overture_road` reason and flag type to its `*_reference_road` form. It rewrites the flag keys and the review logs to match.
     - From version 3 to 4, it replaces flag decisions with a reviewed checkbox. `real` and `not_defect` become reviewed. `pending` and `needs_qgis` become unreviewed. Each reviewed kept tile marks all 16 of its chips reviewed with the tile's annotator. Tile notes are dropped.
-    - From version 4 to 5, it gives each chip its chip name, such as `K17`, in place of its number within the tile. It records that each copied reference road came from **Reference roads**.
+    - From version 4 to 5, it gives each chip its chip name, such as `K17`, in place of its number within the tile. It records that each copied reference road came from **Reference roads**. The rebuilt package adds the `reclassified` reason and lists the small added-road class first, and its category pass starts not done.
     - From a flat package of any version, it renames the `overture` detector and flag source to `reference`, and rewrites the flag keys to match.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
 4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no reviewed flag names.
-5. Copies the label rows and reviewed flags with their fids. It also copies each chip's review onto the chip at the same place on the zone grid.
+5. Copies the label rows and reviewed flags with their fids. It also copies each chip's review onto the chip at the same place on the zone grid, and from a version 5 package, whether its categories are done.
 6. Runs `detect` on both versions, so new proposals get new fids.
 7. Keeps each reviewed flag that `detect` found again, with its annotator and the log that lets the review panel undo its fix. It drops the other reviewed flags and lists them in the summary.
 

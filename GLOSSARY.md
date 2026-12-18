@@ -78,13 +78,13 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 | -- | -- |
 | added | `gap`, `additional_reference_road`, `identified_satellite_road` |
 | deleted | `stub`, `missing_reference_road`, `invalid_car_reference_road`, `identified_satellite_no_road`, `duplicate` |
-| modified | `misalignment`, `crossing`, `moved` |
+| modified | `misalignment`, `crossing`, `moved`, `reclassified` |
 
-`moved` means the road itself changed, for example it was extended or its curve redrawn. `misalignment` means the label lies off the road's position in the imagery. A kept or proposed row has no reason. Before package version 2 the field was `defect`. Package version 3 renamed the `*_overture_road` reasons to `*_reference_road`, folded `temporally_added` and `temporally_removed` into the `identified_satellite_*` reasons, and removed `parallel_lines`.
+`moved` means the road itself changed, for example it was extended or its curve redrawn. `misalignment` means the label lies off the road's position in the imagery. `reclassified` means the category pass gave the road another road class. A kept or proposed row has no reason. Before package version 2 the field was `defect`. Package version 3 renamed the `*_overture_road` reasons to `*_reference_road`, folded `temporally_added` and `temporally_removed` into the `identified_satellite_*` reasons, and removed `parallel_lines`.
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields. Version 5 adds the reference roads (all classes) layer to each version's reference file, names the reference layer of each copied reference road, and replaces each chip's number within its tile with its chip name and its `grid_row` and `grid_col`.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields. Version 5 adds the reference roads (all classes) layer to each version's reference file, names the reference layer of each copied reference road, replaces each chip's number within its tile with its chip name and its `grid_row` and `grid_col`, adds the `reclassified` reason and the `category_pass` table, and lists the small class first among the added-road classes.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -207,6 +207,10 @@ _Avoid_: Subtile, cell
 A chip's zone-wide name, such as `K17`, read like a square on a chess board. The column letters count from the west: A to Z, then AA, AB and on. The row number counts from 1 at the north. Columns and rows count chips over the zone's full tile grid, dropped and untiled tiles included, so a name always points to the same ground and the names of a zone can have gaps. The `chips` layer stores the 0-based `grid_row` and `grid_col` next to the name, and chip orders sort on those.
 _Avoid_: Chip number, chip 7 of 16
 
+**Category pass**:
+A whole-zone pass, done before the chip sweep, that checks every road's road class. The Road categories map theme draws large and medium roads bold and small roads faded, and the annotator makes a picked road the road label base's large, medium or small added-road class (Shift+1, Shift+2, Shift+3). `scale_class` and `buffer` follow the class. A kept road becomes `modified` with reason `reclassified`; an added road stays `added`. "Categories done" records the pass as finished, per zone version, in its `category_pass` table, and can be cleared. Starting the chip sweep before it is done shows a warning.
+_Avoid_: Class review, category sweep
+
 **Hidden detector**:
 A detector whose flags the flag list and progress leave out, set with `hidden` in the detector config. Its flags are still written to the zone GeoPackage.
 _Avoid_: Muted detector, disabled detector (a disabled detector does not run)
@@ -220,7 +224,7 @@ The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-
 _Avoid_: Zone bundle, workspace
 
 **Cleaning work**:
-Any change an annotator has made to a zone package since it was packaged, including a reviewed chip, a reviewed flag or any other action on a flag. Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
+Any change an annotator has made to a zone package since it was packaged, including a reviewed chip, a reviewed flag, any other action on a flag, or "Categories done". Pending detector output is not cleaning work. Cleaning work is never overwritten by accident.
 _Avoid_: Edits, progress
 
 **Migration**:
