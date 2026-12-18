@@ -38,7 +38,9 @@ from tests.sentinel2data.synthetic_zone import (
     write_overture,
 )
 from tests.sentinel2data.test_build_zones import (
+    buildings_of,
     synthetic_allocation,
+    synthetic_buildings,
     version_gpkg,
     zone_dir,
 )
@@ -231,6 +233,7 @@ def build_args(zone, baseline, detector_config):
         "--dataset-dir", str(baseline),
         "--allocation", str(synthetic_allocation()),
         "--detector-config", str(detector_config),
+        "--buildings", str(synthetic_buildings()),
     ]
 
 
@@ -341,7 +344,8 @@ def to_v4(folder: Path) -> Path:
     reference file holding only ``reference_roads``, its
     ``reference_copies`` log, if any, with no ``reference_layer``, no
     ``reclassified`` reason, no ``category_pass`` table, and its added-road
-    classes listed medium, large, small."""
+    classes listed medium, large, small. The folder has no buildings file."""
+    (folder / f"{folder.name}_buildings.gpkg").unlink()
     for label_base in ("cdngi", "overture"):
         gpkg = new_gpkg(folder, label_base)
         set_version(gpkg, 4)
@@ -1284,3 +1288,6 @@ def test_a_migrated_v4_package_has_the_layers_and_fields_of_a_fresh_build(
         reference = migrated.with_name(f"{migrated.stem}_reference.gpkg")
         assert layers_and_fields(reference) == layers_and_fields(built.with_name(f"{built.stem}_reference.gpkg"))
         assert "reference_roads_all" in layers_and_fields(reference)
+    buildings = out / TRAIN_DIR / f"{TRAIN_ZONE}_buildings.gpkg"
+    assert layers_and_fields(buildings) == layers_and_fields(fresh / f"{TRAIN_ZONE}_buildings.gpkg")
+    assert sorted(buildings_of(out / TRAIN_DIR)["id"]) == ["cut", "inside"]

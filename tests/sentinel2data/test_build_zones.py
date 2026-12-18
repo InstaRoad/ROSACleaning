@@ -31,11 +31,15 @@ from sentinel2data.cleaning.contract import chip_name
 from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH as DEFAULT_DETECTOR_CONFIG
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import (
+    TEST_ORIGIN,
     TEST_ZONE,
     TRAIN_ZONE,
+    VAL_ORIGIN,
     VAL_ZONE,
     SyntheticZone,
     train_pixels,
+    train_polygon,
+    write_buildings_cache,
     write_overture,
     write_overture_dense,
 )
@@ -63,7 +67,7 @@ CONTRACT = {
 }
 # What each version of a zone folder holds, and the files next to them.
 VERSION_FILES = ["{zone}.gpkg", "{zone}_reference.gpkg"]
-ZONE_FILES = ["label_base", "cdngi", "overture", "{zone}.qgs", "{zone}_s2_rgbnir.tif"]
+ZONE_FILES = ["label_base", "cdngi", "overture", "{zone}.qgs", "{zone}_s2_rgbnir.tif", "{zone}_buildings.gpkg"]
 
 
 
@@ -117,12 +121,36 @@ def write_detector_config(path, *, cdngi_full, overture_full) -> Path:
     return path
 
 
-def run_build(zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocation=None, expect_ok=True):
+# Buildings around the train zone, which spans pixels 0..296.
+BUILDING_INSIDE = train_polygon([(20, 20), (30, 20), (30, 30), (20, 30)])
+BUILDING_CUT = train_polygon([(-10, 50), (10, 50), (10, 60), (-10, 60)])  # the zone's west edge cuts it
+BUILDING_OUTSIDE = train_polygon([(-100, 50), (-90, 50), (-90, 60), (-100, 60)])
+
+
+@functools.cache
+def synthetic_buildings() -> Path:
+    """A buildings cache holding the three ``BUILDING_*`` buildings and one
+    in each of the other zones, so no zone warns of missing buildings."""
+    others = [(f"in_{name}", shapely.box(x + 200, y - 300, x + 300, y - 200)) for name, (x, y) in (
+        ("val", VAL_ORIGIN), ("test", TEST_ORIGIN),
+    )]
+    return write_buildings_cache(
+        Path(tempfile.mkdtemp()) / "buildings.gpkg",
+        [("inside", BUILDING_INSIDE), ("cut", BUILDING_CUT), ("outside", BUILDING_OUTSIDE), *others],
+    )
+
+
+def run_build(
+    zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocation=None, expect_ok=True, buildings=True,
+):
     """``build-zones``, with the synthetic zone's dense Overture layer unless
     ``extra_args`` gives an ``--overture``. Unless ``extra_args`` gives a
     ``--detector-config``, the full layers are the dense ones, so the
-    all-classes reference roads hold every class of the dense layers."""
+    all-classes reference roads hold every class of the dense layers. Unless
+    ``buildings`` is False, the buildings come from ``synthetic_buildings``."""
     overture = [] if "--overture" in extra_args else ["--overture", str(zone.overture_path)]
+    if buildings:
+        overture += ["--buildings", str(synthetic_buildings())]
     if "--detector-config" not in extra_args:
         args = list(extra_args)
         overture_dense = args[args.index("--overture") + 1] if "--overture" in args else zone.overture_path
@@ -998,3 +1026,44 @@ def test_a_package_of_another_version_is_refused_and_its_project_kept(zone_folde
 
     assert result.exit_code == 1 and "package version 1" in result.output
     assert project.read_bytes() == b"not overwritten"
+
+
+def buildings_of(folder) -> gpd.GeoDataFrame:
+    folder = Path(folder)
+    return gpd.read_file(folder / f"{folder.name}_buildings.gpkg", layer="buildings")
+
+
+def test_a_zone_holds_the_cached_buildings_clipped_to_it_in_the_zone_crs(packaged, shared_synthetic_zone):
+    buildings = buildings_of(zone_dir(packaged)).set_index("id")
+
+    assert buildings.crs == shared_synthetic_zone.crs
+    assert list(buildings.reset_index().columns) == ["id", "subtype", "class", "height", "geometry"]
+    assert sorted(buildings.index) == ["cut", "inside"]
+    assert buildings.loc["inside", "geometry"].symmetric_difference(BUILDING_INSIDE).area == pytest.approx(0, abs=0.01)
+    assert buildings.loc["cut", "geometry"].area == pytest.approx(BUILDING_CUT.area / 2)
+    assert buildings.loc["inside", ["subtype", "class", "height"]].tolist() == ["residential", "house", 6.5]
+
+
+def test_a_zone_the_buildings_cache_lacks_gets_an_empty_buildings_layer_and_a_warning(
+    shared_synthetic_zone, baseline, tmp_path
+):
+    cache = write_buildings_cache(tmp_path / "elsewhere.gpkg", [("outside", BUILDING_OUTSIDE)])
+
+    result = run_build(
+        shared_synthetic_zone, baseline, tmp_path / "out", "--zone", TRAIN_ZONE, "--buildings", str(cache),
+        buildings=False,
+    )
+
+    assert buildings_of(zone_dir(tmp_path / "out")).empty
+    assert f"no buildings for {TRAIN_ZONE}" in result.output
+
+
+def test_with_no_buildings_cache_a_zone_gets_an_empty_buildings_layer_and_a_warning(
+    shared_synthetic_zone, baseline, tmp_path
+):
+    result = run_build(shared_synthetic_zone, baseline, tmp_path / "out", "--zone", TRAIN_ZONE, buildings=False)
+
+    buildings = buildings_of(zone_dir(tmp_path / "out"))
+    assert buildings.empty and buildings.crs == shared_synthetic_zone.crs
+    assert list(buildings.columns) == ["id", "subtype", "class", "height", "geometry"]
+    assert "no buildings cache" in result.output

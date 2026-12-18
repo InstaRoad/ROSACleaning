@@ -16,6 +16,8 @@ You need the full data, not only a zone package. The [Data Description](../guide
 - The baseline dataset directory that `generate` wrote. The packager reads its `tile_status/` tables and its `generation_report.yaml`.
 - The allocation, `src/sentinel2data/configs/allocation.csv` in the repo. It gives each zone's split, its owner (`A`, `B` or `C`) and whether it is shared.
 
+`build-zones` also reads the buildings cache, `<data-dir>/overture_buildings.gpkg`, for each zone's **Buildings** layer. See [Fill the buildings cache](#fill-the-buildings-cache).
+
 `build-zones`, and the `reference` and `invalid_car_reference_road` detectors, also read the two full layers, `<data-dir>/cdngi_full.parquet` and `<data-dir>/overture_full.parquet`, The packager falls back to the dense layers with a warning when they are missing; the detectors need them unless you disable both. To build them, run `roads --cdngi <data-dir>/<cdngi> --all-classes --out <data-dir>/cdngi_full.parquet` and `roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet` with `.venv/bin/python -m sentinel2data.cli`.
 
 Use the same roads parquet and imagery root that `generate` used. The packager does not check this, and a different parquet gives raw labels that no longer match the tiles.
@@ -34,8 +36,11 @@ Run `build-zones` from `<repo>`:
   --output-dir <data-dir>/<zones folder> \
   --allocation src/sentinel2data/configs/allocation.csv \
   --overture <data-dir>/overture_dense.parquet \
+  --buildings <data-dir>/overture_buildings.gpkg \
   --zone <zone filename stem>
 ```
+
+Each zone's **Buildings** layer is clipped from the `--buildings` cache. Without `--buildings`, or for a zone the cache has no buildings for, the layer is empty and the command prints a warning. The build still succeeds.
 
 Each version's **Reference roads (all classes)** layer comes from the full road layers that the detector config names under `reference` (`cdngi_full.parquet` and `overture_full.parquet`). Pass `--detector-config <file>` to use another config. If a full layer is missing, the command prints a warning and builds the layer from the dense one, with no class left out but without the classes the dense file never had.
 
@@ -76,6 +81,23 @@ The command prints `Built <code>/<folder>/<zone> -> <path> (road label base <lab
 The `label_base` file starts as `overture` for a zone whose name ends in `_Urban`, and `cdngi` otherwise. Both versions take their tiles from the baseline. A `--zone` name with no zone COG stops the command before it builds anything. A flat `<zone>.gpkg` or `<zone>_overture.gpkg` left by a package from before the road label base choice is deleted, once the check below passes.
 
 A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-a-detector) shows.
+
+
+## Fill the buildings cache
+
+The buildings cache is one GeoPackage of Overture buildings for every zone, layer `overture_buildings` in EPSG:3857. Ask kelviy for the file. To build it yourself, run `fetch-buildings` from `<repo>`:
+
+```sh
+.venv/bin/python -m sentinel2data.cli fetch-buildings \
+  --dataset-dir <data-dir>/<baseline dataset> \
+  --out <data-dir>/overture_buildings.gpkg
+```
+
+The command reads the public Overture release on S3 with no credentials, by default the latest one. Pass `--release <release>` to pick another. It fetches the buildings over each zone's kept tiles, one zone at a time, and appends them to the file. Pass `--zone <zone filename stem>` to fetch only some zones.
+
+A zone already in the file is skipped, so if the run stops, run the same command again and it carries on. To fetch every zone again, for example from a newer release, delete the file first. The first run also writes `overture_buildings_extents_<release>.json` next to the file, which lists the release's files that cover South Africa, so later runs skip that step.
+
+Buildings are for review only. They never go into the dataset ([ADR 0006](../adr/0006-overture-buildings-are-review-context-only.md)).
 
 ## Rebuild safely
 

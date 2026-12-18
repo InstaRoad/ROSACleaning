@@ -28,6 +28,7 @@ The package holds two versions of the zone, one per road label base: in `cdngi/`
 | `<zone>.qgs` | The QGIS project. Open this file. |
 | `label_base` | `cdngi` or `overture`, the version you clean and the one that is published. |
 | `<zone>_s2_rgbnir.tif` | The zone's Sentinel-2 red, green, blue and near-infrared bands, each contrast-enhanced for viewing. |
+| `<zone>_buildings.gpkg` | Overture buildings clipped to the zone, shared by both versions. |
 | `<label_base>/<zone>.gpkg` | The version's zone GeoPackage. It holds the layers `raw_labels`, `labels`, `tiles`, `flags` and `detector_runs`, and the tables `label_reasons`, `added_road_classes` and `package_metadata`. The review queue adds `flag_deletions`, `review_position`, `proposal_rows` and `connector_vertices` the first time it writes. |
 | `<label_base>/<zone>_reference.gpkg` | The reference source's roads clipped to the zone, with `road_class`: Overture in `cdngi/`, CDNGI in `overture/`. |
 
@@ -41,6 +42,7 @@ The project shows these layers, from top to bottom:
 - **Reference roads**: the reference source, the one that is not your road label base, read-only.
 - **Reference roads (all classes)**: the same reference source with every road class, tracks and footpaths included, read-only and hidden when the project opens.
 - **Tiles**: kept tiles outlined in cyan. You edit only inside kept tiles.
+- **Buildings**: Overture buildings with a light orange fill, read-only and hidden when the project opens. Turn them on to judge whether a faint line leads to houses. Snapping never uses them.
 - **Sentinel-2 RGB** and **Sentinel-2 false colour**: hidden when the project opens.
 - **NGI aerial**: the reference imagery, loaded from the web.
 

@@ -12,6 +12,7 @@ Follow this page when a detector, the packager or the package format has changed
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
 - The annotator's old zones, for example the folder they handed back. A zone can be a package from before the road label base choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `label_base` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
 - A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file. Its `reference` section names the full CDNGI and Overture road layers, which also give each version its **Reference roads (all classes)** layer. If a full layer is missing, the command warns and uses the dense one, which lacks the excluded classes.
+- The buildings cache, as in [Change a detector or the packager](change-detector-or-packager.md#build-zones). Pass it with `--buildings`. Without it, each zone gets an empty **Buildings** layer and the command prints a warning.
 - A folder for the result that does not hold any of the annotator's zones yet, unless you [resume a run](#fix-and-resume). If it holds any and you did not pass `--resume`, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
 
 Close every old zone in QGIS first. The command refuses a zone whose GeoPackage has a `-wal` file.
@@ -30,7 +31,8 @@ Run `migrate-zones` from `<repo>`:
   --dataset-dir <data-dir>/<baseline dataset> \
   --allocation src/sentinel2data/configs/allocation.csv \
   --overture <data-dir>/overture_dense.parquet \
-  --detector-config <data-dir>/detectors.yaml
+  --detector-config <data-dir>/detectors.yaml \
+  --buildings <data-dir>/overture_buildings.gpkg
 ```
 
 The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. It never asks a question, so it can run unattended. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default road label base.

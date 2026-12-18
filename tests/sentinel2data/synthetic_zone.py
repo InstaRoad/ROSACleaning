@@ -17,6 +17,8 @@
 full road layer for the ``reference`` and ``invalid_car_reference_road``
 detectors, in the schema of the full layer ``roads --all-classes`` writes.
 Tests build their own, in train zone pixels, next to the zone's labels.
+``write_buildings_cache(path, buildings)`` writes a buildings cache in the
+schema ``fetch-buildings`` fills.
 
 The train zone is ``TILE_SIZE`` px tiles in a 2x2 grid, plus a partial
 ``EDGE_STRIP`` px strip on the east and south edges that the tiler drops. In
@@ -68,7 +70,8 @@ import geopandas as gpd
 import numpy as np
 import rasterio
 from rasterio.transform import from_origin
-from shapely.geometry import LineString
+import pyogrio
+from shapely.geometry import LineString, Polygon
 
 from sentinel2data.generator.config import (
     CDNGI_ROAD_CLASSIFICATION,
@@ -335,4 +338,28 @@ def write_cdngi_full(path, roads):
     columns = ["data_source", "road_class", "scale_class", "buffer", "surface", "geometry"]
     frame = gpd.GeoDataFrame(rows, columns=columns, geometry="geometry", crs=CRS)
     frame.to_crs(WGS84).to_parquet(path, write_covering_bbox=True)
+    return path
+
+
+def train_polygon(pixels) -> Polygon:
+    """A Polygon in zone CRS metres from train zone pixels ``[(col, row), ...]``."""
+    return Polygon(train_pixels(pixels).coords)
+
+
+def write_buildings_cache(path, buildings, *, zone=TRAIN_ZONE):
+    """Write ``buildings``, ``[(id, Polygon in zone CRS metres)]``, as the
+    ``overture_buildings`` layer of a GeoPackage in EPSG:3857, with the
+    fields ``fetch-buildings`` writes, each tagged with ``zone``."""
+    rows = [
+        {
+            "id": building_id, "zone": zone, "urbanisation": zone.rsplit("_", 1)[-1], "source": "OpenStreetMap",
+            "subtype": "residential", "class": "house", "height": 6.5, "num_floors": 2, "release": "2026-11-18.0",
+            "geometry": g,
+        }
+        for building_id, g in buildings
+    ]
+    frame = gpd.GeoDataFrame(rows, geometry="geometry", crs=CRS).to_crs("EPSG:3857")
+    pyogrio.write_dataframe(
+        frame, path, layer="overture_buildings", driver="GPKG", geometry_type="MultiPolygon", promote_to_multi=True,
+    )
     return path

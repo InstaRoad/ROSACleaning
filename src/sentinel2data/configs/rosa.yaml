@@ -28,3 +28,15 @@ norm-stats:
 summary:
   dataset_dir: /Volumes/FILES/ROSADataset
   out: null                        # default: <dataset_dir>/dataset_summary.yaml
+
+# Overture buildings for review context (ADR 0006). fetch-buildings fills the
+# cache; build-zones and migrate-zones clip each zone's buildings from it.
+fetch-buildings:
+  dataset_dir: /Volumes/FILES/ROSADataset
+  out: /Volumes/MacOSFiles/RoadVectorData/overture_buildings.gpkg
+
+build-zones:
+  buildings: /Volumes/MacOSFiles/RoadVectorData/overture_buildings.gpkg
+
+migrate-zones:
+  buildings: /Volumes/MacOSFiles/RoadVectorData/overture_buildings.gpkg

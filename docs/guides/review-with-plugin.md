@@ -393,6 +393,8 @@ To copy one or more reference roads into **Labels**:
 
 Copying goes straight through the review service, so the panel saves your unsaved hand edits first and reloads **Labels** afterwards without moving the map. Never copy-paste or trace reference roads by hand outside the panel, because that drops the `data_source` attribution and copy log.
 
+**Buildings** is hidden at start. Turn it on in the **Layers** panel to see Overture buildings under the labels. A row of houses along a faint line is good evidence of a road. The layer is read-only, snapping never uses it, and it stays on or off when you switch view. Buildings are only for looking. Never draw a label from them.
+
 !!! note "Screenshot: the Edit roads buttons, and a road cut in two with one piece picked"
 
 ## Saving and undo

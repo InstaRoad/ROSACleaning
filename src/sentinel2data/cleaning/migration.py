@@ -366,7 +366,8 @@ def _v4_to_v5(package: OldPackage) -> StepResult:
     within its tile, on the zone grid.
 
     Version 5's new layers come with the rebuild: the all-classes reference
-    roads are written fresh next to the zone GeoPackage, the chips are named
+    roads are written fresh next to the zone GeoPackage, the buildings are
+    clipped from the buildings cache into the zone folder, the chips are named
     from their place on the grid, the reasons list ``reclassified``, the
     added-road classes list the small class first, and the category pass
     starts not done."""

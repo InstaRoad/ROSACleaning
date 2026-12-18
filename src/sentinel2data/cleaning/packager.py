@@ -44,6 +44,7 @@ import shapely
 import yaml
 from rasterio.enums import Resampling
 
+from sentinel2data.cleaning.buildings import write_zone_buildings, zone_buildings
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
     CATEGORY_PASS_FIELDS,
@@ -178,6 +179,10 @@ class ZoneFolder:
     def label_base_file(self) -> Path:
         return self.root / "label_base"
 
+    @property
+    def buildings(self) -> Path:
+        return self.root / f"{self.zone_filename}_buildings.gpkg"
+
     def version(self, label_base: str) -> ZoneVersion:
         return ZoneVersion(self.root, self.zone_filename, label_base)
 
@@ -276,7 +281,7 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
     packager wrote from the zone COG on the same grid, so they match what
     packaging puts in the project.
     """
-    for path in (*(p for v in folder.versions for p in (v.gpkg, v.reference)), folder.s2_imagery):
+    for path in (*(p for v in folder.versions for p in (v.gpkg, v.reference)), folder.buildings, folder.s2_imagery):
         if not path.is_file():
             raise ZoneProjectIncomplete(folder.root, path)
     active = folder.active
@@ -298,7 +303,8 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
 def _write_project(folder: ZoneFolder, active: ZoneVersion, crs, extent):
     fields = pyogrio.read_info(active.gpkg, layer=RAW_LABELS_LAYER)["fields"]
     write_zone_project(
-        folder.project, gpkg=active.gpkg, reference=active.reference, s2_imagery=folder.s2_imagery,
+        folder.project, gpkg=active.gpkg, reference=active.reference, buildings=folder.buildings,
+        s2_imagery=folder.s2_imagery,
         crs=crs, extent=extent, road_columns=[c for c in fields if c not in ("raw_id", "geometry")],
     )
 
@@ -635,14 +641,16 @@ class LabelBaseSource:
 
 def package_zone(
     zone: ZoneInputs, *, roads_path, overture_path, all_classes_roads: Mapping[str, Path], dataset_dir, output_dir,
-    overwrite=False, label_base=None,
+    overwrite=False, label_base=None, buildings: Path | None = None,
 ) -> ZoneFolder:
     """Write one zone's folder: both versions, the imagery, the ``label_base``
     file and the project. ``roads_path`` is the CDNGI road layer the baseline
     was generated from and ``overture_path`` the Overture one, both dense.
     ``all_classes_roads`` maps each road label base to its layer with every
     class (see ``all_classes_road_layers``). ``label_base`` is the active one,
-    by default ``default_label_base``.
+    by default ``default_label_base``. ``buildings`` is the buildings cache
+    the zone's buildings are clipped from; with none, or none of its buildings
+    in the zone, the zone gets an empty buildings layer and a warning.
 
     Refuses (``ZoneHasCleaningWork``) to replace a zone GeoPackage that holds
     cleaning work unless ``overwrite``, which first moves the old file aside
@@ -691,6 +699,7 @@ def package_zone(
     folder.flat_gpkg.unlink(missing_ok=True)
     (folder.root / f"{zone.zone_filename}_overture.gpkg").unlink(missing_ok=True)
 
+    write_zone_buildings(zone_buildings(buildings, zone.cog_path, zone.zone_filename), folder.buildings)
     write_s2_imagery(zone.cog_path, folder.s2_imagery)
     folder.write_label_base(label_base or default_label_base(zone.zone_filename))
     with rasterio.open(zone.cog_path) as src:
