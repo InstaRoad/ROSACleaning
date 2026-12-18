@@ -36,6 +36,7 @@ from sentinel2data.cleaning.contract import (
     REVIEW_POSITION_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
+    ScaleClass,
     added_road_class,
     is_reviewed,
     parse_raw_ids,
@@ -43,7 +44,7 @@ from sentinel2data.cleaning.contract import (
     reference_of,
 )
 from sentinel2data.cleaning.detect import reference_path
-from sentinel2data.cleaning.packager import package_label_base
+from sentinel2data.cleaning.packager import categories_done, package_label_base
 from sentinel2data.cleaning.review_tables import ensure_review_tables
 
 # Flag types whose Apply fix deletes label rows, with the flag type as the
@@ -317,13 +318,15 @@ def _snapshot(gpkg, flags, chip_order: str = DEFAULT_CHIP_ORDER) -> Snapshot:
     flag_items, chip_items = _all_items_and_chips(gpkg, flags, chip_order=chip_order)
     positions = _read_positions(gpkg)
     flag_fid = positions.get(FLAGS_LAYER)
+    with closing(sqlite3.connect(gpkg)) as con:
+        done = categories_done(con)
     return Snapshot(
         items=tuple(flag_items),
         chips=tuple(chip_items),
         hidden=frozenset(hidden_detectors(gpkg)),
         position=None if flag_fid is None else (FLAGS_LAYER, flag_fid),
         chip_position=positions.get(CHIPS_LAYER),
-        categories_done=categories_done(gpkg),
+        categories_done=done,
     )
 
 
@@ -1479,7 +1482,7 @@ class NotARoad(Exception):
 def reclassify(
     gpkg,
     fids,
-    scale: str,
+    scale: ScaleClass,
     *,
     annotator: str,
     record: review_history.Recording | None = None,
@@ -1536,13 +1539,6 @@ def reclassify(
             )
             changed.append(fid)
     return tuple(changed)
-
-
-def categories_done(gpkg) -> bool:
-    """Whether the category pass of this zone version is done."""
-    with closing(sqlite3.connect(gpkg)) as con:
-        row = con.execute(f'SELECT done FROM "{CATEGORY_PASS_LAYER}" LIMIT 1').fetchone()
-    return bool(row and row[0])
 
 
 def set_categories_done(

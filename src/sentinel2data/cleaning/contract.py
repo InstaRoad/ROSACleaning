@@ -1,5 +1,7 @@
 """The zone GeoPackage contract shared by the packager, detectors, review core
 and assembler (see the KEL-5 spec and ``GLOSSARY.md``)."""
+from typing import Literal, get_args
+
 import pandas as pd
 
 from sentinel2data.generator.config import (
@@ -56,6 +58,14 @@ CHIP_FIELDS = {
 }
 
 
+def chip_place(tile_row, tile_col, index):
+    """``(grid_row, grid_col)`` of chip ``index`` (0-based, from the north-west
+    chip, row by row) of the tile at ``tile_row``, ``tile_col``. Takes ints or
+    numpy arrays."""
+    chip_row, chip_col = divmod(index, CHIP_COLUMNS)
+    return tile_row * CHIP_ROWS + chip_row, tile_col * CHIP_COLUMNS + chip_col
+
+
 def chip_name(grid_row: int, grid_col: int) -> str:
     """A chip's chess-board name, such as ``K17``: its column in spreadsheet
     letters (A..Z, AA, AB..) from the west, then its row number from 1 at the
@@ -83,9 +93,14 @@ def default_label_base(zone_filename: str) -> str:
     it maps the roads better, CDNGI otherwise."""
     return "overture" if zone_filename.endswith("_Urban") else "cdngi"
 
+# A road's scale, the same scheme for every source, largest first. The QGIS
+# plugin cannot import this module; a test pins its copies to this tuple.
+ScaleClass = Literal["large", "medium", "small"]
+SCALE_CLASSES: tuple[ScaleClass, ...] = get_args(ScaleClass)
+
 # The road attribute columns raw labels carry, those of the road layers the
-# ``roads`` command writes. ``scale_class`` is the road's scale: large, medium
-# or small, the same scheme for every source.
+# ``roads`` command writes. ``scale_class`` is the road's scale, one of
+# ``SCALE_CLASSES``.
 ROAD_FIELDS = {
     "data_source": "string", "road_class": "string", "scale_class": "string", "buffer": "float64",
     "surface": "string",
@@ -227,13 +242,13 @@ def added_road_classes(label_base: str) -> list[tuple[str, str, float]]:
     return [(c, scale[c], buffer[c]) for c in ADDED_ROAD_CLASSES[label_base]]
 
 
-def added_road_class(label_base: str, scale_class: str) -> tuple[str, str, float]:
+def added_road_class(label_base: str, scale_class: ScaleClass) -> tuple[str, str, float]:
     """``(road_class, scale_class, buffer)`` of the added-road class of a
-    ``label_base`` version with scale ``scale_class``: large, medium or small."""
+    ``label_base`` version with scale ``scale_class``."""
     for triplet in added_road_classes(label_base):
         if triplet[1] == scale_class:
             return triplet
-    raise ValueError(f"scale must be one of large, medium, small, got {scale_class!r}")
+    raise ValueError(f"scale must be one of {', '.join(SCALE_CLASSES)}, got {scale_class!r}")
 
 
 def reference_label_class(

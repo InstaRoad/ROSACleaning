@@ -71,6 +71,7 @@ from sentinel2data.cleaning.contract import (
     TILES_LAYER,
     added_road_classes,
     chip_name,
+    chip_place,
     default_label_base,
     is_pending_detector_output,
     is_reviewed,
@@ -412,11 +413,11 @@ def chip_grid(tiles: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
         return gpd.GeoDataFrame(_empty_table(CHIP_FIELDS), geometry=gpd.GeoSeries([], crs=tiles.crs))
     tile_fids, grid_rows, grid_cols, geometries = [], [], [], []
     for tile_fid, tile in kept.iterrows():
-        for number, box in enumerate(chip_boxes(tile.geometry.bounds)):
-            chip_row, chip_col = divmod(number, CHIP_COLUMNS)
+        for index, box in enumerate(chip_boxes(tile.geometry.bounds)):
+            grid_row, grid_col = chip_place(int(tile["row"]), int(tile["col"]), index)
             tile_fids.append(int(tile_fid))
-            grid_rows.append(int(tile["row"]) * CHIP_ROWS + chip_row)
-            grid_cols.append(int(tile["col"]) * CHIP_COLUMNS + chip_col)
+            grid_rows.append(grid_row)
+            grid_cols.append(grid_col)
             geometries.append(box)
     n = len(geometries)
     return gpd.GeoDataFrame(
@@ -552,6 +553,16 @@ def all_classes_road_layers(full: Mapping[str, Path], dense: Mapping[str, Path])
     return layers
 
 
+def categories_done(con: sqlite3.Connection) -> bool:
+    """Whether the category pass of the zone version open on ``con`` is done.
+    A package from before the category pass has no table, so not done."""
+    try:
+        row = con.execute(f'SELECT done FROM "{CATEGORY_PASS_LAYER}" LIMIT 1').fetchone()
+    except sqlite3.OperationalError:  # no such table
+        return False
+    return bool(row and row[0])
+
+
 def zone_cleaning_work(gpkg) -> list:
     """What cleaning work a zone GeoPackage holds, as short descriptions.
 
@@ -577,10 +588,7 @@ def zone_cleaning_work(gpkg) -> list:
                 if REFERENCE_COPIES_LAYER in tables
                 else 0
             )
-            # Older packages have no category pass.
-            categories_done = CATEGORY_PASS_LAYER in tables and bool(
-                con.execute(f'SELECT COUNT(*) FROM "{CATEGORY_PASS_LAYER}" WHERE done').fetchone()[0]
-            )
+            done = categories_done(con)
     except Exception as exc:  # noqa: BLE001 - any failure means "don't touch it"
         return [f"not a readable zone GeoPackage: {exc}"]
 
@@ -611,7 +619,7 @@ def zone_cleaning_work(gpkg) -> list:
         work.append("chips with an annotator")
     if copied:
         work.append(f"{copied} copied reference road(s)")
-    if categories_done:
+    if done:
         work.append("categories done")
     return work
 

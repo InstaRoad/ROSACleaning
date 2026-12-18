@@ -73,6 +73,7 @@ from sentinel2data.cleaning.contract import (
     REFERENCE_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
+    ScaleClass,
 )
 
 # CDNGI aerial imagery, as served for OpenStreetMap South Africa.
@@ -153,7 +154,7 @@ THEME_STYLES = {ROAD_CATEGORIES: {"labels": ROAD_CATEGORIES}}
 # The Road categories style of the labels: (colour, width in mm) per
 # scale_class. Large and medium roads are bold so a wrong category stands
 # out; small roads are faded. Rows that are not roads now are not drawn.
-SCALE_CLASS_LOOKS = {
+SCALE_CLASS_LOOKS: dict[ScaleClass, tuple[str, float]] = {
     "large": ("230,0,0,255", 1.6),
     "medium": ("255,140,0,255", 1.2),
     "small": ("255,255,255,120", 0.4),

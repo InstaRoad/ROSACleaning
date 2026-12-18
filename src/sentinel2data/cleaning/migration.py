@@ -73,6 +73,7 @@ from sentinel2data.cleaning.contract import (
     REFERENCE_COPIES_LAYER,
     REFERENCE_LAYER,
     TILES_LAYER,
+    chip_place,
     is_reviewed,
 )
 from sentinel2data.cleaning.detect import detect_zone, find_packaged_zones
@@ -376,11 +377,15 @@ def _v4_to_v5(package: OldPackage) -> StepResult:
     tile_at = package.tiles.set_index("tile_id")[["row", "col"]]
     chips = package.chips
     tile = tile_at.loc[chips["tile_id"]]
-    chip_row, chip_col = divmod(chips["chip"].astype(int).to_numpy() - 1, CHIP_COLUMNS)
+    grid_row, grid_col = chip_place(
+        tile["row"].astype(int).to_numpy(),
+        tile["col"].astype(int).to_numpy(),
+        chips["chip"].astype(int).to_numpy() - 1,
+    )
     package.chips = pd.DataFrame(
         {
-            "grid_row": tile["row"].astype(int).to_numpy() * CHIP_ROWS + chip_row,
-            "grid_col": tile["col"].astype(int).to_numpy() * CHIP_COLUMNS + chip_col,
+            "grid_row": grid_row,
+            "grid_col": grid_col,
             "reviewed": chips["reviewed"].to_numpy(),
             "annotator": chips["annotator"].to_numpy(),
         },
