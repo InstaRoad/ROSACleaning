@@ -34,6 +34,11 @@ CATEGORY_PASS_FIELDS = {"done": "boolean", "annotator": "string", "changed_at": 
 REFERENCE_LAYER = "reference_roads"
 REFERENCE_ALL_LAYER = "reference_roads_all"
 REFERENCE_LAYERS = (REFERENCE_LAYER, REFERENCE_ALL_LAYER)
+# The one layer of <zone>_buildings.gpkg, at the zone folder's root and shared
+# by both versions: Overture buildings clipped to the zone, review context
+# only, never shipped (ADR 0006).
+BUILDINGS_LAYER = "buildings"
+BUILDING_FIELDS = {"id": "string", "subtype": "string", "class": "string", "height": "float64"}
 
 # Each kept tile is split into CHIP_ROWS x CHIP_COLUMNS chips. A chip's
 # ``grid_row`` and ``grid_col`` count chips from the north-west corner of the
