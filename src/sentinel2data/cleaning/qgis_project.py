@@ -29,6 +29,10 @@ kept. Layers, top to bottom:
 * Tiles: read-only; kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
 * Chips: the 16 review chips of each kept tile, dashed outline, labelled with their
   chess-grid name (such as K17), green fill when reviewed. Snapping never uses it.
+* Buildings: Overture buildings clipped to the zone, from one file at the zone
+  folder's root that both versions share. Read-only, hidden at start, drawn
+  with a light fill, and never snapped to. No map theme lists it, so it keeps
+  its visibility when the review plugin switches theme.
 * Sentinel-2 RGB and Sentinel-2 false colour (NIR, red, green), two views of
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
@@ -55,6 +59,7 @@ from rosa_contract import TILE_STATUSES
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
+    BUILDINGS_LAYER,
     CHIPS_LAYER,
     FLAG_FIELDS,
     FLAG_TYPES,
@@ -156,6 +161,9 @@ SCALE_CLASS_LOOKS = {
 ROAD_CATEGORY_KEY = (
     f"if(\"status\" IN ({', '.join(repr(s) for s in ROAD_STATUSES)}), \"scale_class\", NULL)"
 )
+# Buildings: a light fill, so they show under the labels without hiding the imagery.
+BUILDING_FILL = "255,200,150,90"
+BUILDING_OUTLINE = "200,120,60,200"
 # The theme the project opens as.
 START_THEME = "NGI aerial"
 
@@ -524,12 +532,13 @@ def _relative(path, folder) -> str:
     return "./" + Path(os.path.relpath(path, folder)).as_posix()
 
 
-def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_columns):
+def write_zone_project(path, *, gpkg, reference, buildings, s2_imagery, crs, extent, road_columns):
     """Write the zone's QGIS project at ``path``.
 
     ``gpkg`` is the zone GeoPackage of the version the project opens on and
-    ``reference`` its reference roads GeoPackage; they and ``s2_imagery`` must
-    sit in or under the project's folder. ``extent`` is (xmin, ymin, xmax,
+    ``reference`` its reference roads GeoPackage, and ``buildings`` the zone's
+    buildings GeoPackage; they and ``s2_imagery`` must sit in or under the
+    project's folder. ``extent`` is (xmin, ymin, xmax,
     ymax) in ``crs``, the view the project opens on. ``road_columns`` are the
     road attribute columns of the labels layers.
     """
@@ -681,6 +690,13 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     })
     add(ml)
 
+    # Buildings: review context only, read-only and never snapped to.
+    ml = _vector_layer(layers, layer_id="buildings", name="Buildings", crs=crs, geometry="Polygon",
+                       wkb_type="MultiPolygon", read_only=True,
+                       source=f"{_relative(buildings, path.parent)}|layername={BUILDINGS_LAYER}")
+    _single(ml, lambda s, n: _fill_symbol(s, n, BUILDING_FILL, BUILDING_OUTLINE, 0.2))
+    add(ml)
+
     # Imagery
     s2_source = _relative(s2_imagery, path.parent)
     for layer_id, name, bands in (
@@ -693,7 +709,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     add(_raster_layer(layers, layer_id="ngi_aerial", name="NGI aerial", source=xyz,
                       provider="wms", crs=CRS.from_epsg(3857)))
 
-    _snapping(root, ["labels", "raw_labels"], ["reference", "reference_all", "final_preview", "chips"])
+    _snapping(root, ["labels", "raw_labels"], ["reference", "reference_all", "final_preview", "chips", "buildings"])
     _map_themes(root)
 
     lo = _el(root, "layerorder")

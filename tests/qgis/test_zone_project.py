@@ -537,7 +537,20 @@ def test_snapping_never_uses_reference_roads_or_chips(project):
     assert per_layer["Reference roads"] is False
     assert per_layer["Reference roads (all classes)"] is False
     assert per_layer["Chips"] is False
+    assert per_layer["Buildings"] is False
     assert per_layer["Labels"] is True
+
+
+def test_buildings_are_read_only_hidden_at_start_and_drawn_with_a_light_fill(project):
+    buildings = layer(project, "Buildings")
+    assert buildings.isValid() and buildings.readOnly()
+    # One file at the zone folder's root, shared by both versions.
+    assert buildings.source().startswith(f"{project.homePath()}/{project.baseName()}_buildings.gpkg")
+    assert not project.layerTreeRoot().findLayer(buildings.id()).isVisible()
+    assert sorted(f["id"] for f in buildings.getFeatures()) == ["cut", "inside"]
+    (fill,) = buildings.renderer().symbol().symbolLayers()
+    assert fill.layerType() == "SimpleFill"
+    assert fill.color().alpha() < 255
 
 
 def test_four_map_themes_each_show_the_review_layers_over_one_imagery(project):

@@ -29,6 +29,7 @@ PROJECT_LAYERS = [
     "Reference roads (all classes)",
     "Tiles",
     "Chips",
+    "Buildings",
     "Sentinel-2 RGB",
     "Sentinel-2 false colour",
     "NGI aerial",

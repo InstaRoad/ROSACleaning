@@ -281,7 +281,7 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
     packager wrote from the zone COG on the same grid, so they match what
     packaging puts in the project.
     """
-    for path in (*(p for v in folder.versions for p in (v.gpkg, v.reference)), folder.s2_imagery):
+    for path in (*(p for v in folder.versions for p in (v.gpkg, v.reference)), folder.buildings, folder.s2_imagery):
         if not path.is_file():
             raise ZoneProjectIncomplete(folder.root, path)
     active = folder.active
@@ -303,7 +303,8 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
 def _write_project(folder: ZoneFolder, active: ZoneVersion, crs, extent):
     fields = pyogrio.read_info(active.gpkg, layer=RAW_LABELS_LAYER)["fields"]
     write_zone_project(
-        folder.project, gpkg=active.gpkg, reference=active.reference, s2_imagery=folder.s2_imagery,
+        folder.project, gpkg=active.gpkg, reference=active.reference, buildings=folder.buildings,
+        s2_imagery=folder.s2_imagery,
         crs=crs, extent=extent, road_columns=[c for c in fields if c not in ("raw_id", "geometry")],
     )
 
