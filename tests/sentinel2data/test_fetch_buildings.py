@@ -6,6 +6,7 @@ from contextlib import closing
 
 import geopandas as gpd
 import pyogrio
+import rasterio
 import shapely
 
 from sentinel2data.cleaning.buildings import fetch_buildings, zone_areas
@@ -101,12 +102,21 @@ def test_a_missing_cache_is_created(tmp_path):
     assert cached_zones(tmp_path / "new.gpkg") == [TRAIN_ZONE]
 
 
-def test_a_zones_area_is_its_kept_tiles_in_wgs84(baseline):
-    tiles = gpd.read_parquet(baseline / "tile_status" / f"{TRAIN_ZONE}.parquet")
-    kept = tiles[tiles["status"] == "kept"].to_crs(4326)
+def test_a_zones_area_is_its_whole_cog_footprint_in_wgs84(
+    shared_synthetic_zone, baseline
+):
+    # Packaging clips buildings to the zone COG, dropped and edge tiles too.
+    with rasterio.open(shared_synthetic_zone.zone_path) as src:
+        footprint = (
+            gpd.GeoSeries([shapely.box(*src.bounds)], crs=src.crs)
+            .to_crs(4326)
+            .iloc[0]
+        )
 
     areas = zone_areas(baseline)
 
     assert sorted(areas) == sorted([TRAIN_ZONE, VAL_ZONE, TEST_ZONE])
-    assert areas[TRAIN_ZONE].symmetric_difference(kept.union_all()).area < 1e-12
+    # Equal but for where reprojection bends the edges.
+    gap = areas[TRAIN_ZONE].symmetric_difference(footprint).area
+    assert gap < 1e-3 * footprint.area
     assert sorted(zone_areas(baseline, [VAL_ZONE])) == [VAL_ZONE]

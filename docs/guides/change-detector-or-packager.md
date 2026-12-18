@@ -93,7 +93,7 @@ The buildings cache is one GeoPackage of Overture buildings for every zone, laye
   --out <data-dir>/overture_buildings.gpkg
 ```
 
-The command reads the public Overture release on S3 with no credentials, by default the latest one. Pass `--release <release>` to pick another. It fetches the buildings over each zone's kept tiles, one zone at a time, and appends them to the file. Pass `--zone <zone filename stem>` to fetch only some zones.
+The command reads the public Overture release on S3 with no credentials, by default the latest one. Pass `--release <release>` to pick another. It fetches the buildings over each zone's whole tile grid, the area each zone's buildings file is clipped to, one zone at a time, and appends them to the file. Pass `--zone <zone filename stem>` to fetch only some zones.
 
 A zone already in the file is skipped, so if the run stops, run the same command again and it carries on. To fetch every zone again, for example from a newer release, delete the file first. The first run also writes `overture_buildings_extents_<release>.json` next to the file, which lists the release's files that cover South Africa, so later runs skip that step.
 

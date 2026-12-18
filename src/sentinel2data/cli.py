@@ -192,7 +192,7 @@ def fetch_buildings(
     dataset_dir: Annotated[
         Path,
         typer.Option(help="Baseline dataset directory written by `generate`: its tile_status/ gives each "
-                          "zone's kept tiles"),
+                          "zone's tile grid"),
     ],
     out: Annotated[
         Path,
@@ -207,7 +207,7 @@ def fetch_buildings(
         typer.Option(help="Overture release, such as 2026-11-18.0 (default: the latest)"),
     ] = None,
 ):
-    """Fetch Overture buildings over each zone's kept tiles from the public Overture release on S3 into
+    """Fetch Overture buildings over each zone's whole tile grid from the public Overture release on S3 into
     the buildings cache that `build-zones --buildings` reads. Zones already in the cache are skipped, so an
     interrupted run resumes; delete the cache to fetch again."""
     from sentinel2data.cleaning.buildings import (

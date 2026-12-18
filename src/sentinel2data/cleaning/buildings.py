@@ -119,17 +119,17 @@ FETCHED_FIELDS = ("id", "source", "subtype", "class", "height", "num_floors")
 def zone_areas(
     dataset_dir, zones: Sequence[str] | None = None
 ) -> dict[str, shapely.Polygon]:
-    """Zone filename -> the union of its kept tiles in EPSG:4326, from the
-    baseline's tile-status tables, for ``zones`` or every zone in it. A zone
-    with no kept tile has no area."""
+    """Zone filename -> its whole tile grid in EPSG:4326, from the baseline's
+    tile-status tables, for ``zones`` or every zone in it. The grid holds
+    every tile position, dropped and edge tiles too, so it covers the zone COG
+    that packaging clips each zone's buildings to."""
     areas = {}
     for path in sorted(DatasetPaths(dataset_dir).tile_status_dir.glob("*.parquet")):
         if zones and path.stem not in zones:
             continue
         tiles = gpd.read_parquet(path)
-        kept = tiles[tiles["status"] == "kept"]
-        if not kept.empty:
-            areas[path.stem] = kept.to_crs(4326).union_all()
+        if not tiles.empty:
+            areas[path.stem] = tiles.to_crs(4326).union_all()
     return areas
 
 
