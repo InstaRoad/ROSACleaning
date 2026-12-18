@@ -1516,7 +1516,9 @@ def reclassify(
     A ``kept`` row becomes ``modified`` with reason ``reclassified``. An
     ``added`` row stays ``added`` with its reason, and a ``modified`` row keeps
     its reason, taking ``reclassified`` only if it had none. Each changed row
-    takes ``annotator``. A row already of that class is left as it is. Any
+    takes ``annotator``. A row already of that scale is left as it is, even
+    if its class is a raw class of the scale (a raw ``National Road`` pressed
+    large). Any
     ``proposed`` or ``deleted`` row, or a fid not in labels, refuses the whole
     request without writing anything.
     """
@@ -1533,7 +1535,7 @@ def reclassify(
         rows = {
             int(fid): (status, reason, current)
             for fid, status, reason, current in con.execute(
-                f'SELECT fid, status, reason, road_class FROM "{LABELS_LAYER}" '
+                f'SELECT fid, status, reason, scale_class FROM "{LABELS_LAYER}" '
                 f"WHERE fid IN ({placeholders})",
                 fids,
             )
@@ -1546,7 +1548,7 @@ def reclassify(
             raise NotARoad(not_roads)
         changed = []
         for fid, (status, reason, current) in rows.items():
-            if current == road_class:
+            if current == scale_class:
                 continue
             if status == "kept":
                 status, reason = "modified", "reclassified"

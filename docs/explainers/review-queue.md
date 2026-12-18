@@ -36,7 +36,7 @@ Before the chip sweep, the annotator checks every road's class across the zone. 
 
 - **The status depends on the row.** A `kept` row becomes `modified` with reason `reclassified`. An `added` row stays `added` and keeps its reason, so it still says where it came from. A `modified` row keeps its reason and takes `reclassified` only if it had none. Every changed row takes the annotator.
 - **Only roads.** A `proposed` or `deleted` row, or a fid not in `labels`, refuses the whole request with nothing written. `NotARoad` names each row and its status.
-- **A row already of that class is left alone.** It is not stamped, and a request that changes nothing adds no undo step.
+- **A row already of that scale is left alone,** whatever its class. It is not stamped, and a request that changes nothing adds no undo step.
 - **One request, one transaction.** Several fids, such as every piece of a long road, change together and undo together.
 - **Raw labels keep the source's class.** The comparison with the baseline still shows the change.
 - **"Categories done" is one row per zone version.** The packager writes `category_pass` with `done = False`. `set_categories_done` sets or clears `done` and stamps `annotator` and `changed_at` (ISO 8601, UTC). Setting it to what it already is writes nothing. `Snapshot.categories_done` reads it, and `Progress` carries it. A set pass counts as cleaning work, so `build-zones` refuses to overwrite it.

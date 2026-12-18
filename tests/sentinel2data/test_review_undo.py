@@ -477,6 +477,20 @@ def test_a_write_that_changes_nothing_adds_no_step(zone, service):
     assert ask(zone, "state", service)["state"]["undo"] is None
 
 
+def test_a_reclassify_that_changes_nothing_adds_no_step(zone, service):
+    ask(zone, "set_categories_done", service, done=True, annotator="Thandi")
+    labels = pyogrio.read_dataframe(zone, layer="labels", fid_as_index=True)
+    street = int(labels.index[labels["road_class"] == "Street"][0])
+
+    answer = ask(
+        zone, "reclassify", service, fids=[street], scale="small", annotator="Thandi"
+    )
+
+    assert answer["reclassified"] == []
+    assert answer["state"]["undo"] == "categories done"
+    assert ask(zone, "undo", service)["state"]["undo"] is None
+
+
 def test_another_geopackage_or_a_restart_clears_the_history(zone, service, tmp_path):
     stub = flag_of_type(zone, "stub").fid
     ask(zone, "apply_fix", service, fid=stub, annotator="Thandi")

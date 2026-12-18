@@ -199,6 +199,23 @@ def test_a_road_already_of_the_class_is_left_as_it_is(zone):
     assert answer["state"]["undo"] is None
 
 
+def test_a_road_already_of_the_scale_is_left_as_it_is_whatever_its_class(zone):
+    # A raw class of the large scale that is not the added large class.
+    fid = kept_fid_not_of_class(zone, "Main Road")
+    update(
+        zone,
+        "UPDATE labels SET road_class = 'National Road', scale_class = 'large' "
+        "WHERE fid = ?",
+        fid,
+    )
+    before = label(zone, fid)
+
+    answer = ask(zone, "reclassify", fids=[fid], scale="large", annotator="Thandi")
+
+    assert answer["reclassified"] == []
+    assert label(zone, fid) == before
+
+
 def test_categories_done_is_reported_in_progress_and_can_be_cleared(zone):
     assert ask(zone, "state")["state"]["progress"]["categories_done"] is False
 

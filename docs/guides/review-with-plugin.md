@@ -209,7 +209,7 @@ Do the category pass once per zone, before the chip sweep. Every road's class se
     | CDNGI | Main Road, 8 m | Other Road, 5 m | Street, 4 m |
     | Overture | primary, 8 m | unclassified, 5 m | residential, 4 m |
 
-    A `kept` road becomes `modified` with reason `reclassified`. An `added` road stays `added` with its reason, and a `modified` road keeps its reason. A road already of that class is left as it is. **Raw labels** keeps the source's class. One key press is one step for `Z`.
+    A `kept` road becomes `modified` with reason `reclassified`. An `added` road stays `added` with its reason, and a `modified` road keeps its reason. A road already of that scale is left as it is, even if its class is a raw class of that scale. **Raw labels** keeps the source's class. One key press is one step for `Z`.
 5. When the whole zone is checked, click **Categories done**. Progress in the **Chips** section shows `Categories done`. Click **Clear categories done** to go back to the pass.
 
 Each road label base keeps its own **Categories done**: switching base shows the other version's pass. If you start the chip sweep with `[`, `]` or `H` before categories are done, the status bar warns you once. The sweep goes on.
