@@ -18,7 +18,7 @@ You need the full data, not only a zone package. The [Data Description](../guide
 
 `build-zones` also reads the buildings cache, `<data-dir>/overture_buildings.gpkg`, for each zone's **Buildings** layer. See [Fill the buildings cache](#fill-the-buildings-cache).
 
-`build-zones`, and the `reference` and `invalid_car_reference_road` detectors, also read the two full layers, `<data-dir>/cdngi_full.parquet` and `<data-dir>/overture_full.parquet`, The packager falls back to the dense layers with a warning when they are missing; the detectors need them unless you disable both. To build them, run `roads --cdngi <data-dir>/<cdngi> --all-classes --out <data-dir>/cdngi_full.parquet` and `roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet` with `.venv/bin/python -m sentinel2data.cli`.
+`build-zones`, and the `reference` and `invalid_car_reference_road` detectors, also read the two full layers, `<data-dir>/cdngi_full.parquet` and `<data-dir>/overture_full.parquet`. The packager falls back to the dense layers with a warning when they are missing. The detectors need them unless you disable both. To build them, run `roads --cdngi <data-dir>/<cdngi> --all-classes --out <data-dir>/cdngi_full.parquet` and `roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet` with `.venv/bin/python -m sentinel2data.cli`.
 
 Use the same roads parquet and imagery root that `generate` used. The packager does not check this, and a different parquet gives raw labels that no longer match the tiles.
 

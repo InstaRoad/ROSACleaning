@@ -16,7 +16,7 @@ Each kept tile has 16 chips, and the flag list follows the same order as the ann
 4. **Give its extent.** Each flag item carries a map extent: the flag's bounds grown by `FLAG_MARGIN_M`, 50 m, on every side. Each chip item carries the chip's own bounds.
 5. **Act on a flag.** Apply fix or Reject changes the labels and marks the flag reviewed. Mark reviewed changes only the flag. Undo fix restores the label changes from the logs. The write records the annotator. [The fix preview](#the-fix-preview) shows the affected rows.
 6. **Move through the list.** `go_previous_flag` and `go_next_flag` step through the filtered list. `select_flag` stores the selected flag. Direct search can select any flag in the zone. After an action, the service calls `go_past` to select the next unreviewed flag, or falls back to the first unreviewed flag. An action sent with `stay` keeps the flag selected even if a filter excludes it.
-7. **Step through and review chips.** `go_previous_chip`, `go_next_chip` and `go_to_chip` store a chip position independently of the flag position. `go_to_chip` takes a chip fid. The service also takes a chip name such as `K17` and looks it up with `chip_named`. Without a stored position, the current chip is the first unreviewed chip or the first chip when all are reviewed.
+7. **Step through and review chips.** `go_previous_chip`, `go_next_chip` and `go_to_chip` store a chip position independently of the flag position. `go_to_chip` takes a chip fid or, through the service, a chip name such as `K17`. Without a stored position, the current chip is the first unreviewed chip or the first chip when all are reviewed.
 8. **Report progress.** `progress` counts reviewed chips out of all chips and reviewed flags out of flags from visible detectors. The chip count is the headline number. It also says whether the [category pass](#the-category-pass) is done.
 
 ## Chips and flag assignment
@@ -32,14 +32,14 @@ Each kept tile has 16 polygon rows in `chips`. Each row holds its place on the z
 
 ## The category pass
 
-Before the chip sweep, the annotator checks every road's class across the zone. `reclassify` takes label fids and a scale, `large`, `medium` or `small`, and gives each row the road label base's added-road class of that scale from `added_road_class`: Main Road, Other Road or Street on CDNGI, primary, unclassified or residential on Overture. `scale_class` and `buffer` come with the class, so the mask width follows.
+Before the chip sweep, the annotator checks every road's class across the zone. `reclassify` takes label fids and a scale, `large`, `medium` or `small`, and gives each row the road label base's added-road class of that scale. `scale_class` and `buffer` come with the class, so the mask width follows.
 
 - **The status depends on the row.** A `kept` row becomes `modified` with reason `reclassified`. An `added` row stays `added` and keeps its reason, so it still says where it came from. A `modified` row keeps its reason and takes `reclassified` only if it had none. Every changed row takes the annotator.
 - **Only roads.** A `proposed` or `deleted` row, or a fid not in `labels`, refuses the whole request with nothing written. `NotARoad` names each row and its status.
 - **A row already of that scale is left alone,** whatever its class. It is not stamped, and a request that changes nothing adds no undo step.
 - **One request, one transaction.** Several fids, such as every piece of a long road, change together and undo together.
 - **Raw labels keep the source's class.** The comparison with the baseline still shows the change.
-- **"Categories done" is one row per zone version.** The packager writes `category_pass` with `done = False`. `set_categories_done` sets or clears `done` and stamps `annotator` and `changed_at` (ISO 8601, UTC). Setting it to what it already is writes nothing. `Snapshot.categories_done` reads it, and `Progress` carries it. A set pass counts as cleaning work, so `build-zones` refuses to overwrite it.
+- **"Categories done" is one row per zone version.** The packager writes `category_pass` with `done = False`. `set_categories_done` sets or clears it with the annotator and time, and `progress` reports it. A set pass counts as cleaning work, so `build-zones` refuses to overwrite it.
 
 ## Which rows Apply fix deletes
 
@@ -173,7 +173,7 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - `cleaning/review.py`, `current_item`, `go_previous_flag`, `go_next_flag`, `select_flag`, `go_past`, `stay_on`, `current_chip`, `go_previous_chip`, `go_next_chip`, `go_to_chip`, `chip_named`, `_store_position`: flag and chip positions, stored in `review_position`.
 - `cleaning/review.py`, `snapshot`, `Snapshot`: one read of the zone, from which the flag list, chips, current items and progress come. The single-purpose functions each take their own snapshot.
 - `cleaning/review.py`, `progress`, `Progress`: reviewed chips out of chips, reviewed flags out of queued flags, and whether categories are done.
-- `cleaning/review.py`, `reclassify`, `NotARoad`, `categories_done`, `set_categories_done`: the category pass.
+- `cleaning/review.py`, `reclassify`, `NotARoad`, `set_categories_done`, and `cleaning/packager.py`, `categories_done`: the category pass.
 - `cleaning/review.py`, `apply_fix`, `reject`, `set_reviewed`, `undo_fix`, `_mark`: the four actions on a flag.
 - `cleaning/review.py`, `flag_roads`: labels fids belonging to a flag.
 - `cleaning/review.py`, `_rows_to_delete`, `DELETING_FLAG_TYPES`: the deletion rule.
