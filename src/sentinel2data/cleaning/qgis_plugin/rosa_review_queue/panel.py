@@ -1188,7 +1188,8 @@ class ReviewPanel(QDockWidget):
         ):
             return
         self._categories_warned.add(self.zone.gpkg)
-        self._say(CATEGORIES_WARNING, error=True)
+        # After the chip action's own message, so the annotator still sees it.
+        self._say(f"{self.status.text} {CATEGORIES_WARNING}".strip(), error=True)
 
     def reclassify(self, scale: str):
         """Make the roads picked or selected on Labels the road label base's

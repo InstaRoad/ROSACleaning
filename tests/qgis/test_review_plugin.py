@@ -907,7 +907,8 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
     # ] steps forward and [ steps back through the service, zooming and outlining.
     press(Qt.Key.Key_BracketRight)
     assert panel.state["chip"]["chip"] == "B1"
-    assert panel.status.text == f"Chip B1 of tile {tile_id}."
+    # The chip message leads; a warning that categories are not done follows.
+    assert panel.status.text.startswith(f"Chip B1 of tile {tile_id}.")
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
     assert canvas.extent().contains(QgsRectangle(*panel.state["chip"]["extent"]))
     press(Qt.Key.Key_BracketLeft)
@@ -1176,9 +1177,9 @@ def test_switching_the_label_base_repoints_every_zone_layer_with_its_style_and_r
     assert [
         f["road_class"] for f in project.mapLayer(config["Layer"]).getFeatures()
     ] == [
+        "residential",
         "unclassified",
         "primary",
-        "residential",
     ]
 
 
@@ -2958,6 +2959,7 @@ def test_wheel_over_closed_dropdowns_scrolls_panel_and_keeps_open_and_keyboard(
 def test_each_section_has_a_help_popover_that_a_second_click_closes(panel, qgis_app):
     assert tuple(panel.help_buttons) == (
         "Zone",
+        "Categories",
         "Chips",
         "Flags",
         "Selected flag",
@@ -3946,6 +3948,7 @@ def test_the_chip_sweep_warns_once_until_categories_are_done(panel, zone, qgis_a
     # A warning, not a block: the sweep moved on.
     assert panel.state["chip"]["fid"] != first
     assert "category pass" in panel.status.text
+    assert panel.status.text.startswith("Chip ")
     press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
     assert "category pass" not in panel.status.text
 
