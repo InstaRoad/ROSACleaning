@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Package version**:
-The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields. Version 5 adds the reference roads (all classes) layer to each version's reference file, names the reference layer of each copied reference road, replaces each chip's number within its tile with its chip name and its `grid_row` and `grid_col`, adds the `reclassified` reason and the `category_pass` table, and lists the small class first among the added-road classes.
+The format version a zone package records in its `package_metadata` table. Version 2 is the first that records one, so a package without the table is version 1. Version 3 revised the reasons and renamed the reference-source flag types. A version-3 GeoPackage also records its road label base, under the old name `basemap`; one that doesn't is from before the road label base choice, when each zone held one flat GeoPackage of CDNGI raw labels. Version 4 renames the zone folder's `basemap` file and the metadata column to `label_base`, replaces flag `decision` with `reviewed`, moves chips into the zone GeoPackage and drops tile review fields. Version 5 adds the reference roads (all classes) layer to each version's reference file, names the reference layer of each copied reference road, replaces each chip's number within its tile with its chip name and its `grid_row` and `grid_col`, adds the `reclassified` reason and the `category_pass` table, lists the small class first among the added-road classes, and adds the zone folder's buildings file.
 _Avoid_: Schema version, dataset version
 
 **Reference imagery**:
@@ -220,7 +220,7 @@ The written rules annotators follow to judge what counts as a defect and how to 
 _Avoid_: Guidelines, rules, SOP
 
 **Zone package**:
-The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-2 RGB, its `label_base` file and one version per road label base, each a zone GeoPackage and its reference roads. Hand-back returns the whole folder.
+The folder an annotator opens to clean one zone: its QGIS project, its Sentinel-2 RGB, its `label_base` file, its buildings and one version per road label base, each a zone GeoPackage and its reference roads. The buildings are Overture buildings clipped to the zone, in one file both versions share, shown for context and never shipped (ADR 0006). Hand-back returns the whole folder.
 _Avoid_: Zone bundle, workspace
 
 **Cleaning work**:
