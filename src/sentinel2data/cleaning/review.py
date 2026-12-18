@@ -44,6 +44,7 @@ from sentinel2data.cleaning.contract import (
 )
 from sentinel2data.cleaning.detect import reference_path
 from sentinel2data.cleaning.packager import package_label_base
+from sentinel2data.cleaning.review_tables import ensure_review_tables
 
 # Flag types whose Apply fix deletes label rows, with the flag type as the
 # rows' reason.
@@ -1303,32 +1304,6 @@ def _clear_position(con, layer: str = FLAGS_LAYER):
     con.execute(
         f'DELETE FROM "{REVIEW_POSITION_LAYER}" WHERE layer = ?', (layer,)
     )
-
-
-def ensure_review_tables(con):
-    """Create the review core's own tables, registered as GeoPackage
-    attribute tables so GDAL and QGIS list them, if they are missing."""
-    tables = {
-        # One row per label row a flag's Apply fix deleted, with what it was.
-        FLAG_DELETIONS_LAYER: "flag_fid INTEGER NOT NULL, label_fid INTEGER NOT NULL, "
-        "status TEXT, reason TEXT, annotator TEXT",
-        # At most one row per layer (flags, chips): the item the annotator moved to.
-        REVIEW_POSITION_LAYER: "layer TEXT NOT NULL, item_fid INTEGER NOT NULL",
-        # One row per reference road copied into labels through the panel, with
-        # the reference layer it came from: fids are per layer.
-        REFERENCE_COPIES_LAYER: "label_fid INTEGER NOT NULL, reference_layer TEXT NOT NULL, "
-        "reference_fid INTEGER NOT NULL, annotator TEXT",
-    }
-    for name, columns in (tables | proposals.TABLES).items():
-        con.execute(
-            f'CREATE TABLE IF NOT EXISTS "{name}" '
-            f"(fid INTEGER PRIMARY KEY AUTOINCREMENT, {columns})"
-        )
-        con.execute(
-            "INSERT OR IGNORE INTO gpkg_contents (table_name, data_type, identifier) "
-            "VALUES (?, 'attributes', ?)",
-            (name, name),
-        )
 
 
 def _read_flags(gpkg, **kwargs):

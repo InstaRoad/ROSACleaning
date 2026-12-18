@@ -253,6 +253,15 @@ def tables(zone) -> set[str]:
         return {n for (n,) in con.execute("SELECT name FROM sqlite_master")}
 
 
+def drop_review_tables(zone, names=REVIEW_LOG_TABLES):
+    """Make ``zone`` a package from before the packager created the review
+    core's tables, whose first review write creates them."""
+    with closing(sqlite3.connect(zone)) as con, con:
+        for name in names:
+            con.execute(f'DROP TABLE "{name}"')
+            con.execute("DELETE FROM gpkg_contents WHERE table_name = ?", (name,))
+
+
 def schema(zone) -> set[tuple[str, str]]:
     with closing(sqlite3.connect(zone)) as con:
         return set(con.execute("SELECT type, name FROM sqlite_master"))
@@ -261,10 +270,12 @@ def schema(zone) -> set[tuple[str, str]]:
 @pytest.fixture(params=["no review logs yet", "review logs exist"])
 def set_up(request, zone):
     """Sets up a write type on the zone, returning its op, args and name.
-    The first param leaves the zone without review log tables when the
-    write type needs no setup, so its write is the zone's first."""
+    The first param starts from a zone without review log tables, so when
+    the write type needs no setup its write is the one that creates them."""
 
     def run(action, service):
+        if request.param == "no review logs yet":
+            drop_review_tables(zone)
         setup, op, args, name = ACTIONS[action](zone)
         if request.param == "review logs exist":
             other = Service()  # its undo step is not the service's under test
@@ -313,6 +324,7 @@ def test_each_action_undone_puts_the_zone_back_and_redone_does_it_again(
 
 
 def test_undo_and_redo_restore_a_review_log_whose_fid_is_not_first(zone, service):
+    drop_review_tables(zone, ["flag_deletions"])
     with closing(sqlite3.connect(zone)) as con, con:
         con.execute(
             "CREATE TABLE flag_deletions (flag_fid INTEGER NOT NULL, "

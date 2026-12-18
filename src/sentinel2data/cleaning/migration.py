@@ -88,7 +88,6 @@ from sentinel2data.cleaning.packager import (
     read_label_base_file,
     zone_folder_of,
 )
-from sentinel2data.cleaning.review import ensure_review_tables
 
 # Up to version 3, tile fields that held an annotator's review.
 V3_TILE_WORK_FIELDS = ("reviewed", "note", "annotator")
@@ -636,7 +635,6 @@ def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionM
             f'DELETE FROM "{LABELS_LAYER}" WHERE fid = ? AND status = \'proposed\' AND annotator IS NULL',
             [(int(fid),) for fid in not_found["proposal_fid"] if not _missing(fid)],
         )
-        ensure_review_tables(con)
     migration.dropped_flags = [f"fid {fid} {flag_type}" for fid, flag_type in zip(not_found.index, not_found["type"])]
     carried = reviewed.index.difference(not_found.index)
     migration.carried_flags = len(carried)

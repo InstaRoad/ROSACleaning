@@ -77,6 +77,7 @@ from sentinel2data.cleaning.contract import (
     reference_of,
 )
 from sentinel2data.cleaning.qgis_project import write_zone_project
+from sentinel2data.cleaning.review_tables import ensure_review_tables
 from sentinel2data.generator.config import (
     EXCLUDED_ROAD_CLASSES,
     OVERTURE_ROAD_CLASSIFICATION,
@@ -475,6 +476,8 @@ def write_zone_gpkg(path, raw, tiles, label_base):
     pass_row = {name: pd.Series([None], dtype=dtype) for name, dtype in CATEGORY_PASS_FIELDS.items()}
     pass_row["done"] = pd.Series([False], dtype="boolean")
     pyogrio.write_dataframe(pd.DataFrame(pass_row), path, layer=CATEGORY_PASS_LAYER, driver="GPKG")
+    with closing(sqlite3.connect(path)) as con, con:
+        ensure_review_tables(con)
 
 
 # Zone COG bands written to the imagery file, in order, with their names.

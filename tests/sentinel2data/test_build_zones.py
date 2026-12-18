@@ -64,6 +64,12 @@ CONTRACT = {
     "added_road_classes": ["road_class", "scale_class", "buffer"],
     "package_metadata": ["package_version", "label_base"],
     "category_pass": ["done", "annotator", "changed_at"],
+    # The review core's own tables, empty until the first review write.
+    "flag_deletions": ["flag_fid", "label_fid", "status", "reason", "annotator"],
+    "review_position": ["layer", "item_fid"],
+    "reference_copies": ["label_fid", "reference_layer", "reference_fid", "annotator"],
+    "proposal_rows": ["flag_fid", "label_fid", "removed", "before"],
+    "connector_vertices": ["flag_fid", "label_fid", "x", "y"],
 }
 # What each version of a zone folder holds, and the files next to them.
 VERSION_FILES = ["{zone}.gpkg", "{zone}_reference.gpkg"]

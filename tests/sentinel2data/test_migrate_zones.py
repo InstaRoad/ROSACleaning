@@ -46,7 +46,6 @@ from tests.sentinel2data.test_build_zones import (
 )
 from tests.sentinel2data.test_detect import base_config
 from tests.sentinel2data.test_detect_reference import label_copies
-from tests.sentinel2data.test_review_service import ask
 from tests.sentinel2data.zone_expectations import MAP_THEMES
 
 ANNOTATOR = "B"
@@ -1281,9 +1280,6 @@ def test_a_migrated_v4_package_has_the_layers_and_fields_of_a_fresh_build(
     for label_base in ("cdngi", "overture"):
         migrated, built = new_gpkg(out / TRAIN_DIR, label_base), new_gpkg(fresh, label_base)
         assert pyogrio.read_dataframe(migrated, layer="package_metadata")["package_version"].tolist() == [5]
-        # The migration's carry-over writes the review core's own tables, which
-        # a fresh build gets on its first review write.
-        ask(built, "copy_reference", reference_fids=[1], annotator="Thandi")
         assert layers_and_fields(migrated) == layers_and_fields(built)
         reference = migrated.with_name(f"{migrated.stem}_reference.gpkg")
         assert layers_and_fields(reference) == layers_and_fields(built.with_name(f"{built.stem}_reference.gpkg"))
