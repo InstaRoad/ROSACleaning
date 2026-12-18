@@ -17,6 +17,11 @@ app = typer.Typer(help="ROSA Dataset CLI")
 
 DATASET_HELP = "Base path to the ROSA dataset directory"
 DatasetDir = Annotated[Path, typer.Option(help=DATASET_HELP)]
+BuildingsCache = Annotated[
+    Path | None,
+    typer.Option(help="Buildings cache GeoPackage (`fetch-buildings`) each zone's buildings layer is "
+                      "clipped from. Without it every zone gets an empty buildings layer"),
+]
 
 
 @app.callback()
@@ -143,17 +148,18 @@ def build_zones(
         typer.Option(help="Detector config whose reference full layers the all-classes reference roads "
                           "come from (default src/sentinel2data/configs/detectors.yaml)"),
     ] = None,
-    buildings: Annotated[
-        Path | None,
-        typer.Option(help="Buildings cache GeoPackage (`fetch-buildings`) each zone's buildings layer is "
-                          "clipped from. Without it every zone gets an empty buildings layer"),
-    ] = None,
+    buildings: BuildingsCache = None,
 ):
     """Build fresh zone packages into one folder per annotator: per copy, a CDNGI and an Overture
     version of the zone and one QGIS project. The road label base starts as Overture for _Urban zones and
     CDNGI otherwise."""
     from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
-    from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, package_zone
+    from sentinel2data.cleaning.packager import (
+        ZoneHasCleaningWork,
+        ZoneIsOpen,
+        all_classes_road_layers,
+        package_zone,
+    )
 
     try:
         config = DetectorConfig.read(detector_config or DEFAULT_CONFIG_PATH)
@@ -165,7 +171,9 @@ def build_zones(
     if unknown:
         raise typer.BadParameter(f"No zone COG under {imagery_dir} for: {', '.join(unknown)}")
 
-    all_classes_roads = _all_classes_roads(config, roads, overture.expanduser())
+    all_classes_roads = all_classes_road_layers(
+        config.full_road_layers(), {"cdngi": roads, "overture": overture.expanduser()}
+    )
     refused = []
     for name in names:
         for copy in plan.copies(name):
@@ -210,7 +218,7 @@ def fetch_buildings(
     """Fetch Overture buildings over each zone's whole tile grid from the public Overture release on S3 into
     the buildings cache that `build-zones --buildings` reads. Zones already in the cache are skipped, so an
     interrupted run resumes; delete the cache to fetch again."""
-    from sentinel2data.cleaning.buildings import (
+    from sentinel2data.cleaning.buildings_fetch import (
         OvertureBuildings,
         fetch_buildings,
         latest_overture_release,
@@ -220,20 +228,12 @@ def fetch_buildings(
     areas = zone_areas(dataset_dir, zone)
     unknown = sorted(set(zone or ()) - set(areas))
     if unknown:
-        raise typer.BadParameter(f"No zone with kept tiles in {dataset_dir} for: {', '.join(unknown)}")
+        raise typer.BadParameter(f"No zone tile grid in {dataset_dir} for: {', '.join(unknown)}")
     release = release or latest_overture_release()
     out.parent.mkdir(parents=True, exist_ok=True)
     reader = OvertureBuildings(release, out.with_name(f"overture_buildings_extents_{release}.json"))
     typer.echo(f"Release {release}: {len(reader.files)} building files overlap South Africa")
     fetch_buildings(out, areas, reader, release=release)
-
-
-def _all_classes_roads(config: "DetectorConfig", roads: Path, overture: Path) -> dict[str, Path]:
-    """Each road label base's layer for the all-classes reference roads: the
-    full layer ``config`` names, or the dense one when that is missing."""
-    from sentinel2data.cleaning.packager import all_classes_road_layers
-
-    return all_classes_road_layers(config.full_road_layers(), {"cdngi": roads, "overture": overture})
 
 
 @app.command()
@@ -270,11 +270,7 @@ def migrate_zones(
     resume: Annotated[
         bool, typer.Option("--resume", help="Keep the zones already in --out and migrate only the rest"),
     ] = False,
-    buildings: Annotated[
-        Path | None,
-        typer.Option(help="Buildings cache GeoPackage (`fetch-buildings`) each zone's buildings layer is "
-                          "clipped from. Without it every zone gets an empty buildings layer"),
-    ] = None,
+    buildings: BuildingsCache = None,
 ):
     """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
 
@@ -288,6 +284,7 @@ def migrate_zones(
     from sentinel2data.cleaning.allocation import ANNOTATORS
     from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
     from sentinel2data.cleaning.migration import find_old_copies
+    from sentinel2data.cleaning.packager import all_classes_road_layers
 
     if annotator not in ANNOTATORS:
         raise typer.BadParameter(f"not one of {', '.join(ANNOTATORS)}", param_hint="--annotator")
@@ -311,7 +308,9 @@ def migrate_zones(
             param_hint="--out",
         )
 
-    all_classes_roads = _all_classes_roads(config, roads, overture.expanduser())
+    all_classes_roads = all_classes_road_layers(
+        config.full_road_layers(), {"cdngi": roads, "overture": overture.expanduser()}
+    )
     old_copies = find_old_copies(old, annotator)
     refused: dict[str, list[str]] = {}
     written = 0

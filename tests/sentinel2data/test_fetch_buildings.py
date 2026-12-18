@@ -9,7 +9,7 @@ import pyogrio
 import rasterio
 import shapely
 
-from sentinel2data.cleaning.buildings import fetch_buildings, zone_areas
+from sentinel2data.cleaning.buildings_fetch import fetch_buildings, zone_areas
 from tests.sentinel2data.synthetic_zone import (
     TEST_ZONE,
     TRAIN_ZONE,
@@ -108,9 +108,7 @@ def test_a_zones_area_is_its_whole_cog_footprint_in_wgs84(
     # Packaging clips buildings to the zone COG, dropped and edge tiles too.
     with rasterio.open(shared_synthetic_zone.zone_path) as src:
         footprint = (
-            gpd.GeoSeries([shapely.box(*src.bounds)], crs=src.crs)
-            .to_crs(4326)
-            .iloc[0]
+            gpd.GeoSeries([shapely.box(*src.bounds)], crs=src.crs).to_crs(4326).iloc[0]
         )
 
     areas = zone_areas(baseline)
