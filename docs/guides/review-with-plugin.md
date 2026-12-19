@@ -174,7 +174,7 @@ Selecting several flags or clearing the selection keeps the current flag. If its
 
 ### Right-click menu
 
-With **Labels** or any other layer active, right-click a flag or a reference road on the map. The menu lists every flag drawn on the map within QGIS's Identify search radius, and the reference road closest to the cursor.
+With **Labels** or any other layer active, right-click a flag, a reference road or a chip on the map. The menu lists every flag drawn on the map within QGIS's Identify search radius, the reference road closest to the cursor, and the chip under the cursor.
 
 When only one flag is under the cursor, the menu offers that flag's actions:
 
@@ -190,6 +190,8 @@ The menu lists flags you can see on the map, even when the flag list's filters o
 Flag actions from the right-click menu leave the map in place and keep their target selected. A reviewed flag turns grey and faint.
 
 If a visible reference road is within reach, **Copy this road** copies it whole into **Labels** as `added` with the reason `additional_reference_road`. The new label keeps the mapped class and `data_source`. The map and active layer stay where they are.
+
+**Go to chip K17** names the chip under the cursor. It makes that chip the current chip in the **Chips** section, so `]`, `[` and `H` then act from it. The map stays where it is. The item is missing when the **Chips** layer is hidden.
 
 QGIS shows this right-click menu with **Pan Map** and **Select Features by Area or Single Click**. It does not show it with **Identify Features** or **Select Features by Polygon**.
 
@@ -220,7 +222,7 @@ A road you draw by hand starts as the small class, so check its category too.
 
 Every kept tile is cut into 16 chips, 4 across and 4 down, stored in the **Chips** layer of the zone GeoPackage. On a full 1280 m tile, each chip is 320 m square. Chips are the unit you mark reviewed, and `progress` counts reviewed chips out of all chips in the zone.
 
-1. Press `]` or `[` to step through the chips in the chip order. The map zooms to the current chip and outlines it in yellow on the **Chips** layer.
+1. Press `]` or `[` to step through the chips in the chip order. The map zooms to the current chip and outlines it in yellow on the **Chips** layer. To start from a chip you can see, right-click it and choose **Go to chip**. The map doesn't move.
 2. Check the chip against the imagery. Fix any roads that need it, and act on any flags or proposals you want to accept or delete (for example from the map's right-click menu).
 3. Press `H`, or click **Mark chip reviewed (H)**. The chip turns see-through green. The panel marks every unreviewed flag assigned to the chip and rejects every pending proposal assigned to it, including one whose flag you already marked reviewed. A flag outside the kept tiles belongs to its nearest chip. Flags you already reviewed keep their original annotator. The status bar reports the counts, such as `Chip K17 reviewed: 9 flags, 2 proposals rejected`.
 4. Press `]` to move to the next chip.

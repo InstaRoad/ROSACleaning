@@ -1048,8 +1048,8 @@ class ReviewPanel(QDockWidget):
 
     def _populate_context_menu(self, menu: QMenu, event):
         """List every visible flag and the nearest reference road within QGIS's
-        Identify radius in the map canvas's right-click menu, whatever layer is
-        active."""
+        Identify radius, and the chip under the cursor, in the map canvas's
+        right-click menu, whatever layer is active."""
         if (
             self.zone is None
             or self.state is None
@@ -1105,7 +1105,18 @@ class ReviewPanel(QDockWidget):
             copy_action.triggered.connect(
                 lambda _=False, r=ref: self._copy_reference(r[0], [r[1]])
             )
-        if hits or ref is not None:
+        chip = self.zone.chip_at(self.canvas, point)
+        if chip is not None:
+            if menu.actions():
+                menu.addSeparator()
+            chip_action = menu.addAction(f"Go to chip {chip[1]}")
+            chip_action.setProperty(hints.MENU_HINT, hints.GO_TO_CHIP)
+            chip_action.triggered.connect(
+                lambda _=False, f=chip[0]: self._send_chip(
+                    "go_to_chip", zoom=False, fid=f
+                )
+            )
+        if hits or ref is not None or chip is not None:
             self.status.register_menu(menu)
 
     def _context_act(self, op: str, fid: int, **args):

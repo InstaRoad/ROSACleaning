@@ -1099,6 +1099,61 @@ def test_the_chip_order_is_the_annotators_setting_and_survives_a_plugin_reload(
         reloaded.release_tools()
 
 
+def test_go_to_chip_in_the_right_click_menu_makes_that_chip_current_and_leaves_the_map(
+    project, canvas, panel, qgis_app
+):
+    chips_layer = project.mapLayer(CHIPS)
+    assert panel.state["chip"]["chip"] == "A1"
+    c1 = next(f for f in chips_layer.getFeatures() if f["chip"] == "C1")
+    middle = c1.geometry().centroid().asPoint()
+    canvas.setExtent(
+        QgsRectangle(
+            middle.x() - 300, middle.y() - 300, middle.x() + 300, middle.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    view = canvas.extent()
+
+    menu = context_menu_at(canvas, middle)
+    assert menu_labels(menu)[-1] == "Go to chip C1"
+    panel.view_buttons["NGI aerial"].click()
+    routine = panel.status.text
+    menu.hovered.emit(menu.actions()[-1])
+    assert (panel.status.kind, panel.status.text) == (
+        KIND_HINT,
+        (
+            "Make this chip the current chip in the review panel and keep the map "
+            "in place."
+        ),
+    )
+    QApplication.sendEvent(menu, QEvent(QEvent.Type.Leave))
+    assert (panel.status.kind, panel.status.text) == (KIND_INFO, routine)
+
+    trigger_menu(canvas, middle, "Go to chip C1", qgis_app)
+    assert panel.state["chip"]["chip"] == "C1"
+    assert panel.chip_details["chip"].text() == "C1"
+    assert chips_layer.selectedFeatureIds() == [c1.id()]
+    assert canvas.extent() == view
+
+    # ] and [ step from the chip picked, in the chip order (snake rows).
+    panel.chip_key("]")
+    assert panel.state["chip"]["chip"] == "D1"
+    trigger_menu(canvas, middle, "Go to chip C1", qgis_app)
+    panel.chip_key("[")
+    assert panel.state["chip"]["chip"] == "B1"
+    # H marks the chip picked.
+    trigger_menu(canvas, middle, "Go to chip C1", qgis_app)
+    panel.chip_key("H")
+    assert panel.state["chip"]["chip"] == "C1"
+    assert panel.state["chip"]["reviewed"] is True
+
+    # With the chip outlines hidden there is no chip under the cursor.
+    chips_node = project.layerTreeRoot().findLayer(CHIPS)
+    chips_node.setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    assert "Go to chip C1" not in menu_labels(context_menu_at(canvas, middle))
+
+
 # --- the road label base switch ----------------------------------------------------
 
 
@@ -2059,6 +2114,17 @@ def menu_labels(menu: QMenu) -> list[str]:
     return [a.text() for a in menu.actions() if not a.isSeparator()]
 
 
+def go_to_chip_at(project, point: QgsPointXY) -> str:
+    """The right-click menu's Go to chip item for the chip holding ``point``."""
+    here = QgsGeometry.fromPointXY(point)
+    (chip,) = [
+        f["chip"]
+        for f in project.mapLayer(CHIPS).getFeatures()
+        if f.geometry().contains(here)
+    ]
+    return f"Go to chip {chip}"
+
+
 def trigger_menu(canvas, point: QgsPointXY, label: str, qgis_app):
     menu = context_menu_at(canvas, point)
     action = next(a for a in menu.actions() if a.text() == label)
@@ -2231,6 +2297,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         "Apply fix (A)",
         "Mark reviewed (V)",
         "Copy this road",
+        go_to_chip_at(project, stub_pt),
     ]
     trigger_menu(canvas, stub_pt, f"Select flag #{stub_fid}", qgis_app)
     assert panel.state["item"]["fid"] == stub_fid
@@ -2246,6 +2313,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         "Apply fix (A)",
         "Unmark reviewed (V)",
         "Copy this road",
+        go_to_chip_at(project, stub_pt),
     ]
     trigger_menu(canvas, stub_pt, "Unmark reviewed (V)", qgis_app)
     assert panel.state["item"]["reviewed"] is False
@@ -2268,6 +2336,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         f"Select flag #{area_fid}",
         "Apply fix (A)",
         "Mark reviewed (V)",
+        go_to_chip_at(project, area_pt),
     ]
     trigger_menu(canvas, area_pt, f"Select flag #{area_fid}", qgis_app)
     assert panel.state["item"]["fid"] == area_fid
@@ -2288,6 +2357,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         "Reject (X)",
         "Mark reviewed (V)",
         "Copy this road",
+        go_to_chip_at(project, proposal_pt),
     ]
     trigger_menu(canvas, proposal_pt, "Reject (X)", qgis_app)
     assert panel.state["item"]["fid"] == proposal_fid

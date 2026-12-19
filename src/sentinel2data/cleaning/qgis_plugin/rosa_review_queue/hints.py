@@ -63,6 +63,9 @@ SELECTION_HIGHLIGHT = (
 MENU_HINT = "rosaReviewHint"
 SELECT_FLAG = "Select this flag in the review panel and keep the map in place."
 COPY_ROAD = "Copy this reference road into Labels as an added road."
+GO_TO_CHIP = (
+    "Make this chip the current chip in the review panel and keep the map in place."
+)
 
 
 def view(theme: str, key: str) -> str:

@@ -625,6 +625,20 @@ class Zone:
                         ranked[fid] = (rank, _flag_hit(feature))
         return [hit for _, hit in sorted(ranked.values(), key=lambda pair: pair[0])]
 
+    def chip_at(self, canvas, point: QgsPointXY) -> tuple[int, str] | None:
+        """The fid and name of the chip containing ``point``, in the zone's
+        CRS, or None when there is none or the Chips layer is not drawn on
+        ``canvas``."""
+        layer = self.project.mapLayer(CHIPS)
+        if not isinstance(layer, QgsVectorLayer) or not self.on_map(canvas, layer):
+            return None
+        here = QgsGeometry.fromPointXY(point)
+        request = QgsFeatureRequest().setFilterRect(here.boundingBox())
+        for feature in layer.getFeatures(request):
+            if feature.hasGeometry() and feature.geometry().contains(here):
+                return feature.id(), feature["chip"]
+        return None
+
     def on_map(self, canvas, layer: QgsVectorLayer) -> bool:
         """Whether ``layer`` is drawn on ``canvas``: ticked in the Layers panel
         with its groups, and inside its scale range."""
