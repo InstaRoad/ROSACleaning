@@ -24,7 +24,8 @@ kept. Layers, top to bottom:
   into a label by accident.
 * Reference roads (all classes): the same source's roads with the classes
   Reference roads leaves out, read-only and hidden at start. Kept classes are
-  drawn as Reference roads draws them, excluded ones as a muted dashed line.
+  drawn as Reference roads draws them, excluded ones as an ivory dashed line
+  on a dark dashed outline.
   Snapping never uses it.
 * Tiles: read-only; kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
 * Chips: the 16 review chips of each kept tile, dashed outline, labelled with their
@@ -120,9 +121,13 @@ CHIP_STYLE_KEY = "if(coalesce(\"reviewed\", false), 'reviewed', 'unreviewed')"
 CHIP_OUTLINE = "255,255,255,200"
 CHIP_REVIEWED_FILL = "46,160,67,90"
 
-# The all-classes reference roads: a road the reference layer leaves out.
+# The all-classes reference roads: a road the reference layer leaves out is an
+# ivory dashed line on a wider dark dashed outline, seen on dark and pale ground.
+# Both share one dash pattern in mm, so the gaps line up whatever the widths.
 EXCLUDED_REFERENCE_KEY = "if(coalesce(\"excluded\", false), 'excluded', 'kept')"
-EXCLUDED_REFERENCE_COLOUR = "110,110,110,170"
+EXCLUDED_REFERENCE_COLOUR = "255,255,240,200"
+EXCLUDED_REFERENCE_OUTLINE = "40,40,40,255"
+EXCLUDED_REFERENCE_DASH = "3;2"
 
 # The Final preview draws a road at its training mask's width, in metres.
 PREVIEW_COLOUR = "255,255,0,150"
@@ -209,16 +214,30 @@ def _symbol(parent, symbol_type, name):
     return _el(parent, "symbol", type=symbol_type, name=name, alpha=1, clip_to_extent=1, force_rhr=0)
 
 
-def _line_layer(parent, colour, width=0.6, style="solid", unit="MM"):
+def _line_layer(parent, colour, width=0.6, style="solid", unit="MM", dash=None):
+    """``dash``: a custom dash pattern in mm, such as "3;2", in place of ``style``'s."""
     layer = _symbol_layer(parent, "SimpleLine")
-    _options(layer, {"line_color": colour, "line_width": width, "line_width_unit": unit,
-                     "line_style": style, "capstyle": "round", "joinstyle": "round"})
+    options = {"line_color": colour, "line_width": width, "line_width_unit": unit,
+               "line_style": style, "capstyle": "round", "joinstyle": "round"}
+    if dash:
+        options |= {"use_custom_dash": 1, "customdash": dash, "customdash_unit": "MM"}
+    _options(layer, options)
     return layer
 
 
 def _line_symbol(parent, name, colour, width=0.6, style="solid"):
     sym = _symbol(parent, "line", name)
     _line_layer(sym, colour, width, style)
+    return sym
+
+
+def _excluded_reference_symbol(parent, name):
+    sym = _symbol(parent, "line", name)
+    for colour, width in (
+        (EXCLUDED_REFERENCE_OUTLINE, 0.9),
+        (EXCLUDED_REFERENCE_COLOUR, 0.5),
+    ):
+        _line_layer(sym, colour, width, style="dash", dash=EXCLUDED_REFERENCE_DASH)
     return sym
 
 
@@ -646,7 +665,7 @@ def write_zone_project(path, *, gpkg, reference, buildings, s2_imagery, crs, ext
                        source=f"{_relative(reference, path.parent)}|layername={REFERENCE_ALL_LAYER}")
     _categorized(ml, EXCLUDED_REFERENCE_KEY, [
         ("kept", lambda s, n: _circle_line_symbol(s, n, "0,0,0,255")),
-        ("excluded", lambda s, n: _line_symbol(s, n, EXCLUDED_REFERENCE_COLOUR, 0.5, style="dash")),
+        ("excluded", _excluded_reference_symbol),
     ])
     add(ml)
 
