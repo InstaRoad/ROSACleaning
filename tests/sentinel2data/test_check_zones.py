@@ -70,7 +70,7 @@ def test_a_reason_its_status_does_not_allow_is_refused_in_either_version_with_th
     assert (
         f"Not ready {TRAIN_KEY}: {label_base}: label fid 1: illegal status/reason pair: deleted with reason 'gap'; "
         "deleted allows stub, missing_reference_road, invalid_car_reference_road, identified_satellite_no_road, "
-        f"duplicate (at {at[1][0]:.1f}, {at[1][1]:.1f})"
+        f"duplicate, replaced (at {at[1][0]:.1f}, {at[1][1]:.1f})"
     ) in result.output
     assert (
         f"Not ready {TRAIN_KEY}: {label_base}: label fid 2: illegal reason: 'temporally_added' is not in the label "
