@@ -26,6 +26,10 @@ ROADS = {
     "D": "Delete the picked road pieces with the delete reason (D).",
     "L": "Draw a missing road on Labels with QGIS's Add Line Feature (L).",
     "O": "Copy the selected Reference roads into Labels as added roads (O).",
+    "B": (
+        "Map tool: drag a box on the map to delete the label roads touching it "
+        "and copy in the Reference roads touching it, as replaced (B)."
+    ),
 }
 
 CATEGORIES = {

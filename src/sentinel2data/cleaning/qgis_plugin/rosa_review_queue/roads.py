@@ -20,8 +20,10 @@ from qgis.core import (
     QgsRectangle,
     QgsVectorLayer,
 )
-from qgis.gui import QgsMapTool
-from qgis.PyQt.QtCore import Qt
+from qgis.gui import QgsMapTool, QgsRubberBand
+from qgis.PyQt.QtCore import QPoint, Qt
+from qgis.PyQt.QtGui import QColor
+from qgis.PyQt.QtWidgets import QApplication
 
 # The contract's label statuses (``contract.LABEL_STATUSES``): roads now, and
 # the two that are not.
@@ -45,6 +47,60 @@ class ClickTool(QgsMapTool):
     def canvasReleaseEvent(self, e):  # QgsMapTool calls it by this name
         if e.button() == Qt.MouseButton.LeftButton:
             self.on_click(e.mapPoint())
+
+
+class BoxTool(QgsMapTool):
+    """A map tool that draws a rubber-band box while the left button is held
+    and hands the box, in map coordinates, to ``on_box`` on release. A click
+    that moves less than the platform's drag distance is not a box."""
+
+    def __init__(self, canvas, on_box):
+        super().__init__(canvas)
+        self.on_box = on_box
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self._start: QPoint | None = None
+        self._band: QgsRubberBand | None = None
+
+    def canvasPressEvent(self, e):  # QgsMapTool calls it by this name
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        self._clear()
+        self._start = e.pos()
+        band = QgsRubberBand(self.canvas(), Qgis.GeometryType.Polygon)
+        band.setColor(QColor(0, 255, 255, 60))
+        band.setStrokeColor(QColor(0, 255, 255))
+        band.setWidth(2)
+        self._band = band
+
+    def canvasMoveEvent(self, e):  # QgsMapTool calls it by this name
+        if self._start is not None and self._band is not None:
+            self._band.setToGeometry(
+                QgsGeometry.fromRect(self._box(self._start, e.pos()))
+            )
+
+    def canvasReleaseEvent(self, e):  # QgsMapTool calls it by this name
+        if e.button() != Qt.MouseButton.LeftButton or self._start is None:
+            return
+        start = self._start
+        self._clear()
+        if (e.pos() - start).manhattanLength() >= QApplication.startDragDistance():
+            self.on_box(self._box(start, e.pos()))
+
+    def deactivate(self):  # QgsMapTool calls it by this name
+        self._clear()
+        super().deactivate()
+
+    def _clear(self):
+        self._start = None
+        if self._band is not None:
+            self.canvas().scene().removeItem(self._band)
+            self._band = None
+
+    def _box(self, start: QPoint, end: QPoint) -> QgsRectangle:
+        transform = self.canvas().getCoordinateTransform()
+        return QgsRectangle(
+            transform.toMapCoordinates(start), transform.toMapCoordinates(end)
+        )
 
 
 def road_at(
@@ -130,7 +186,9 @@ def mark_deleted(layer: QgsVectorLayer, fids, reason: str, annotator: str):
             _set(layer, fid, annotator, status=DELETED, reason=reason)
 
 
-def mark_kept(layer: QgsVectorLayer, fids, add_reason: str, annotator: str) -> dict[int, str]:
+def mark_kept(
+    layer: QgsVectorLayer, fids, add_reason: str, annotator: str
+) -> dict[int, str]:
     """Make the deleted rows ``fids`` roads again and return their new
     status. A row with no raw road becomes ``added`` with ``add_reason``. Any
     other row, a cut piece included, becomes ``kept`` with no reason. Rows

@@ -351,7 +351,7 @@ When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, o
 | `Z` | Any | Undo the panel's last action. See [Saving and undo](#saving-and-undo) |
 | `Shift+Z` | Any | Redo the last action you undid |
 
-Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G`, `J`, `B` and `F` do nothing. No key uses Ctrl, Alt or Meta, so QGIS gets those, and ++ctrl+z++ stays QGIS's undo.
+Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G`, `J` and `F` do nothing. No key uses Ctrl, Alt or Meta, so QGIS gets those, and ++ctrl+z++ stays QGIS's undo.
 
 ### The keys need the panel to have focus
 
@@ -371,6 +371,7 @@ The buttons in the **Selected roads** section cut a road and delete or keep a pi
 | `K` | Keep piece | Make a deleted piece a road again |
 | `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The form starts on the reason in the **Add reason** list, and you can pick another `added` reason in it |
 | `O` | Copy to labels | Copy every road selected on **Reference roads** or **Reference roads (all classes)** whole into **Labels** as `added` (`additional_reference_road`), mapping its class and recording `data_source` |
+| `B` | Replace area | Drag a box on the map. Label roads that touch it become `deleted` and the **Reference roads** that touch it come in as `added`, all with reason `replaced`. See [Replace an area](#replace-an-area) |
 
 To delete part of a road:
 
@@ -393,6 +394,17 @@ To copy one or more reference roads into **Labels**:
 2. Each road is copied whole as an `added` row with `reason = additional_reference_road`, `data_source` set to the reference source (`overture` on CDNGI, `cdngi` on Overture), and its `road_class`, `scale_class` and `buffer` mapped into the zone's road label base. Existing rows in **Labels** are untouched.
 3. Copying a reference road that was already copied from the same layer into this zone is refused, and the panel shows the error in red without writing anything. The two layers hold the same kept roads, so don't copy a road from one layer that you already copied from the other.
 
+### Replace an area
+
+Where the reference roads are better than the labels over a whole area, for example at a highway intersection, replace the area in one go instead of deleting and copying road by road:
+
+1. Press `B`, or click **Replace area (B)**. The map switches to a box tool.
+2. Drag a box over the area and release the mouse. A click without a drag does nothing.
+3. Every `kept` or `modified` road in **Labels** that touches the box becomes `deleted` with reason `replaced`, as a whole road, even where it runs far outside the box. Every road in **Reference roads** that touches the box is copied in whole as `added` with reason `replaced`, with its `data_source` and mapped class, as `O` copies it.
+4. The status bar says how many roads were deleted, added and skipped, and the map tool you had before comes back.
+
+The box leaves `added` roads alone, yours or another annotator's, and never takes roads from **Reference roads (all classes)**. A reference road that was already copied is skipped. A box with nothing to replace writes nothing, and the panel says so. `Z` undoes the whole replace in one step, and `Shift+Z` redoes it. A long road that only clips the box is deleted along its whole length, so check the area around the box afterwards and copy or draw what's missing.
+
 **Reference roads (all classes)** is hidden at start. Turn it on in the **Layers** panel to see every road of the reference source, including the classes **Reference roads** leaves out, such as tracks, footpaths and service roads. Those are drawn as an ivory dashed line with a dark outline. If the imagery shows that one of them is a real car road, copy it as above. It takes the default class of your road label base, `Other Road` on CDNGI or `unclassified` on Overture, unless the reference class maps to another. If the class is wrong, fix it in the form.
 
 Copying goes straight through the review service, so the panel saves your unsaved hand edits first and reloads **Labels** afterwards without moving the map. Never copy-paste or trace reference roads by hand outside the panel, because that drops the `data_source` attribution and copy log.
@@ -410,7 +422,7 @@ There are two undos, and each takes back only its own changes:
 | Undo | Takes back | Where it works |
 | --- | --- | --- |
 | ++ctrl+z++ | Your hand edits in a layer: cuts, deletes and keeps from the road tools, drawn roads, attribute changes | Anywhere in QGIS, while the edit is unsaved |
-| `Z`, or the **Undo** button | The panel's actions: Apply fix, Reject, Mark or unmark reviewed, Undo fix, a chip mark or unmark, Copy to labels, a reclassification, and Categories done or its clearing | While the panel has focus |
+| `Z`, or the **Undo** button | The panel's actions: Apply fix, Reject, Mark or unmark reviewed, Undo fix, a chip mark or unmark, Copy to labels, Replace area, a reclassification, and Categories done or its clearing | While the panel has focus |
 
 !!! warning "An action clears QGIS's undo history"
     Saving clears QGIS's undo history for those layers. After an action, Ctrl+Z cannot undo an edit you made before it, and `Z` cannot either: it takes back only the panel's own actions.

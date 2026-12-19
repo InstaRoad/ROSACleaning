@@ -418,6 +418,7 @@ def test_hovering_a_panel_button_or_tool_explains_it_then_restores_feedback(
         panel.chip_buttons["H"],
         panel.road_buttons["C"],
         panel.road_buttons["O"],
+        panel.road_buttons["B"],
         panel.view_buttons["Sentinel-2 RGB"],
         panel.roads_toggle,
         panel.flags_toggle,
@@ -1059,9 +1060,8 @@ def test_comma_and_period_step_the_flag_list_and_brackets_follow_the_chip_order(
     assert panel.state["item"]["fid"] == listed[0]
     press_in(panel, qgis_app, Qt.Key.Key_Comma)
     assert panel.status.text == "That is the list's first flag."
-    # B and F are gone.
-    for key in (Qt.Key.Key_B, Qt.Key.Key_F):
-        press_in(panel, qgis_app, key)
+    # F is gone.
+    press_in(panel, qgis_app, Qt.Key.Key_F)
     assert panel.state["item"]["fid"] == listed[0]
 
     # Snake rows by default: ] goes east along the zone's top row of chips.
@@ -2734,6 +2734,185 @@ def test_o_key_refuses_roads_selected_on_both_reference_layers(
 
     assert labels.featureCount() == before_count
     assert "one reference layer" in panel.status.text
+
+
+# --- Replace area (B) ---------------------------------------------------------
+
+
+def secondary_road(labels):
+    """The one Secondary Road label: a road at col 120 with nothing else
+    within 100 m of its middle."""
+    return next(f for f in labels.getFeatures() if f["road_class"] == "Secondary Road")
+
+
+def screen_of(canvas, point: QgsPointXY) -> QPoint:
+    pixel = canvas.getCoordinateTransform().transform(point)
+    return QPoint(round(pixel.x()), round(pixel.y()))
+
+
+def drag_box(canvas, qgis_app, start: QPoint, end: QPoint):
+    """Drag a box on the map from ``start`` to ``end``, as an annotator does."""
+    viewport = canvas.viewport()
+    QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(viewport, end)
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=end)
+    qgis_app.processEvents()
+
+
+def around_secondary_road(canvas, labels, qgis_app) -> tuple[QPoint, QPoint]:
+    """Screen corners of a 40 px box around the middle of the Secondary Road,
+    with the map zoomed to it."""
+    line = secondary_road(labels).geometry()
+    canvas.setExtent(line.boundingBox().buffered(50))
+    qgis_app.processEvents()
+    middle = screen_of(canvas, line.interpolate(line.length() / 2).asPoint())
+    offset = QPoint(20, 20)
+    return middle - offset, middle + offset
+
+
+def test_b_arms_a_box_tool_whose_drag_replaces_the_roads_and_puts_back_the_tool(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    start, end = around_secondary_road(canvas, labels, qgis_app)
+    road = secondary_road(labels)
+    view = canvas.extent()
+    item = panel.state["item"]
+    panel.road("P")
+    assert canvas.mapTool() is panel.tools["P"]
+    edited = next(f for f in labels.getFeatures() if f.id() != road.id())
+    assert labels.startEditing()
+    assert labels.changeAttributeValue(
+        edited.id(), labels.fields().indexOf("surface"), "paved"
+    )
+
+    press_in(panel, qgis_app, Qt.Key.Key_B)
+
+    assert canvas.mapTool() is panel.tools["B"]
+    assert panel.road_buttons["B"].isChecked()
+    assert "Drag a box" in panel.status.text
+    count = labels.featureCount()
+
+    drag_box(canvas, qgis_app, start, end)
+
+    assert stored(zone, "SELECT surface FROM labels WHERE fid = ?", edited.id()) == [
+        ("paved",)
+    ]
+    assert not labels.isModified()
+    assert stored(
+        zone, "SELECT status, reason, annotator FROM labels WHERE fid = ?", road.id()
+    ) == [("deleted", "replaced", panel.annotator)]
+    ((label_fid, layer, annotator),) = stored(
+        zone, "SELECT label_fid, reference_layer, annotator FROM reference_copies"
+    )
+    assert (layer, annotator) == ("reference_roads", panel.annotator)
+    copied = labels.getFeature(label_fid)
+    assert (plain(copied["status"]), plain(copied["reason"])) == ("added", "replaced")
+    assert labels.featureCount() == count + 1
+    assert plain(labels.getFeature(road.id())["status"]) == "deleted"
+    assert panel.status.kind == KIND_SUCCESS
+    assert panel.status.text.startswith(
+        "Replaced the area: deleted 1 label road, added 1 reference road"
+    )
+    assert canvas.mapTool() is panel.tools["P"]
+    assert not panel.road_buttons["B"].isChecked()
+    assert canvas.extent() == view
+    assert panel.state["item"] == item
+
+    # One undo takes the whole replace back.
+    press_in(panel, qgis_app, Qt.Key.Key_Z)
+    assert stored(zone, "SELECT status FROM labels WHERE fid = ?", road.id()) == [
+        ("kept",)
+    ]
+    assert stored(zone, "SELECT * FROM reference_copies") == []
+    press_in(panel, qgis_app, Qt.Key.Key_Z, Qt.KeyboardModifier.ShiftModifier)
+    assert stored(zone, "SELECT status FROM labels WHERE fid = ?", road.id()) == [
+        ("deleted",)
+    ]
+
+
+def test_the_replace_button_arms_the_box_tool_and_a_click_writes_nothing(
+    zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    start, _ = around_secondary_road(canvas, labels, qgis_app)
+    assert panel.road_buttons["B"].text() == "Replace area (B)"
+    count = labels.featureCount()
+
+    panel.road_buttons["B"].click()
+    assert canvas.mapTool() is panel.tools["B"]
+    QTest.mouseClick(canvas.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    qgis_app.processEvents()
+
+    assert labels.featureCount() == count
+    assert stored(zone, "SELECT COUNT(*) FROM labels WHERE reason = 'replaced'") == [
+        (0,)
+    ]
+    assert canvas.mapTool() is panel.tools["B"]
+
+
+def test_a_box_over_no_roads_says_so_and_writes_nothing(
+    zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    empty = panel.zone.project.mapLayer(TILES)
+    # The tile with no roads: r1_c1, the last kept tile in the grid's south-east.
+    tile = max(
+        empty.getFeatures(),
+        key=lambda f: (
+            f.geometry().boundingBox().xMinimum(),
+            -f.geometry().boundingBox().yMaximum(),
+        ),
+    )
+    box = tile.geometry().boundingBox()
+    canvas.setExtent(box)
+    qgis_app.processEvents()
+    middle = screen_of(canvas, box.center())
+    count = labels.featureCount()
+
+    panel.road("B")
+    drag_box(canvas, qgis_app, middle - QPoint(20, 20), middle + QPoint(20, 20))
+
+    assert labels.featureCount() == count
+    assert panel.status.kind == KIND_ERROR
+    assert "Nothing was written" in panel.status.text
+
+
+def test_a_replace_refreshes_the_graph_preview(
+    project, panel, canvas, labels, window, qgis_app
+):
+    window.resize(1200, 800)
+    line = secondary_road(labels).geometry()
+    x = line.boundingBox().xMinimum()
+    # With its reference road gone, the box only deletes the label road, so
+    # the graph loses its edges.
+    reference = project.mapLayer(REFERENCE)
+    on_line = [
+        f.id()
+        for f in reference.getFeatures()
+        if all(abs(p.x() - x) < 1e-6 for p in f.geometry().asPolyline())
+    ]
+    assert on_line and reference.dataProvider().deleteFeatures(on_line)
+
+    def secondary_edges():
+        panel.view_buttons["Graph preview"].click()
+        qgis_app.processEvents()
+        edges = [
+            f
+            for f in canvas.layers()[1].getFeatures()
+            if all(abs(p.x() - x) < 1e-6 for p in f.geometry().asPolyline())
+        ]
+        panel.view_buttons["NGI aerial"].click()
+        qgis_app.processEvents()
+        return edges
+
+    assert secondary_edges()
+    start, end = around_secondary_road(canvas, labels, qgis_app)
+    panel.road("B")
+    drag_box(canvas, qgis_app, start, end)
+
+    assert panel.status.text.startswith("Replaced the area: deleted 1 label road")
+    assert not secondary_edges()
 
 
 def test_right_click_copy_this_road_on_reference_roads_all_classes(

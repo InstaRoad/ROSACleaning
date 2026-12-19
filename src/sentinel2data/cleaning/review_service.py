@@ -106,7 +106,13 @@ class Service:
             moved = _at_flag(snap, flag)
         elif op == "select_found_flag":
             active_fid = request["fid"]
-        elif op in ("state", "copy_reference", "reclassify", "set_categories_done"):
+        elif op in (
+            "state",
+            "copy_reference",
+            "replace_area",
+            "reclassify",
+            "set_categories_done",
+        ):
             active_fid = request.get("active_fid")
 
         state = self._state(gpkg, **listed, active_fid=active_fid, snap=moved)
@@ -211,6 +217,16 @@ def _dispatch(
                 else f"{len(copied)} reference roads"
             )
             action = Action(f"copy {roads}")
+        case "replace_area":
+            replaced = review.replace_area(
+                gpkg, request["box"], annotator=request["annotator"], record=record
+            )
+            answer |= {
+                "deleted": list(replaced.deleted),
+                "added": list(replaced.added),
+                "skipped": list(replaced.skipped),
+            }
+            action = Action("replace area")
         case "reclassify":
             changed = review.reclassify(
                 gpkg,

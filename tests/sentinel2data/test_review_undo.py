@@ -15,6 +15,11 @@ from sentinel2data.cleaning import gpkg_geometry, review, review_history
 from sentinel2data.cleaning.review_service import Service
 from tests.sentinel2data.test_copy_reference import reference_roads
 from tests.sentinel2data.test_detect import gpkg, run_detect, update_in_place
+from tests.sentinel2data.test_replace_area import (
+    DUPLICATE_STREETS_BOX,
+    SECONDARY_ROAD_BOX,
+    area,
+)
 from tests.sentinel2data.test_review import flag_of_type
 from tests.sentinel2data.test_review_service import ask, refused
 
@@ -94,6 +99,16 @@ def kept_roads_not_large(zone, n) -> list[int]:
             (labels["status"] == "kept") & (labels["scale_class"] != "large")
         ][:n]
     ]
+
+
+def street_on(zone, box) -> int:
+    labels = pyogrio.read_dataframe(zone, layer="labels", fid_as_index=True)
+    return int(labels.index[labels.geometry.intersects(area(box))][0])
+
+
+def reference_on(zone, box) -> int:
+    refs = reference_roads(zone)
+    return int(refs.index[refs.geometry.intersects(area(box))][0])
 
 
 def proposals_of(zone) -> list[review.FlagItem]:
@@ -229,6 +244,27 @@ ACTIONS = {
         "set_categories_done",
         {"done": False},
         "categories not done",
+    ),
+    "replace an area": lambda z: (
+        [],
+        "replace_area",
+        {"box": SECONDARY_ROAD_BOX},
+        "replace area",
+    ),
+    "replace an area over modified, added and copied rows": lambda z: (
+        [
+            (
+                "reclassify",
+                {"fids": [street_on(z, DUPLICATE_STREETS_BOX)], "scale": "large"},
+            ),
+            (
+                "copy_reference",
+                {"reference_fids": [reference_on(z, DUPLICATE_STREETS_BOX)]},
+            ),
+        ],
+        "replace_area",
+        {"box": DUPLICATE_STREETS_BOX},
+        "replace area",
     ),
     "copy two reference roads": lambda z: (
         [],
