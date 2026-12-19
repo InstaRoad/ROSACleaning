@@ -84,7 +84,7 @@ Why a label row was added, deleted or modified, from the methodology's list for 
 _Avoid_: Defect (the field's old name), cause
 
 **Replace area**:
-A review panel write (`B`) that takes a box dragged on the map. Every kept or modified label road touching it is deleted whole, and every reference road touching it is copied in whole, both with reason `replaced`. One undo takes it back. See ADR 0007.
+A review panel write (`B`) that takes a box dragged on the map. Every kept or modified label road touching it is deleted whole, and every reference road touching it or running along a deleted road (at least half its length inside the deleted roads' buffer) is copied in whole, both with reason `replaced`. One undo takes it back. See ADR 0007.
 _Avoid_: Area switch, source switch
 
 **Package version**:

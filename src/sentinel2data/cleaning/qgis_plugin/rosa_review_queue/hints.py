@@ -28,7 +28,8 @@ ROADS = {
     "O": "Copy the selected Reference roads into Labels as added roads (O).",
     "B": (
         "Map tool: drag a box on the map to delete the label roads touching it "
-        "and copy in the Reference roads touching it, as replaced (B)."
+        "and copy in the Reference roads touching it or running along a deleted "
+        "road, as replaced (B)."
     ),
 }
 

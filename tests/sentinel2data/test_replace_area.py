@@ -8,12 +8,15 @@ road."""
 
 import shutil
 
+import geopandas as gpd
 import pandas as pd
+import pyogrio
 import pytest
 import shapely
 
 from sentinel2data.cleaning import review
 from sentinel2data.cleaning.contract import REFERENCE_LAYER
+from sentinel2data.cleaning.detect import reference_path
 from sentinel2data.cleaning.packager import ZoneFolder, zone_cleaning_work
 from sentinel2data.cleaning.zone_check import check_zone_folder
 from tests.sentinel2data.synthetic_zone import RESOLUTION, TRAIN_ORIGIN, TRAIN_ZONE
@@ -362,3 +365,154 @@ def test_replaced_rows_count_as_work_pass_check_zones_and_migrate(
         migrated, "copy_reference", reference_fids=[tertiary], annotator="Thandi"
     )
     assert repeat["error_type"] == "ReferenceAlreadyCopied"
+
+
+# --- Along rule (KEL-147) -----------------------------------------------------
+
+
+def write_reference_roads(zone_gpkg, roads: list[tuple[str, shapely.LineString]]):
+    """Replace the zone's Reference roads layer with ``(road_class, line)``
+    rows in the labels CRS."""
+    crs = read(zone_gpkg, "labels").crs
+    frame = gpd.GeoDataFrame(
+        {"road_class": [cls for cls, _ in roads]},
+        geometry=[line for _, line in roads],
+        crs=crs,
+    )
+    pyogrio.write_dataframe(
+        frame, reference_path(zone_gpkg), layer=REFERENCE_LAYER, driver="GPKG"
+    )
+
+
+def along_scene(zone_gpkg):
+    """Set up Reference roads around the 500 m Secondary Road (buffer 5 m)
+    that only clips ``SECONDARY_ROAD_BOX`` near its middle.
+
+    Returns ``(secondary_fid, fids)`` where ``fids`` names each reference fid:
+    ``in_box`` touches the box, ``along`` runs outside the box within the 5 m
+    buffer for its whole length, ``half`` runs 50% inside the buffer,
+    ``below_half`` runs 40% inside the buffer, ``outside_buffer`` runs parallel
+    7 m away (beyond the 5 m buffer), and ``cross`` crosses perpendicularly.
+    """
+    labels = read(zone_gpkg, "labels")
+    secondary = label_of_class(zone_gpkg, "Secondary Road")
+    line = labels.loc[secondary].geometry
+    assert labels.loc[secondary, "buffer"] == 5.0
+    # Secondary Road runs north-south along x = x0 + 1200, length 500 m.
+    # SECONDARY_ROAD_BOX spans rows 20..25 (y0 - 250 .. y0 - 200), i.e. 200..250 m along.
+    x = line.coords[0][0]
+    y_top = max(c[1] for c in line.coords)
+
+    def ns(offset_x: float, d0: float, d1: float) -> shapely.LineString:
+        return shapely.LineString([(x + offset_x, y_top - d0), (x + offset_x, y_top - d1)])
+
+    # 1: touches SECONDARY_ROAD_BOX (d = 180..270 m, 3 m east).
+    in_box = ns(3.0, 180.0, 270.0)
+    # 2: wholly outside the box (d = 300..480 m), 3 m east (100% inside 5 m buffer).
+    along = ns(3.0, 300.0, 480.0)
+    # 3: wholly outside the box (d = 20..120 m): 50 m along at 3 m east, then
+    #    50 m turning east away from the road -> >= 50% inside the 5 m buffer.
+    half = shapely.LineString(
+        [(x + 3.0, y_top - 20.0), (x + 3.0, y_top - 70.0), (x + 53.0, y_top - 70.0)]
+    )
+    # 4: wholly outside the box (d = 320..420 m): 35 m along at 3 m west, then
+    #    65 m turning west -> < 50% inside the 5 m buffer.
+    below_half = shapely.LineString(
+        [(x - 3.0, y_top - 320.0), (x - 3.0, y_top - 355.0), (x - 68.0, y_top - 355.0)]
+    )
+    # 5: parallel outside the box (d = 300..480 m), 7 m east -> outside 5 m buffer.
+    outside_buffer = ns(7.0, 300.0, 480.0)
+    # 6: cross street at d = 400 m, 100 m wide -> ~10% inside 5 m buffer.
+    cross = shapely.LineString([(x - 50.0, y_top - 400.0), (x + 50.0, y_top - 400.0)])
+
+    write_reference_roads(
+        zone_gpkg,
+        [
+            ("tertiary", in_box),
+            ("motorway", along),
+            ("residential", half),
+            ("residential", below_half),
+            ("tertiary", outside_buffer),
+            ("residential", cross),
+        ],
+    )
+    return secondary, {
+        "in_box": 1,
+        "along": 2,
+        "half": 3,
+        "below_half": 4,
+        "outside_buffer": 5,
+        "cross": 6,
+    }
+
+
+def test_along_rule_adds_reference_roads_following_a_deleted_road_and_leaves_others_out(
+    zone,
+):
+    secondary, fids = along_scene(zone)
+
+    answer = ask(zone, "replace_area", box=SECONDARY_ROAD_BOX, annotator="Thandi")
+
+    assert answer["deleted"] == [secondary]
+    assert answer["skipped"] == []
+    assert len(answer["added"]) == 3
+    log = read_copies(zone)
+    assert sorted(log["reference_fid"].tolist()) == sorted(
+        [fids["in_box"], fids["along"], fids["half"]]
+    )
+    labels = read(zone, "labels")
+    added = labels.loc[answer["added"]]
+    assert set(added["status"]) == {"added"}
+    assert set(added["reason"]) == {"replaced"}
+    assert set(added["data_source"]) == {"overture"}
+    assert sorted(added["road_class"]) == ["Main Road", "Other Road", "Street"]
+
+
+def test_along_rule_skips_and_counts_an_already_copied_road_outside_the_box(zone):
+    secondary, fids = along_scene(zone)
+    (prior,) = ask(
+        zone, "copy_reference", reference_fids=[fids["along"]], annotator="Sipho"
+    )["copied"]
+
+    answer = ask(zone, "replace_area", box=SECONDARY_ROAD_BOX, annotator="Thandi")
+
+    assert answer["deleted"] == [secondary]
+    assert answer["skipped"] == [fids["along"]]
+    log = read_copies(zone)
+    assert sorted(log["reference_fid"].tolist()) == sorted(
+        [fids["in_box"], fids["along"], fids["half"]]
+    )
+    assert len(log) == 3
+    assert read(zone, "labels").loc[prior, "reason"] == "additional_reference_road"
+
+
+def test_undo_and_redo_treat_box_and_along_rule_roads_as_one_step(zone):
+    from sentinel2data.cleaning.review_service import Service
+
+    secondary, fids = along_scene(zone)
+    before_labels = read(zone, "labels")
+    service = Service()
+
+    done = service.handle(
+        {
+            "op": "replace_area",
+            "gpkg": str(zone),
+            "box": SECONDARY_ROAD_BOX,
+            "annotator": "Thandi",
+        }
+    )
+    assert done["ok"]
+    assert done["deleted"] == [secondary]
+    assert len(done["added"]) == 3
+
+    undone = service.handle({"op": "undo", "gpkg": str(zone)})
+    assert undone["ok"]
+    assert_same_rows(read(zone, "labels"), before_labels)
+    assert read_copies(zone).empty
+
+    redone = service.handle({"op": "redo", "gpkg": str(zone)})
+    assert redone["ok"]
+    assert read(zone, "labels").loc[secondary, "status"] == "deleted"
+    assert sorted(read_copies(zone)["reference_fid"].tolist()) == sorted(
+        [fids["in_box"], fids["along"], fids["half"]]
+    )
