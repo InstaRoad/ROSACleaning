@@ -83,8 +83,11 @@ class BoxTool(QgsMapTool):
             return
         start = self._start
         self._clear()
-        if (e.pos() - start).manhattanLength() >= QApplication.startDragDistance():
-            self.on_box(self._box(start, e.pos()))
+        if (e.pos() - start).manhattanLength() < QApplication.startDragDistance():
+            return
+        box = self._box(start, e.pos())
+        if box.width() > 0 and box.height() > 0:
+            self.on_box(box)
 
     def deactivate(self):  # QgsMapTool calls it by this name
         self._clear()

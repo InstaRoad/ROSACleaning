@@ -1428,6 +1428,22 @@ def copy_reference(
 
 
 @dataclass(frozen=True)
+class _ReplaceableRow:
+    fid: int
+    geometry: shapely.Geometry
+    buffer: float | None
+
+
+@dataclass(frozen=True)
+class _PreparedCopy:
+    reference_fid: int
+    line: shapely.Geometry
+    road_class: str
+    scale_class: str
+    buffer: float
+
+
+@dataclass(frozen=True)
 class ReplacedArea:
     """What a Replace area did: the label fids it set to ``deleted``, the
     label fids it added, and the Reference roads fids it skipped because
@@ -1496,9 +1512,11 @@ def replace_area(
         ref = _read_reference(labels_crs, ref_path, REFERENCE_LAYER, bbox=reach.bounds)
         selected = _reference_to_replace(ref, area, near)
         prepared = _prepared_copies(selected, label_base, ref_path)
-        skipped = _copied_already(con, REFERENCE_LAYER, [p[0] for p in prepared])
-        to_copy = [p for p in prepared if p[0] not in skipped]
-        to_delete = [fid for fid, _, _ in replaceable]
+        skipped = _copied_already(
+            con, REFERENCE_LAYER, [p.reference_fid for p in prepared]
+        )
+        to_copy = [p for p in prepared if p.reference_fid not in skipped]
+        to_delete = [row.fid for row in replaceable]
         if not to_copy and not to_delete:
             raise NothingToReplace(sorted(skipped))
         for fid in to_delete:
@@ -1530,11 +1548,9 @@ def _checked_box(box) -> shapely.Polygon:
     return shapely.box(minx, miny, maxx, maxy)
 
 
-def _replaceable_rows(
-    con, area: shapely.Polygon
-) -> list[tuple[int, shapely.Geometry, float | None]]:
-    """``(fid, geometry, buffer)`` of the ``REPLACEABLE_STATUSES`` labels rows
-    that intersect ``area``, found through the layer's R-tree, in fid order."""
+def _replaceable_rows(con, area: shapely.Polygon) -> list[_ReplaceableRow]:
+    """``REPLACEABLE_STATUSES`` labels rows that intersect ``area``, found
+    through the layer's R-tree, in fid order."""
     geom = gpkg_geometry.column(con, LABELS_LAYER)
     minx, miny, maxx, maxy = area.bounds
     statuses = ", ".join("?" * len(REPLACEABLE_STATUSES))
@@ -1551,19 +1567,19 @@ def _replaceable_rows(
             continue
         line = gpkg_geometry.decode(blob)
         if shapely.intersects(line, area):
-            found.append((int(fid), line, None if buf is None else float(buf)))
+            found.append(
+                _ReplaceableRow(int(fid), line, None if buf is None else float(buf))
+            )
     return found
 
 
-def _deleted_buffer(
-    rows: list[tuple[int, shapely.Geometry, float | None]],
-) -> shapely.Geometry | None:
+def _deleted_buffer(rows: list[_ReplaceableRow]) -> shapely.Geometry | None:
     """Union of each deleted label road buffered by its own ``buffer`` metres,
     or ``None`` if none has a positive buffer."""
     buffered = [
-        shapely.buffer(geom, buf)
-        for _, geom, buf in rows
-        if buf is not None and np.isfinite(buf) and buf > 0
+        shapely.buffer(row.geometry, row.buffer)
+        for row in rows
+        if row.buffer is not None and np.isfinite(row.buffer) and row.buffer > 0
     ]
     return shapely.union_all(buffered) if buffered else None
 
@@ -1616,9 +1632,9 @@ def _read_reference(labels_crs, ref_path, layer, *, where=None, bbox=None):
     return ref
 
 
-def _prepared_copies(ref, label_base, ref_path) -> list:
-    """(reference fid, 2D line, road_class, scale_class, buffer) for each
-    road of ``ref``, in its order, the class mapped to a label class."""
+def _prepared_copies(ref, label_base, ref_path) -> list[_PreparedCopy]:
+    """Validated 2D lines with mapped label classes for each road of ``ref``,
+    in its order."""
     prepared = []
     for ref_fid, row in ref.iterrows():
         geom = row.geometry
@@ -1631,7 +1647,9 @@ def _prepared_copies(ref, label_base, ref_path) -> list:
             )
         ref_class = _or_none(row["road_class"]) if "road_class" in ref.columns else None
         road_class, scale_class, buf = reference_label_class(label_base, ref_class)
-        prepared.append((int(ref_fid), line, road_class, scale_class, buf))
+        prepared.append(
+            _PreparedCopy(int(ref_fid), line, road_class, scale_class, float(buf))
+        )
     return prepared
 
 
@@ -1651,7 +1669,7 @@ def _copied_already(con, layer, ref_fids) -> set[int]:
 
 
 def _insert_copies(
-    con, prepared, *, layer, reason, annotator, data_source
+    con, prepared: list[_PreparedCopy], *, layer, reason, annotator, data_source
 ) -> tuple[int, ...]:
     """Insert ``prepared`` reference roads as ``added`` labels rows with
     ``reason``, each logged in ``reference_copies``. Returns the new fids."""
@@ -1660,20 +1678,28 @@ def _insert_copies(
         (LABELS_LAYER,),
     ).fetchone()
     copied = []
-    for ref_fid, line, road_class, scale_class, buf in prepared:
-        blob = gpkg_geometry.encode(line, int(srs))
+    for item in prepared:
+        blob = gpkg_geometry.encode(item.line, int(srs))
         cursor = con.execute(
             f'INSERT INTO "{LABELS_LAYER}" '
             f'("{geom_col}", raw_id, status, reason, annotator, '
             "data_source, road_class, scale_class, buffer, surface) "
             "VALUES (?, NULL, 'added', ?, ?, ?, ?, ?, ?, NULL)",
-            (blob, reason, annotator, data_source, road_class, scale_class, float(buf)),
+            (
+                blob,
+                reason,
+                annotator,
+                data_source,
+                item.road_class,
+                item.scale_class,
+                item.buffer,
+            ),
         )
         label_fid = int(cursor.lastrowid)
         con.execute(
             f'INSERT INTO "{REFERENCE_COPIES_LAYER}" '
             "(label_fid, reference_layer, reference_fid, annotator) VALUES (?, ?, ?, ?)",
-            (label_fid, layer, ref_fid, annotator),
+            (label_fid, layer, item.reference_fid, annotator),
         )
         copied.append(label_fid)
     return tuple(copied)

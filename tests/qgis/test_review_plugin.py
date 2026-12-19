@@ -2843,6 +2843,8 @@ def test_the_replace_button_arms_the_box_tool_and_a_click_writes_nothing(
     assert canvas.mapTool() is panel.tools["B"]
     QTest.mouseClick(canvas.viewport(), Qt.MouseButton.LeftButton, pos=start)
     qgis_app.processEvents()
+    # A straight-line drag has zero height and is also not a box.
+    drag_box(canvas, qgis_app, start, start + QPoint(40, 0))
 
     assert labels.featureCount() == count
     assert stored(zone, "SELECT COUNT(*) FROM labels WHERE reason = 'replaced'") == [

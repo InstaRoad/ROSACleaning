@@ -200,7 +200,7 @@ Taking back the review panel's last write through the review service with `Z`, a
 _Avoid_: Undo fix (for this), Ctrl+Z
 
 **Review position**:
-The flag and the chip an annotator is on, stored in the zone GeoPackage so that reopening the zone resumes on both. The flag list and the chip sweep each keep their own row. After a flag action the position moves to the next unreviewed flag in the list.
+The flag and the chip an annotator is on, stored in the zone GeoPackage so that reopening the zone resumes on both. The flag list and the chip sweep each keep their own row. After a flag action the position moves to the next unreviewed flag in the list when **Go to next flag after an action** is on.
 _Avoid_: Cursor, bookmark
 
 **Chip**:
