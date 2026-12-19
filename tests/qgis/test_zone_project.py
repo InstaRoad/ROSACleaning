@@ -497,7 +497,7 @@ def test_reference_roads_are_a_read_only_line_of_circles(project):
     assert project.layerTreeRoot().findLayer(reference.id()).isVisible()
 
 
-def test_reference_roads_all_classes_is_read_only_hidden_and_mutes_the_excluded_classes(
+def test_reference_roads_all_classes_is_read_only_hidden_and_draws_excluded_classes_ivory(
     project,
 ):
     roads = layer(project, "Reference roads (all classes)")
@@ -513,11 +513,18 @@ def test_reference_roads_all_classes_is_read_only_hidden_and_mutes_the_excluded_
     looks = {str(c.value()): c.symbol() for c in cats}
     assert sorted(looks) == ["excluded", "kept"]
     assert symbol_info(looks["kept"]) == [{"type": "MarkerLine", "marker": "Circle"}]
-    (muted,) = looks["excluded"].symbolLayers()
-    assert (
-        muted.layerType() == "SimpleLine" and muted.penStyle() == Qt.PenStyle.DashLine
-    )
-    assert muted.color().alpha() < 255
+    # An ivory dashed line on a wider dark dashed outline, gaps lined up.
+    outline, ivory = looks["excluded"].symbolLayers()
+    for line in (outline, ivory):
+        assert line.layerType() == "SimpleLine"
+        assert line.penStyle() == Qt.PenStyle.DashLine
+        assert line.useCustomDashPattern()
+    assert outline.customDashVector() == ivory.customDashVector()
+    assert outline.customDashPatternUnit() == ivory.customDashPatternUnit()
+    assert outline.color().getRgb() == (40, 40, 40, 255)
+    assert ivory.color().getRgb() == (255, 255, 240, 200)
+    assert ivory.width() == 0.5
+    assert outline.width() > ivory.width()
     category = QgsExpression(renderer.classAttribute())
     context = QgsExpressionContext()
     for feat in roads.getFeatures():
