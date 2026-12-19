@@ -1404,8 +1404,9 @@ def copy_reference(
 
     label_base, data_source = _reference_source(gpkg)
     ref_path = _reference_file(gpkg)
+    labels_crs = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["crs"]
     where = f"fid IN ({', '.join(str(f) for f in fids)})"
-    ref = _read_reference(gpkg, ref_path, layer, where=where)
+    ref = _read_reference(labels_crs, ref_path, layer, where=where)
     missing = [f for f in fids if f not in ref.index]
     if missing:
         raise ValueError(f"{ref_path} has no reference road with fid {missing}")
@@ -1454,6 +1455,11 @@ class NothingToReplace(Exception):
 # copied work, and ``deleted`` and ``proposed`` rows are not roads now.
 REPLACEABLE_STATUSES = ("kept", "modified")
 
+# A Reference roads road outside the box still comes in when at least this
+# share of its length lies within the road buffer of the rows being deleted
+# (ADR 0007).
+REPLACE_ALONG_SHARE = 0.5
+
 
 def replace_area(
     gpkg,
@@ -1467,26 +1473,32 @@ def replace_area(
 
     ``box`` is ``[minx, miny, maxx, maxy]`` in the zone CRS. Every ``kept`` or
     ``modified`` labels row that intersects it becomes ``deleted`` with reason
-    ``replaced``, whole. Every Reference roads road that intersects it comes
-    in whole as an ``added`` row with reason ``replaced``, the way
-    ``copy_reference`` copies one, logged in ``reference_copies``. Reference
-    roads (all classes) is never read. A reference road copied already is
-    skipped. A box that would change nothing raises ``NothingToReplace``
-    without writing anything. Flags are not touched.
+    ``replaced``, whole. Every Reference roads road that intersects it, or has
+    at least ``REPLACE_ALONG_SHARE`` of its length within the road buffer of
+    the rows being deleted, comes in whole as an ``added`` row with reason
+    ``replaced``, the way ``copy_reference`` copies one, logged in
+    ``reference_copies``. Reference roads (all classes) is never read. A
+    reference road copied already is skipped. A box that would change nothing
+    raises ``NothingToReplace`` without writing anything. Flags are not
+    touched.
     """
     annotator = _checked_annotator(annotator)
     area = _checked_box(box)
     label_base, data_source = _reference_source(gpkg)
     ref_path = _reference_file(gpkg)
-    ref = _read_reference(gpkg, ref_path, REFERENCE_LAYER, bbox=area.bounds)
-    ref = ref[shapely.intersects(ref.geometry.to_numpy(), area)].sort_index()
-    prepared = _prepared_copies(ref, label_base, ref_path)
+    labels_crs = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["crs"]
 
     with _writing(gpkg, record=record) as con:
         ensure_review_tables(con)
+        replaceable = _replaceable_rows(con, area)
+        near = _deleted_buffer(replaceable)
+        reach = area if near is None else shapely.union_all([area, near])
+        ref = _read_reference(labels_crs, ref_path, REFERENCE_LAYER, bbox=reach.bounds)
+        selected = _reference_to_replace(ref, area, near)
+        prepared = _prepared_copies(selected, label_base, ref_path)
         skipped = _copied_already(con, REFERENCE_LAYER, [p[0] for p in prepared])
         to_copy = [p for p in prepared if p[0] not in skipped]
-        to_delete = _replaceable_rows(con, area)
+        to_delete = [fid for fid, _, _ in replaceable]
         if not to_copy and not to_delete:
             raise NothingToReplace(sorted(skipped))
         for fid in to_delete:
@@ -1518,24 +1530,57 @@ def _checked_box(box) -> shapely.Polygon:
     return shapely.box(minx, miny, maxx, maxy)
 
 
-def _replaceable_rows(con, area: shapely.Polygon) -> list[int]:
-    """Labels fids of the ``REPLACEABLE_STATUSES`` rows that intersect
-    ``area``, found through the layer's R-tree, in fid order."""
+def _replaceable_rows(
+    con, area: shapely.Polygon
+) -> list[tuple[int, shapely.Geometry, float | None]]:
+    """``(fid, geometry, buffer)`` of the ``REPLACEABLE_STATUSES`` labels rows
+    that intersect ``area``, found through the layer's R-tree, in fid order."""
     geom = gpkg_geometry.column(con, LABELS_LAYER)
     minx, miny, maxx, maxy = area.bounds
     statuses = ", ".join("?" * len(REPLACEABLE_STATUSES))
     rows = con.execute(
-        f'SELECT l.fid, l."{geom}" FROM "rtree_{LABELS_LAYER}_{geom}" AS r '
+        f'SELECT l.fid, l."{geom}", l.buffer FROM "rtree_{LABELS_LAYER}_{geom}" AS r '
         f'JOIN "{LABELS_LAYER}" AS l ON l.fid = r.id '
         "WHERE r.minx <= ? AND r.maxx >= ? AND r.miny <= ? AND r.maxy >= ? "
         f"AND l.status IN ({statuses}) ORDER BY l.fid",
         (maxx, minx, maxy, miny, *REPLACEABLE_STATUSES),
     ).fetchall()
-    return [
-        int(fid)
-        for fid, blob in rows
-        if blob is not None and shapely.intersects(gpkg_geometry.decode(blob), area)
+    found = []
+    for fid, blob, buf in rows:
+        if blob is None:
+            continue
+        line = gpkg_geometry.decode(blob)
+        if shapely.intersects(line, area):
+            found.append((int(fid), line, None if buf is None else float(buf)))
+    return found
+
+
+def _deleted_buffer(
+    rows: list[tuple[int, shapely.Geometry, float | None]],
+) -> shapely.Geometry | None:
+    """Union of each deleted label road buffered by its own ``buffer`` metres,
+    or ``None`` if none has a positive buffer."""
+    buffered = [
+        shapely.buffer(geom, buf)
+        for _, geom, buf in rows
+        if buf is not None and np.isfinite(buf) and buf > 0
     ]
+    return shapely.union_all(buffered) if buffered else None
+
+
+def _reference_to_replace(ref, area: shapely.Polygon, near):
+    """Rows of ``ref`` that intersect ``area`` or have at least
+    ``REPLACE_ALONG_SHARE`` of their length inside ``near``, in fid order."""
+    if ref.empty:
+        return ref
+    geoms = ref.geometry.to_numpy()
+    touching = shapely.intersects(geoms, area)
+    if near is None:
+        return ref[touching].sort_index()
+    lengths = shapely.length(geoms)
+    covered = shapely.length(shapely.intersection(geoms, near))
+    along = (lengths > 0) & (covered >= REPLACE_ALONG_SHARE * lengths)
+    return ref[touching | along].sort_index()
 
 
 def _reference_source(gpkg) -> tuple[str, str]:
@@ -1554,10 +1599,9 @@ def _reference_file(gpkg) -> Path:
     return ref_path
 
 
-def _read_reference(gpkg, ref_path, layer, *, where=None, bbox=None):
-    """Reference roads of ``layer`` in the zone's labels CRS. ``bbox`` is in
-    that CRS too."""
-    labels_crs = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["crs"]
+def _read_reference(labels_crs, ref_path, layer, *, where=None, bbox=None):
+    """Reference roads of ``layer`` in ``labels_crs``. ``bbox`` is in that CRS
+    too."""
     ref_crs = pyogrio.read_info(ref_path, layer=layer)["crs"]
     same_crs = ref_crs is None or labels_crs is None or ref_crs == labels_crs
     ref = pyogrio.read_dataframe(

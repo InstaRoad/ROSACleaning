@@ -146,7 +146,7 @@ TOOL_PROMPTS = {
     "P": "Click a road piece to pick it.",
     "B": (
         "Drag a box on the map: label roads touching it are replaced with the "
-        "Reference roads touching it. A click does nothing."
+        "Reference roads touching it or running along them. A click does nothing."
     ),
 }
 
@@ -224,8 +224,8 @@ SECTION_HELP = {
         "reason, Draw (L) starts Add Line Feature, and Copy (O) copies "
         "selected Reference roads into Labels. Replace area (B) takes a box "
         "you drag on the map: label roads touching it are deleted and "
-        "Reference roads touching it are copied in, all as replaced; Z "
-        "undoes the whole box."
+        "Reference roads touching it or running along a deleted road are "
+        "copied in, all as replaced; Z undoes the whole box."
     ),
     "Categories": (
         "The category pass, done before the chip sweep. Road categories (6) "

@@ -371,7 +371,7 @@ The buttons in the **Selected roads** section cut a road and delete or keep a pi
 | `K` | Keep piece | Make a deleted piece a road again |
 | `L` | Draw road | Start QGIS's **Add Line Feature** on **Labels**. The form starts on the reason in the **Add reason** list, and you can pick another `added` reason in it |
 | `O` | Copy to labels | Copy every road selected on **Reference roads** or **Reference roads (all classes)** whole into **Labels** as `added` (`additional_reference_road`), mapping its class and recording `data_source` |
-| `B` | Replace area | Drag a box on the map. Label roads that touch it become `deleted` and the **Reference roads** that touch it come in as `added`, all with reason `replaced`. See [Replace an area](#replace-an-area) |
+| `B` | Replace area | Drag a box on the map. Label roads that touch it become `deleted` and the **Reference roads** that touch it or run along a deleted road come in as `added`, all with reason `replaced`. See [Replace an area](#replace-an-area) |
 
 To delete part of a road:
 
@@ -400,10 +400,10 @@ Where the reference roads are better than the labels over a whole area, for exam
 
 1. Press `B`, or click **Replace area (B)**. The map switches to a box tool.
 2. Drag a box over the area and release the mouse. A click without a drag does nothing.
-3. Every `kept` or `modified` road in **Labels** that touches the box becomes `deleted` with reason `replaced`, as a whole road, even where it runs far outside the box. Every road in **Reference roads** that touches the box is copied in whole as `added` with reason `replaced`, with its `data_source` and mapped class, as `O` copies it.
+3. Every `kept` or `modified` road in **Labels** that touches the box becomes `deleted` with reason `replaced`, as a whole road, even where it runs far outside the box. Every road in **Reference roads** that touches the box, or has at least half its length inside the road buffer of a deleted road, is copied in whole as `added` with reason `replaced`, with its `data_source` and mapped class, as `O` copies it.
 4. The status bar says how many roads were deleted, added and skipped, and the map tool you had before comes back.
 
-The box leaves `added` roads alone, yours or another annotator's, and never takes roads from **Reference roads (all classes)**. A reference road that was already copied is skipped. A box with nothing to replace writes nothing, and the panel says so. `Z` undoes the whole replace in one step, and `Shift+Z` redoes it. A long road that only clips the box is deleted along its whole length, so check the area around the box afterwards and copy or draw what's missing.
+The box leaves `added` roads alone, yours or another annotator's, and never takes roads from **Reference roads (all classes)**. A reference road that was already copied is skipped. A box with nothing to replace writes nothing, and the panel says so. `Z` undoes the whole replace in one step, and `Shift+Z` redoes it.
 
 **Reference roads (all classes)** is hidden at start. Turn it on in the **Layers** panel to see every road of the reference source, including the classes **Reference roads** leaves out, such as tracks, footpaths and service roads. Those are drawn as an ivory dashed line with a dark outline. If the imagery shows that one of them is a real car road, copy it as above. It takes the default class of your road label base, `Other Road` on CDNGI or `unclassified` on Overture, unless the reference class maps to another. If the class is wrong, fix it in the form.
 
