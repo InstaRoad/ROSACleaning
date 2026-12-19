@@ -161,6 +161,10 @@ CHIP_ORDER_NAMES = {
 DEFAULT_CHIP_ORDER = "snake_rows"
 CHIP_ORDER_SETTING = "rosa_review_queue/chip_order"
 
+# The annotator's own QGIS setting for whether Apply fix, Reject, Mark
+# reviewed and Undo fix go to the next flag (on, the default) or stay.
+NEXT_FLAG_SETTING = "rosa_review_queue/next_flag_after_action"
+
 # How the flag list marks a reviewed flag: a tick and greyed text.
 REVIEWED_MARK = "\u2713"
 REVIEWED_COLOUR = QColor("#9e9e9e")
@@ -187,6 +191,8 @@ SECTION_HELP = {
         "Filters the flag list by scope (whole zone or current chip), flag "
         "type, and reviewed state. Step through listed flags with , and ., or "
         "pick or type a #number or flag type in the list to jump directly. "
+        "Clear Go to next flag after an action to stay on a flag after Apply "
+        "fix, Reject, Mark reviewed or Undo fix. "
         "Reload queue refreshes the list after external changes to the zone."
     ),
     "Selected flag": (
@@ -360,6 +366,14 @@ class ReviewPanel(QDockWidget):
         self.hide_reviewed = QCheckBox("Hide reviewed")
         self.hide_reviewed.toggled.connect(lambda _: self.refresh())
         filters.addRow("", self.hide_reviewed)
+        self.next_flag_after_action = QCheckBox("Go to next flag after an action")
+        self.next_flag_after_action.setChecked(
+            QgsSettings().value(NEXT_FLAG_SETTING, True, type=bool)
+        )
+        self.next_flag_after_action.toggled.connect(
+            lambda on: QgsSettings().setValue(NEXT_FLAG_SETTING, on)
+        )
+        filters.addRow("", self.next_flag_after_action)
         list_box.addLayout(filters)
         self.hidden_label = QLabel()
         self.hidden_label.setWordWrap(True)
@@ -629,6 +643,7 @@ class ReviewPanel(QDockWidget):
             (self.roads_toggle, hints.ROADS_OVERLAY),
             (self.flags_toggle, hints.FLAGS_OVERLAY),
             (self.show_selection_highlight, hints.SELECTION_HIGHLIGHT),
+            (self.next_flag_after_action, hints.NEXT_FLAG_AFTER_ACTION),
             *(
                 (button, f"Open help for {section}.")
                 for section, button in self.help_buttons.items()
@@ -1664,8 +1679,11 @@ class ReviewPanel(QDockWidget):
             self._say(f"{'Undid' if op == 'undo' else 'Redid'} {name}.", done=True)
 
     def _act_on_flag(self, op: str, item: dict) -> bool:
-        """Send flag action ``op`` on ``item``. Mark reviewed toggles it."""
+        """Send flag action ``op`` on ``item``. Mark reviewed toggles it. With
+        Go to next flag after an action off, the panel stays on ``item``."""
         args = {"reviewed": not item["reviewed"]} if op == "mark_reviewed" else {}
+        if not self.next_flag_after_action.isChecked():
+            args["stay"] = True
         return self._send(op, writes=True, fid=item["fid"], **args)
 
     def _jump(self, index: int):

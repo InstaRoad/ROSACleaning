@@ -78,7 +78,7 @@ The frozen baseline supplies the zones and their kept tiles. The packager builds
   - Tiles (`rosa_zone_tiles`) is read-only and has no review fields.
   - Raw labels are read-only and drawn as a 1.6 mm yellow casing.
   - Reference roads are read-only and drawn as white circles with a black outline every 4 mm, so they never look like a solid label line.
-  - Reference roads (all classes) and Buildings are read-only, hidden at start and in no map theme, so they keep whatever visibility the annotator gives them. Excluded reference classes are a thin grey dashed line. Buildings live outside the version folders, so switching road label base leaves them alone.
+  - Reference roads (all classes) and Buildings are read-only, hidden at start and in no map theme, so they keep whatever visibility the annotator gives them. Excluded reference classes are an ivory dashed line on a wider dark dashed outline. Both lines use one dash pattern, so the gaps line up. A grey line was hard to tell from field boundaries on aerial imagery, and ivory alone was hard to see on pale ground such as dry riverbeds. Buildings live outside the version folders, so switching road label base leaves them alone.
   - Snapping is off at start, as in any new QGIS project. The project sets it to advanced mode, so once an annotator turns it on, it snaps to Labels and Raw labels only. QGIS's default mode would snap to every layer, both reference layers and Chips included.
   - Sentinel-2 RGB draws bands 1, 2 and 3. Sentinel-2 false colour reads the same file and draws bands 4, 1 and 2, which are NIR, red and green.
   - A new label row defaults to `status = added` and the first, small, class of the version's `added_road_classes` table.

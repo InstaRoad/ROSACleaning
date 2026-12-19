@@ -36,7 +36,7 @@ The panel has these parts, from top to bottom:
 
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** The tile, the chip name and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
-- **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
+- **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, the **Go to next flag after an action** checkbox, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
 - **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
 - **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or a chip by its name, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
@@ -103,6 +103,8 @@ The flag list goes in the chip order, then north to south, then west to east ins
 - Pick an entry, and the panel goes straight to that flag. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. While you type in the list, the panel's keys type letters. Picking an entry moves focus back to the panel, and the keys work again.
 
 Moving writes nothing. After an action, from a key or a panel button, the panel goes on to the next flag in the list that is not reviewed.
+
+To stay on the flag after Apply fix, Reject, Mark reviewed or Undo fix, for example to check the result, clear **Go to next flag after an action**. Then press `.` when you're ready to move on. `,`, `.` and the chip keys work the same either way. The panel remembers your choice in your own QGIS settings, so it stays after QGIS restarts.
 
 Moving to another flag never changes which layers show. The view stays as you set it.
 
@@ -391,7 +393,7 @@ To copy one or more reference roads into **Labels**:
 2. Each road is copied whole as an `added` row with `reason = additional_reference_road`, `data_source` set to the reference source (`overture` on CDNGI, `cdngi` on Overture), and its `road_class`, `scale_class` and `buffer` mapped into the zone's road label base. Existing rows in **Labels** are untouched.
 3. Copying a reference road that was already copied from the same layer into this zone is refused, and the panel shows the error in red without writing anything. The two layers hold the same kept roads, so don't copy a road from one layer that you already copied from the other.
 
-**Reference roads (all classes)** is hidden at start. Turn it on in the **Layers** panel to see every road of the reference source, including the classes **Reference roads** leaves out, such as tracks, footpaths and service roads. Those are drawn as a thin grey dashed line. If the imagery shows that one of them is a real car road, copy it as above. It takes the default class of your road label base, `Other Road` on CDNGI or `unclassified` on Overture, unless the reference class maps to another. If the class is wrong, fix it in the form.
+**Reference roads (all classes)** is hidden at start. Turn it on in the **Layers** panel to see every road of the reference source, including the classes **Reference roads** leaves out, such as tracks, footpaths and service roads. Those are drawn as an ivory dashed line with a dark outline. If the imagery shows that one of them is a real car road, copy it as above. It takes the default class of your road label base, `Other Road` on CDNGI or `unclassified` on Overture, unless the reference class maps to another. If the class is wrong, fix it in the form.
 
 Copying goes straight through the review service, so the panel saves your unsaved hand edits first and reloads **Labels** afterwards without moving the map. Never copy-paste or trace reference roads by hand outside the panel, because that drops the `data_source` attribution and copy log.
 
