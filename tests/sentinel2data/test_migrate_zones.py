@@ -775,6 +775,27 @@ def test_a_valid_split_into_deleted_and_kept_pieces_is_carried(
     assert "split raw_id 3: deleted, kept" in result.output
 
 
+def test_a_road_redrawn_as_a_new_row_is_carried_with_replaced_on_both_rows(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    gpkg = train_gpkg(layout_old)
+    with connect(gpkg) as con, con:
+        set_label(con, 2, status="deleted", reason="replaced", annotator="ann")
+        redrawn = insert_label(
+            con, status="added", reason="replaced", road_class="Street", buffer=4.0, annotator="ann",
+            geometry=DRAWN_ROAD,
+        )
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
+
+    after = read_labels(new_gpkg(out / TRAIN_DIR))
+    assert (after.at[2, "status"], after.at[2, "reason"]) == ("deleted", "replaced")
+    assert (after.at[redrawn, "status"], after.at[redrawn, "reason"]) == ("added", "replaced")
+    assert after.geometry[redrawn].equals_exact(DRAWN_ROAD, 0)
+    assert f"Wrote {out / TRAIN_DIR}" in result.output.splitlines()
+
+
 def test_a_single_kept_row_that_moved_is_carried_as_it_is(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
