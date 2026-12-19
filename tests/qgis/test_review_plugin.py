@@ -47,6 +47,7 @@ from rosa_review_queue.client import ReviewClient
 from rosa_review_queue.panel import (
     CHIP_ORDER_SETTING,
     LAYOUT_SETTING,
+    NEXT_FLAG_SETTING,
     REVIEWED_COLOUR,
     ReviewPanel,
 )
@@ -1095,6 +1096,158 @@ def test_the_chip_order_is_the_annotators_setting_and_survives_a_plugin_reload(
         assert reloaded.chip_order.currentData() == "snake_columns"
         reloaded.chip_key("]")
         assert reloaded.state["chip"]["chip"] == "A2"
+    finally:
+        reloaded.release_tools()
+
+
+# --- go to next flag after an action -------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def next_flag_setting():
+    """The annotator's remembered auto-next choice, cleared for each test and
+    put back after it."""
+    settings = QgsSettings()
+    saved = settings.value(NEXT_FLAG_SETTING)
+    settings.remove(NEXT_FLAG_SETTING)
+    yield settings
+    if saved is None:
+        settings.remove(NEXT_FLAG_SETTING)
+    else:
+        settings.setValue(NEXT_FLAG_SETTING, saved)
+
+
+def test_with_go_to_next_flag_off_the_flag_actions_stay_and_the_moves_still_step(
+    zone, panel, qgis_app
+):
+    auto_next = panel.next_flag_after_action
+    assert panel.sections["Flags"].isAncestorOf(auto_next)
+    assert auto_next.text() == "Go to next flag after an action"
+    assert auto_next.isChecked()
+    assert auto_next.toolTip()
+    auto_next.click()
+    assert not auto_next.isChecked()
+
+    def proposal_row(fid):
+        return stored(zone, "SELECT proposal_fid FROM flags WHERE fid = ?", fid)[0][0]
+
+    def status(row):
+        return stored(zone, "SELECT status FROM labels WHERE fid = ?", row)
+
+    start = first_proposal(panel)
+    panel._jump(start)
+    proposal = panel.state["item"]["fid"]
+    row = proposal_row(proposal)
+
+    # A (key) accepts and stays.
+    press_in(panel, qgis_app, Qt.Key.Key_A)
+    assert status(row) == [("added",)]
+    assert panel.state["item"]["fid"] == proposal
+    # Undo fix (button) stays.
+    panel.undo_fix_button.click()
+    qgis_app.processEvents()
+    assert status(row) == [("proposed",)]
+    assert panel.state["item"]["fid"] == proposal
+    # Apply fix (button) stays, then Undo fix again.
+    panel.buttons["A"].click()
+    qgis_app.processEvents()
+    assert status(row) == [("added",)]
+    assert panel.state["item"]["fid"] == proposal
+    panel.undo_fix_button.click()
+    qgis_app.processEvents()
+    # X (key) rejects and stays.
+    press_in(panel, qgis_app, Qt.Key.Key_X)
+    assert status(row) == []
+    assert panel.state["item"]["fid"] == proposal
+
+    # V (key and button) toggles reviewed and stays.
+    at = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if not e[1].endswith(" (proposal)")
+    )
+    panel._jump(at)
+    flag = panel.state["item"]["fid"]
+    press_in(panel, qgis_app, Qt.Key.Key_V)
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", flag) == [(1,)]
+    assert panel.state["item"]["fid"] == flag
+    panel.buttons["V"].click()
+    qgis_app.processEvents()
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", flag) == [(0,)]
+    assert panel.state["item"]["fid"] == flag
+
+    # , and . still step the flag list.
+    listed = [e[0] for e in panel.state["items"]]
+    here = listed.index(flag)
+    press_in(panel, qgis_app, Qt.Key.Key_Period)
+    assert panel.state["item"]["fid"] == listed[here + 1]
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    assert panel.state["item"]["fid"] == flag
+
+    # The Reject button stays too, on another proposal.
+    other = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if e[1].endswith(" (proposal)") and e[0] != proposal
+    )
+    panel._jump(other)
+    second = panel.state["item"]["fid"]
+    panel.buttons["X"].click()
+    qgis_app.processEvents()
+    assert status(proposal_row(second)) == []
+    assert panel.state["item"]["fid"] == second
+
+
+def test_with_go_to_next_flag_on_the_flag_actions_move_on(zone, panel, qgis_app):
+    assert panel.next_flag_after_action.isChecked()
+    listed = [e[0] for e in panel.state["items"]]
+    start = first_proposal(panel)
+    panel._jump(start)
+    press_in(panel, qgis_app, Qt.Key.Key_A)
+    assert panel.state["index"] == start + 1
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    panel.undo_fix_button.click()
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] != listed[start]
+    panel._jump(start)
+    panel.buttons["X"].click()
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] != listed[start]
+    at = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if not e[1].endswith(" (proposal)")
+    )
+    panel._jump(at)
+    flag = panel.state["item"]["fid"]
+    panel.buttons["V"].click()
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] != flag
+
+
+def test_go_to_next_flag_is_the_annotators_setting_and_survives_a_plugin_reload(
+    zone, canvas, client, window, next_flag_setting, qgis_app
+):
+    first = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, first)
+    first.bind(zone)
+    first.next_flag_after_action.click()
+    assert next_flag_setting.value(NEXT_FLAG_SETTING, type=bool) is False
+    first.release_tools()
+    window.removeDockWidget(first)
+
+    reloaded = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, reloaded)
+    reloaded.bind(zone)
+    qgis_app.processEvents()
+    try:
+        assert not reloaded.next_flag_after_action.isChecked()
+        flag = reloaded.state["item"]["fid"]
+        reloaded.buttons["V"].click()
+        qgis_app.processEvents()
+        assert reloaded.state["item"]["fid"] == flag
+        reloaded.next_flag_after_action.click()
+        assert next_flag_setting.value(NEXT_FLAG_SETTING, type=bool) is True
     finally:
         reloaded.release_tools()
 

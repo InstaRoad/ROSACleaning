@@ -36,7 +36,7 @@ The panel has these parts, from top to bottom:
 
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** The tile, the chip name and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
-- **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
+- **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, the **Go to next flag after an action** checkbox, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
 - **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
 - **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or a chip by its name, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
@@ -103,6 +103,8 @@ The flag list goes in the chip order, then north to south, then west to east ins
 - Pick an entry, and the panel goes straight to that flag. Or click the list, type part of an entry, such as `#12` or `stub`, and pick a match. While you type in the list, the panel's keys type letters. Picking an entry moves focus back to the panel, and the keys work again.
 
 Moving writes nothing. After an action, from a key or a panel button, the panel goes on to the next flag in the list that is not reviewed.
+
+To stay on the flag after Apply fix, Reject, Mark reviewed or Undo fix, for example to check the result, clear **Go to next flag after an action**. Then press `.` when you're ready to move on. `,`, `.` and the chip keys work the same either way. The panel remembers your choice in your own QGIS settings, so it stays after QGIS restarts.
 
 Moving to another flag never changes which layers show. The view stays as you set it.
 

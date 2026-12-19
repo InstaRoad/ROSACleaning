@@ -60,6 +60,10 @@ FLAGS_OVERLAY = "Show or hide the flag points and areas on the map."
 SELECTION_HIGHLIGHT = (
     "Show or hide selection colouring and outlines. The features stay selected."
 )
+NEXT_FLAG_AFTER_ACTION = (
+    "On: Apply fix, Reject, Mark reviewed and Undo fix go to the next flag. "
+    "Off: they stay on this flag. , and . still step the list."
+)
 MENU_HINT = "rosaReviewHint"
 SELECT_FLAG = "Select this flag in the review panel and keep the map in place."
 COPY_ROAD = "Copy this reference road into Labels as an added road."
