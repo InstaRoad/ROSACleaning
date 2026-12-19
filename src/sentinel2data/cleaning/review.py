@@ -121,7 +121,9 @@ class ReferenceAlreadyCopied(Exception):
         ids = ", ".join(str(f) for f in self.fids)
         noun = "road" if len(self.fids) == 1 else "roads"
         verb = "was" if len(self.fids) == 1 else "were"
-        super().__init__(f"Reference {noun} {ids} {verb} already copied into this zone.")
+        super().__init__(
+            f"Reference {noun} {ids} {verb} already copied into this zone."
+        )
 
 
 # What the flag list covers: the whole zone, or only the current chip.
@@ -292,9 +294,7 @@ def order_chips(
     """Order ``chip_items`` across the zone's whole chip grid by their
     ``grid_row`` and ``grid_col``; non-kept tiles have no chips to visit."""
     if chip_order not in CHIP_ORDERS:
-        raise ValueError(
-            f"chip order must be one of {CHIP_ORDERS}, got {chip_order!r}"
-        )
+        raise ValueError(f"chip order must be one of {CHIP_ORDERS}, got {chip_order!r}")
 
     def key(chip: ChipItem) -> tuple[int, int, int]:
         gr, gc = chip.grid_row, chip.grid_col
@@ -364,7 +364,13 @@ def hidden_detectors(gpkg) -> set[str]:
 def _all_items_and_chips(
     gpkg, flags, *, chip_order: str = DEFAULT_CHIP_ORDER
 ) -> tuple[list[FlagItem], list[ChipItem]]:
-    tiles = pyogrio.read_dataframe(gpkg, layer=TILES_LAYER, columns=["tile_id"], read_geometry=False, fid_as_index=True)
+    tiles = pyogrio.read_dataframe(
+        gpkg,
+        layer=TILES_LAYER,
+        columns=["tile_id"],
+        read_geometry=False,
+        fid_as_index=True,
+    )
     chips_df = pyogrio.read_dataframe(gpkg, layer=CHIPS_LAYER, fid_as_index=True)
     fixed, rejected = _logged_fixes(gpkg)
 
@@ -380,7 +386,9 @@ def _all_items_and_chips(
     rank_of = {chip.fid: n for n, chip in enumerate(chip_items)}
     chip_rank = np.array(
         [
-            rank_of[canonical_chips[p].fid] if p < len(canonical_chips) else len(rank_of)
+            rank_of[canonical_chips[p].fid]
+            if p < len(canonical_chips)
+            else len(rank_of)
             for p in chip_pos
         ],
         dtype=int,
@@ -1304,9 +1312,7 @@ def _deleted_raw_ids(con, flag_type, raw_ids, location) -> list[int]:
 
 def _clear_position(con, layer: str = FLAGS_LAYER):
     ensure_review_tables(con)
-    con.execute(
-        f'DELETE FROM "{REVIEW_POSITION_LAYER}" WHERE layer = ?', (layer,)
-    )
+    con.execute(f'DELETE FROM "{REVIEW_POSITION_LAYER}" WHERE layer = ?', (layer,))
 
 
 def _read_flags(gpkg, **kwargs):
@@ -1387,35 +1393,190 @@ def copy_reference(
     """
     annotator = _checked_annotator(annotator)
     if layer not in REFERENCE_LAYERS:
-        raise ValueError(f"{layer!r} is not a reference layer; expected one of {', '.join(REFERENCE_LAYERS)}")
+        raise ValueError(
+            f"{layer!r} is not a reference layer; expected one of {', '.join(REFERENCE_LAYERS)}"
+        )
     fids = [int(f) for f in reference_fids]
     if not fids:
         raise ValueError("Select at least one reference road to copy.")
     if len(set(fids)) != len(fids):
         raise ValueError(f"Duplicate reference road fid in {fids}")
 
-    label_base = package_label_base(gpkg)
-    if label_base not in LABEL_BASES:
-        raise ValueError(f"{gpkg}: unknown label_base {label_base!r}")
-    data_source = reference_of(label_base)
-
-    ref_path = reference_path(Path(gpkg))
-    if not ref_path.exists():
-        raise FileNotFoundError(f"No reference roads file at {ref_path}")
-
+    label_base, data_source = _reference_source(gpkg)
+    ref_path = _reference_file(gpkg)
     where = f"fid IN ({', '.join(str(f) for f in fids)})"
-    ref = pyogrio.read_dataframe(ref_path, layer=layer, fid_as_index=True, where=where)
+    ref = _read_reference(gpkg, ref_path, layer, where=where)
     missing = [f for f in fids if f not in ref.index]
     if missing:
         raise ValueError(f"{ref_path} has no reference road with fid {missing}")
+    prepared = _prepared_copies(ref.loc[fids], label_base, ref_path)
 
+    with _writing(gpkg, record=record) as con:
+        ensure_review_tables(con)
+        already = sorted(_copied_already(con, layer, fids))
+        if already:
+            raise ReferenceAlreadyCopied(already)
+        return _insert_copies(
+            con,
+            prepared,
+            layer=layer,
+            reason="additional_reference_road",
+            annotator=annotator,
+            data_source=data_source,
+        )
+
+
+@dataclass(frozen=True)
+class ReplacedArea:
+    """What a Replace area did: the label fids it set to ``deleted``, the
+    label fids it added, and the Reference roads fids it skipped because
+    they were copied into the zone already."""
+
+    deleted: tuple[int, ...]
+    added: tuple[int, ...]
+    skipped: tuple[int, ...]
+
+
+class NothingToReplace(Exception):
+    """Replace area over a box with no label road to delete and no reference
+    road to add."""
+
+    def __init__(self, skipped=()):
+        self.skipped = tuple(skipped)
+        message = "No label road or Reference roads road to replace in this box."
+        if self.skipped:
+            ids = ", ".join(str(f) for f in self.skipped)
+            message += f" Reference roads {ids} were already copied into this zone."
+        super().__init__(message + " Nothing was written.")
+
+
+# The label statuses a Replace area deletes. ``added`` rows are drawn or
+# copied work, and ``deleted`` and ``proposed`` rows are not roads now.
+REPLACEABLE_STATUSES = ("kept", "modified")
+
+
+def replace_area(
+    gpkg,
+    box,
+    *,
+    annotator: str,
+    record: review_history.Recording | None = None,
+) -> ReplacedArea:
+    """Replace the label roads in ``box`` with the zone's Reference roads, as
+    one write (ADR 0007).
+
+    ``box`` is ``[minx, miny, maxx, maxy]`` in the zone CRS. Every ``kept`` or
+    ``modified`` labels row that intersects it becomes ``deleted`` with reason
+    ``replaced``, whole. Every Reference roads road that intersects it comes
+    in whole as an ``added`` row with reason ``replaced``, the way
+    ``copy_reference`` copies one, logged in ``reference_copies``. Reference
+    roads (all classes) is never read. A reference road copied already is
+    skipped. A box that would change nothing raises ``NothingToReplace``
+    without writing anything. Flags are not touched.
+    """
+    annotator = _checked_annotator(annotator)
+    area = _checked_box(box)
+    label_base, data_source = _reference_source(gpkg)
+    ref_path = _reference_file(gpkg)
+    ref = _read_reference(gpkg, ref_path, REFERENCE_LAYER, bbox=area.bounds)
+    ref = ref[shapely.intersects(ref.geometry.to_numpy(), area)].sort_index()
+    prepared = _prepared_copies(ref, label_base, ref_path)
+
+    with _writing(gpkg, record=record) as con:
+        ensure_review_tables(con)
+        skipped = _copied_already(con, REFERENCE_LAYER, [p[0] for p in prepared])
+        to_copy = [p for p in prepared if p[0] not in skipped]
+        to_delete = _replaceable_rows(con, area)
+        if not to_copy and not to_delete:
+            raise NothingToReplace(sorted(skipped))
+        for fid in to_delete:
+            con.execute(
+                f"UPDATE \"{LABELS_LAYER}\" SET status = 'deleted', "
+                "reason = 'replaced', annotator = ? WHERE fid = ?",
+                (annotator, fid),
+            )
+        added = _insert_copies(
+            con,
+            to_copy,
+            layer=REFERENCE_LAYER,
+            reason="replaced",
+            annotator=annotator,
+            data_source=data_source,
+        )
+    return ReplacedArea(tuple(to_delete), added, tuple(sorted(skipped)))
+
+
+def _checked_box(box) -> shapely.Polygon:
+    try:
+        minx, miny, maxx, maxy = (float(v) for v in box)
+    except (TypeError, ValueError):
+        raise ValueError(f"box must be [minx, miny, maxx, maxy], got {box!r}") from None
+    if not (
+        np.isfinite([minx, miny, maxx, maxy]).all() and minx < maxx and miny < maxy
+    ):
+        raise ValueError(f"box must have minx < maxx and miny < maxy, got {box!r}")
+    return shapely.box(minx, miny, maxx, maxy)
+
+
+def _replaceable_rows(con, area: shapely.Polygon) -> list[int]:
+    """Labels fids of the ``REPLACEABLE_STATUSES`` rows that intersect
+    ``area``, found through the layer's R-tree, in fid order."""
+    geom = gpkg_geometry.column(con, LABELS_LAYER)
+    minx, miny, maxx, maxy = area.bounds
+    statuses = ", ".join("?" * len(REPLACEABLE_STATUSES))
+    rows = con.execute(
+        f'SELECT l.fid, l."{geom}" FROM "rtree_{LABELS_LAYER}_{geom}" AS r '
+        f'JOIN "{LABELS_LAYER}" AS l ON l.fid = r.id '
+        "WHERE r.minx <= ? AND r.maxx >= ? AND r.miny <= ? AND r.maxy >= ? "
+        f"AND l.status IN ({statuses}) ORDER BY l.fid",
+        (maxx, minx, maxy, miny, *REPLACEABLE_STATUSES),
+    ).fetchall()
+    return [
+        int(fid)
+        for fid, blob in rows
+        if blob is not None and shapely.intersects(gpkg_geometry.decode(blob), area)
+    ]
+
+
+def _reference_source(gpkg) -> tuple[str, str]:
+    """The zone's road label base and the ``data_source`` of its reference
+    roads."""
+    label_base = package_label_base(gpkg)
+    if label_base not in LABEL_BASES:
+        raise ValueError(f"{gpkg}: unknown label_base {label_base!r}")
+    return label_base, reference_of(label_base)
+
+
+def _reference_file(gpkg) -> Path:
+    ref_path = reference_path(Path(gpkg))
+    if not ref_path.exists():
+        raise FileNotFoundError(f"No reference roads file at {ref_path}")
+    return ref_path
+
+
+def _read_reference(gpkg, ref_path, layer, *, where=None, bbox=None):
+    """Reference roads of ``layer`` in the zone's labels CRS. ``bbox`` is in
+    that CRS too."""
     labels_crs = pyogrio.read_info(gpkg, layer=LABELS_LAYER)["crs"]
-    if ref.crs is not None and labels_crs is not None and ref.crs != labels_crs:
+    ref_crs = pyogrio.read_info(ref_path, layer=layer)["crs"]
+    same_crs = ref_crs is None or labels_crs is None or ref_crs == labels_crs
+    ref = pyogrio.read_dataframe(
+        ref_path,
+        layer=layer,
+        fid_as_index=True,
+        where=where,
+        bbox=bbox if same_crs else None,
+    )
+    if not same_crs:
         ref = ref.to_crs(labels_crs)
+    return ref
 
+
+def _prepared_copies(ref, label_base, ref_path) -> list:
+    """(reference fid, 2D line, road_class, scale_class, buffer) for each
+    road of ``ref``, in its order, the class mapped to a label class."""
     prepared = []
-    for ref_fid in fids:
-        row = ref.loc[ref_fid]
+    for ref_fid, row in ref.iterrows():
         geom = row.geometry
         if geom is None or geom.is_empty:
             raise ValueError(f"{ref_path}: reference road {ref_fid} has empty geometry")
@@ -1426,43 +1587,51 @@ def copy_reference(
             )
         ref_class = _or_none(row["road_class"]) if "road_class" in ref.columns else None
         road_class, scale_class, buf = reference_label_class(label_base, ref_class)
-        prepared.append((ref_fid, line, road_class, scale_class, buf))
+        prepared.append((int(ref_fid), line, road_class, scale_class, buf))
+    return prepared
 
-    with _writing(gpkg, record=record) as con:
-        ensure_review_tables(con)
-        placeholders = ", ".join("?" * len(fids))
-        already = [
-            int(r[0])
-            for r in con.execute(
-                f'SELECT reference_fid FROM "{REFERENCE_COPIES_LAYER}" '
-                f"WHERE reference_layer = ? AND reference_fid IN ({placeholders}) "
-                "ORDER BY reference_fid",
-                [layer, *fids],
-            ).fetchall()
-        ]
-        if already:
-            raise ReferenceAlreadyCopied(already)
-        geom_col, srs = con.execute(
-            "SELECT column_name, srs_id FROM gpkg_geometry_columns WHERE table_name = ?",
-            (LABELS_LAYER,),
-        ).fetchone()
-        copied = []
-        for ref_fid, line, road_class, scale_class, buf in prepared:
-            blob = gpkg_geometry.encode(line, int(srs))
-            cursor = con.execute(
-                f'INSERT INTO "{LABELS_LAYER}" '
-                f'("{geom_col}", raw_id, status, reason, annotator, '
-                "data_source, road_class, scale_class, buffer, surface) "
-                "VALUES (?, NULL, 'added', 'additional_reference_road', ?, ?, ?, ?, ?, NULL)",
-                (blob, annotator, data_source, road_class, scale_class, float(buf)),
-            )
-            label_fid = int(cursor.lastrowid)
-            con.execute(
-                f'INSERT INTO "{REFERENCE_COPIES_LAYER}" '
-                "(label_fid, reference_layer, reference_fid, annotator) VALUES (?, ?, ?, ?)",
-                (label_fid, layer, ref_fid, annotator),
-            )
-            copied.append(label_fid)
+
+def _copied_already(con, layer, ref_fids) -> set[int]:
+    """Those of ``ref_fids`` of ``layer`` logged in ``reference_copies``."""
+    if not ref_fids:
+        return set()
+    placeholders = ", ".join("?" * len(ref_fids))
+    return {
+        int(r[0])
+        for r in con.execute(
+            f'SELECT reference_fid FROM "{REFERENCE_COPIES_LAYER}" '
+            f"WHERE reference_layer = ? AND reference_fid IN ({placeholders})",
+            [layer, *ref_fids],
+        )
+    }
+
+
+def _insert_copies(
+    con, prepared, *, layer, reason, annotator, data_source
+) -> tuple[int, ...]:
+    """Insert ``prepared`` reference roads as ``added`` labels rows with
+    ``reason``, each logged in ``reference_copies``. Returns the new fids."""
+    geom_col, srs = con.execute(
+        "SELECT column_name, srs_id FROM gpkg_geometry_columns WHERE table_name = ?",
+        (LABELS_LAYER,),
+    ).fetchone()
+    copied = []
+    for ref_fid, line, road_class, scale_class, buf in prepared:
+        blob = gpkg_geometry.encode(line, int(srs))
+        cursor = con.execute(
+            f'INSERT INTO "{LABELS_LAYER}" '
+            f'("{geom_col}", raw_id, status, reason, annotator, '
+            "data_source, road_class, scale_class, buffer, surface) "
+            "VALUES (?, NULL, 'added', ?, ?, ?, ?, ?, ?, NULL)",
+            (blob, reason, annotator, data_source, road_class, scale_class, float(buf)),
+        )
+        label_fid = int(cursor.lastrowid)
+        con.execute(
+            f'INSERT INTO "{REFERENCE_COPIES_LAYER}" '
+            "(label_fid, reference_layer, reference_fid, annotator) VALUES (?, ?, ?, ?)",
+            (label_fid, layer, ref_fid, annotator),
+        )
+        copied.append(label_fid)
     return tuple(copied)
 
 
@@ -1520,8 +1689,14 @@ def reclassify(
         }
         missing = [f for f in fids if f not in rows]
         if missing:
-            raise ValueError(f"No label with fid {', '.join(map(str, missing))} in this zone.")
-        not_roads = {f: status for f, (status, _, _) in rows.items() if status not in ROAD_STATUSES}
+            raise ValueError(
+                f"No label with fid {', '.join(map(str, missing))} in this zone."
+            )
+        not_roads = {
+            f: status
+            for f, (status, _, _) in rows.items()
+            if status not in ROAD_STATUSES
+        }
         if not_roads:
             raise NotARoad(not_roads)
         changed = []
@@ -1555,7 +1730,12 @@ def set_categories_done(
         con.execute(
             f'UPDATE "{CATEGORY_PASS_LAYER}" SET done = ?, annotator = ?, changed_at = ? '
             "WHERE done IS NOT ?",
-            (bool(done), annotator, pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"), bool(done)),
+            (
+                bool(done),
+                annotator,
+                pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
+                bool(done),
+            ),
         )
 
 

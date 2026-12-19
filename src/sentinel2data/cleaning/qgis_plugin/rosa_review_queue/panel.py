@@ -123,8 +123,11 @@ ROAD_KEYS = {
     "D": "Delete piece",
     "L": "Draw road",
     "O": "Copy to labels",
+    "B": "Replace area",
 }
-MAP_TOOL_KEYS = ("C", "P", "L")
+MAP_TOOL_KEYS = ("C", "P", "L", "B")
+# Road tools that need the Reference roads layer.
+REFERENCE_KEYS = ("O", "B")
 # Road tool key -> (row, column, columns spanned) in the panel's grid.
 ROAD_GRID = {
     "C": (0, 0, 1),
@@ -133,8 +136,19 @@ ROAD_GRID = {
     "D": (1, 1, 1),
     "L": (2, 0, 2),
     "O": (3, 0, 2),
+    "B": (4, 0, 2),
 }
 
+
+# What the status bar says when a road map tool is armed.
+TOOL_PROMPTS = {
+    "C": "Click a road to cut it there.",
+    "P": "Click a road piece to pick it.",
+    "B": (
+        "Drag a box on the map: label roads touching it are replaced with the "
+        "Reference roads touching it. A click does nothing."
+    ),
+}
 
 # The annotator's own QGIS setting for the panel's layout, Tabs or Split.
 LAYOUT_SETTING = "rosa_review_queue/layout"
@@ -208,7 +222,10 @@ SECTION_HELP = {
         "Ctrl+Z undoes hand edits). Cut (C) splits a road, Pick (P) selects a "
         "piece, Delete (D) and Keep (K) set its status with the chosen "
         "reason, Draw (L) starts Add Line Feature, and Copy (O) copies "
-        "selected Reference roads into Labels."
+        "selected Reference roads into Labels. Replace area (B) takes a box "
+        "you drag on the map: label roads touching it are deleted and "
+        "Reference roads touching it are copied in, all as replaced; Z "
+        "undoes the whole box."
     ),
     "Categories": (
         "The category pass, done before the chip sweep. Road categories (6) "
@@ -265,6 +282,8 @@ class ReviewPanel(QDockWidget):
         self._labels = None
         self._drawing = False
         self._draw_tool = None
+        # The map tool in use when B armed the box tool, put back after a box.
+        self._tool_before_box = None
         self._flag_watchers: list = []
         self._syncing_selection = 0
         self._layer_tree_root = None
@@ -462,6 +481,7 @@ class ReviewPanel(QDockWidget):
             self.tools = {
                 "C": roads.ClickTool(canvas, self._cut_at),
                 "P": roads.ClickTool(canvas, self._pick_at),
+                "B": roads.BoxTool(canvas, self._replace_box),
             }
             canvas.mapToolSet.connect(self._tool_changed)
             canvas.contextMenuAboutToShow.connect(self._populate_context_menu)
@@ -1329,10 +1349,10 @@ class ReviewPanel(QDockWidget):
         if key == "L":
             self._draw()
             return
+        if key in REFERENCE_KEYS and self.zone.project.mapLayer(REFERENCE) is None:
+            self._say("This project has no Reference roads layer.", error=True)
+            return
         if key == "O":
-            if self.zone.project.mapLayer(REFERENCE) is None:
-                self._say("This project has no Reference roads layer.", error=True)
-                return
             self._copy_selected_reference(self.zone.project)
             return
         if key in MAP_TOOL_KEYS:
@@ -1340,12 +1360,10 @@ class ReviewPanel(QDockWidget):
             if tool is None:
                 return
             if self._roads_shown():
+                if key == "B" and self.canvas.mapTool() is not tool:
+                    self._tool_before_box = self.canvas.mapTool()
                 self.canvas.setMapTool(tool)
-                self._say(
-                    "Click a road to cut it there."
-                    if key == "C"
-                    else "Click a road piece to pick it."
-                )
+                self._say(TOOL_PROMPTS[key])
             self.road_buttons[key].setChecked(self.canvas.mapTool() is tool)
             return
         labels = self.zone.project.mapLayer(LABELS)
@@ -1580,6 +1598,31 @@ class ReviewPanel(QDockWidget):
         road = roads.road_at(labels, point, tolerance, statuses)
         return labels, point, tolerance, road
 
+    def _replace_box(self, box):
+        """Replace the label roads in ``box`` (map coordinates), dragged with
+        the box tool, with the Reference roads in it, then put back the map
+        tool in use before B."""
+        labels = self.zone.project.mapLayer(LABELS) if self.zone else None
+        if labels is None or not self._roads_shown():
+            return
+        box = self.tools["B"].toLayerCoordinates(labels, box)
+        before, self._tool_before_box = self._tool_before_box, None
+        if before is not None:
+            self.canvas.setMapTool(before)
+        else:
+            self.canvas.unsetMapTool(self.tools["B"])
+        self._send(
+            "replace_area",
+            writes=True,
+            zoom=False,
+            box=[
+                box.xMinimum(),
+                box.yMinimum(),
+                box.xMaximum(),
+                box.yMaximum(),
+            ],
+        )
+
     def _roads_shown(self) -> bool:
         """Whether Labels is on the map, so Pick and Cut act on roads the
         annotator can see. If not, say how to show them."""
@@ -1767,6 +1810,8 @@ class ReviewPanel(QDockWidget):
                 if op == "previous_flag"
                 else "That is the list's last flag."
             )
+        elif op == "replace_area":
+            self._say(_replaced_text(answer), done=True)
         elif op in DONE:
             done = DONE[op] if args.get("reviewed", True) else "marked unreviewed"
             self._say(f"#{args['fid']}: {done}. {deleted}".strip(), done=True)
@@ -1866,7 +1911,10 @@ class ReviewPanel(QDockWidget):
         for key, button in self.road_buttons.items():
             button.setEnabled(
                 self.zone is not None
-                and (key != "O" or self.zone.project.mapLayer(REFERENCE) is not None)
+                and (
+                    key not in REFERENCE_KEYS
+                    or self.zone.project.mapLayer(REFERENCE) is not None
+                )
                 and (
                     key not in MAP_TOOL_KEYS
                     or key in self.tools
@@ -2259,3 +2307,18 @@ def _context_choice_label(hit) -> str:
     flag_type = hit.type or "flag"
     suffix = " (Reviewed)" if hit.reviewed else ""
     return f"Select {flag_type} #{hit.fid}{suffix}"
+
+
+def _replaced_text(answer: dict) -> str:
+    """The status bar's report of what a Replace area did."""
+
+    def roads(n: int, kind: str) -> str:
+        return f"{n} {kind} road{'' if n == 1 else 's'}"
+
+    text = (
+        f"Replaced the area: deleted {roads(len(answer['deleted']), 'label')}, "
+        f"added {roads(len(answer['added']), 'reference')}"
+    )
+    if skipped := answer["skipped"]:
+        text += f", skipped {roads(len(skipped), 'reference')} already copied"
+    return text + ". Z undoes it."
