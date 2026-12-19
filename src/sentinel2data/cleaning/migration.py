@@ -23,11 +23,13 @@ Into each version, given its old package:
    single ``kept`` row whose geometry differs from its raw road gets the raw
    geometry back.
 4. Writes the labels into the staged package with their fids, copies the
-   chips' ``reviewed`` and ``annotator``, and writes its reviewed flags with
-   their fids. Up to version 3 a flag held a ``decision`` (``real`` and
+   chips' ``reviewed`` and ``annotator`` and, from version 5, the category
+   pass record, and writes its reviewed flags with their fids. Up to version 3 a flag held a ``decision`` (``real`` and
    ``not_defect`` become reviewed; ``pending`` and ``needs_qgis`` do not)
    and tiles held ``reviewed``, ``note`` and ``annotator`` (each reviewed
    kept tile becomes 16 reviewed chips, and the tile review fields drop).
+   Up to version 4 a chip was numbered 1..16 within its tile; it is matched
+   to the staged chip by its place on the zone grid, which names it.
 
 Then it runs the detectors on each staged version. ``detect`` never changes a
 reviewed flag and adds no flag with a key one already has, so a reviewed flag
@@ -55,6 +57,7 @@ import pyogrio
 from sentinel2data.cleaning import gpkg_geometry
 from sentinel2data.cleaning.allocation import annotator_of
 from sentinel2data.cleaning.contract import (
+    CATEGORY_PASS_LAYER,
     CHIP_COLUMNS,
     CHIP_ROWS,
     CHIPS_LAYER,
@@ -68,7 +71,9 @@ from sentinel2data.cleaning.contract import (
     PROPOSAL_ROWS_LAYER,
     RAW_LABELS_LAYER,
     REFERENCE_COPIES_LAYER,
+    REFERENCE_LAYER,
     TILES_LAYER,
+    chip_place,
     is_reviewed,
 )
 from sentinel2data.cleaning.detect import detect_zone, find_packaged_zones
@@ -84,12 +89,14 @@ from sentinel2data.cleaning.packager import (
     read_label_base_file,
     zone_folder_of,
 )
-from sentinel2data.cleaning.review import ensure_review_tables
 
 # Up to version 3, tile fields that held an annotator's review.
 V3_TILE_WORK_FIELDS = ("reviewed", "note", "annotator")
-# Columns carried for chips, matched to the rebuilt chips by (tile_id, chip).
-CHIP_CARRY_COLUMNS = ("tile_id", "chip", "reviewed", "annotator")
+# Columns carried for chips, matched to the rebuilt chips by their place on the
+# zone grid. Version 4 chips are read as V4_CHIP_COLUMNS: numbered 1..16 within
+# their tile.
+CHIP_CARRY_COLUMNS = ("grid_row", "grid_col", "reviewed", "annotator")
+V4_CHIP_COLUMNS = ("tile_id", "chip", "reviewed", "annotator")
 # The column of ``OldPackage.labels`` and ``flags`` that holds each row's geometry blob.
 GEOMETRY = "__geometry__"
 # The review core's logs of what each flag's fix did to labels, by ``flag_fid``.
@@ -110,16 +117,20 @@ class OldPackage:
     version: int
     labels: pd.DataFrame
     raw: pd.DataFrame  # raw_id and GEOMETRY
-    tiles: pd.DataFrame  # tile_id, status (and V3_TILE_WORK_FIELDS up to version 3)
+    tiles: pd.DataFrame  # tile_id, row, col, status (and V3_TILE_WORK_FIELDS up to version 3)
     flags: pd.DataFrame
     # The largest labels fid the package ever used, deleted rows included.
     last_label_fid: int
     # Review log table -> its rows, for the ones the package has.
     logs: dict[str, pd.DataFrame] = field(default_factory=dict)
-    # Carried chip review rows: tile_id, chip, reviewed, annotator.
+    # Carried chip review rows: CHIP_CARRY_COLUMNS (V4_CHIP_COLUMNS until
+    # translated to version 5).
     chips: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=CHIP_CARRY_COLUMNS))
     # Copied reference roads log (keyed by label_fid/reference_fid, not flag_fid).
     reference_copies: pd.DataFrame | None = None
+    # The category pass record, from version 5; None before, so the rebuilt
+    # package's record, not done, stays.
+    category_pass: pd.DataFrame | None = None
 
     def reviewed_flags(self) -> pd.DataFrame:
         return self.flags.loc[is_reviewed(self.flags)]
@@ -345,12 +356,48 @@ def _v3_to_v4(package: OldPackage) -> StepResult:
                     {"tile_id": tile_id, "chip": chip, "reviewed": True, "annotator": annotator}
                 )
             translations.append(f"reviewed tile {tile_id} -> {n_chips} reviewed chips")
-    package.chips = pd.DataFrame(chip_rows, columns=CHIP_CARRY_COLUMNS)
+    package.chips = pd.DataFrame(chip_rows, columns=V4_CHIP_COLUMNS)
     return StepResult(translations, problems)
 
 
+def _v4_to_v5(package: OldPackage) -> StepResult:
+    """Name the reference layer of each copied reference road: a v4 package
+    copied only from ``REFERENCE_LAYER``. Place each chip, numbered 1..16
+    within its tile, on the zone grid.
+
+    Version 5's new layers come with the rebuild: the all-classes reference
+    roads are written fresh next to the zone GeoPackage, the buildings are
+    clipped from the buildings cache into the zone folder, the chips are named
+    from their place on the grid, the reasons list ``reclassified``, the
+    added-road classes list the small class first, and the category pass
+    starts not done."""
+    copies = package.reference_copies
+    if copies is not None:
+        copies["reference_layer"] = REFERENCE_LAYER
+    tile_at = package.tiles.set_index("tile_id")[["row", "col"]]
+    chips = package.chips
+    tile = tile_at.loc[chips["tile_id"]]
+    grid_row, grid_col = chip_place(
+        tile["row"].astype(int).to_numpy(),
+        tile["col"].astype(int).to_numpy(),
+        chips["chip"].astype(int).to_numpy() - 1,
+    )
+    package.chips = pd.DataFrame(
+        {
+            "grid_row": grid_row,
+            "grid_col": grid_col,
+            "reviewed": chips["reviewed"].to_numpy(),
+            "annotator": chips["annotator"].to_numpy(),
+        },
+        columns=CHIP_CARRY_COLUMNS,
+    )
+    return StepResult()
+
+
 # Package version -> the step that translates a package of that version to the next.
-VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4}
+VERSION_STEPS: dict[int, Callable[[OldPackage], StepResult]] = {
+    1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5,
+}
 assert set(VERSION_STEPS) == set(range(1, PACKAGE_VERSION)), "every old version needs a step"
 
 
@@ -574,6 +621,8 @@ def _carry_over(old_gpkg: Path, new_gpkg: Path, migration: VersionMigration, fla
     migration.summary = summarise_labels(labels)
     migration.problems += _write_rows(new_gpkg, LABELS_LAYER, labels, last_fid=package.last_label_fid)
     _write_chips(new_gpkg, package.chips)
+    if package.category_pass is not None:
+        migration.problems += _write_rows(new_gpkg, CATEGORY_PASS_LAYER, package.category_pass)
     migration.problems += _write_rows(new_gpkg, FLAGS_LAYER, package.reviewed_flags())
     return package
 
@@ -591,7 +640,6 @@ def _keep_found_flags(gpkg, package: OldPackage, found_keys, migration: VersionM
             f'DELETE FROM "{LABELS_LAYER}" WHERE fid = ? AND status = \'proposed\' AND annotator IS NULL',
             [(int(fid),) for fid in not_found["proposal_fid"] if not _missing(fid)],
         )
-        ensure_review_tables(con)
     migration.dropped_flags = [f"fid {fid} {flag_type}" for fid, flag_type in zip(not_found.index, not_found["type"])]
     carried = reviewed.index.difference(not_found.index)
     migration.carried_flags = len(carried)
@@ -633,15 +681,11 @@ def _read_old(gpkg, version) -> OldPackage:
             if REFERENCE_COPIES_LAYER in tables
             else None
         )
+        category_pass = _read_table(con, CATEGORY_PASS_LAYER) if CATEGORY_PASS_LAYER in tables else None
         chips = (
-            pd.read_sql_query(
-                f'SELECT c.fid, t.tile_id, c.chip, c.reviewed, c.annotator '
-                f'FROM "{CHIPS_LAYER}" AS c JOIN "{TILES_LAYER}" AS t ON t.fid = c.tile_fid',
-                con,
-                index_col="fid",
-            )
+            _read_chips(con, version)
             if version >= 4 and CHIPS_LAYER in tables
-            else pd.DataFrame(columns=CHIP_CARRY_COLUMNS)
+            else pd.DataFrame(columns=V4_CHIP_COLUMNS)
         )
         # GeoPackage fids only grow: sqlite_sequence holds the largest one ever used.
         sequence = con.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (LABELS_LAYER,)).fetchone()
@@ -650,7 +694,9 @@ def _read_old(gpkg, version) -> OldPackage:
         if column not in flags:
             flags[column] = pd.Series(pd.NA, index=flags.index, dtype="object")
     last_fid = max([int(fid) for fid in labels.index] + [int(sequence[0]) if sequence else 0], default=0)
-    tile_cols = ["tile_id", "status", *V3_TILE_WORK_FIELDS] if version < 4 else ["tile_id", "status"]
+    tile_cols = ["tile_id", "row", "col", "status"]
+    if version < 4:
+        tile_cols += V3_TILE_WORK_FIELDS
     tiles = tiles.filter(items=tile_cols)
     return OldPackage(
         version,
@@ -662,7 +708,20 @@ def _read_old(gpkg, version) -> OldPackage:
         logs,
         chips=chips,
         reference_copies=reference_copies,
+        category_pass=category_pass,
     )
+
+
+def _read_chips(con, version) -> pd.DataFrame:
+    """The old package's chips, as the columns its version carries them in."""
+    if version >= 5:
+        query = f'SELECT fid, grid_row, grid_col, reviewed, annotator FROM "{CHIPS_LAYER}"'
+    else:
+        query = (
+            f'SELECT c.fid, t.tile_id, c.chip, c.reviewed, c.annotator '
+            f'FROM "{CHIPS_LAYER}" AS c JOIN "{TILES_LAYER}" AS t ON t.fid = c.tile_fid'
+        )
+    return pd.read_sql_query(query, con, index_col="fid")
 
 
 def _tile_statuses(gpkg) -> dict[str, str | None]:
@@ -732,8 +791,8 @@ def _sql(value):
 
 
 def _write_chips(gpkg, chips: pd.DataFrame):
-    """Copy each carried chip's review onto the staged chip matching its
-    ``tile_id`` and ``chip`` number."""
+    """Copy each carried chip's review onto the staged chip at the same
+    ``grid_row`` and ``grid_col``."""
     if chips.empty:
         return
     worked = chips[chips["reviewed"].fillna(0).astype(bool) | chips["annotator"].notna()]
@@ -741,14 +800,12 @@ def _write_chips(gpkg, chips: pd.DataFrame):
         return
     with closing(sqlite3.connect(gpkg)) as con, con:
         gpkg_geometry.register_rtree_functions(con)
-        tile_fids = dict(con.execute(f'SELECT tile_id, fid FROM "{TILES_LAYER}"').fetchall())
         con.executemany(
-            f'UPDATE "{CHIPS_LAYER}" SET reviewed = ?, annotator = ? WHERE tile_fid = ? AND chip = ?',
+            f'UPDATE "{CHIPS_LAYER}" SET reviewed = ?, annotator = ? WHERE grid_row = ? AND grid_col = ?',
             [
-                (int(bool(_sql(reviewed))), _sql(annotator), tile_fids[tile_id], int(chip))
-                for tile_id, chip, reviewed, annotator in zip(
-                    worked["tile_id"], worked["chip"], worked["reviewed"], worked["annotator"]
+                (int(bool(_sql(reviewed))), _sql(annotator), int(grid_row), int(grid_col))
+                for grid_row, grid_col, reviewed, annotator in zip(
+                    worked["grid_row"], worked["grid_col"], worked["reviewed"], worked["annotator"]
                 )
-                if tile_id in tile_fids
             ],
         )

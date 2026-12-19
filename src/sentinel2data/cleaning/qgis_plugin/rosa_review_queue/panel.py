@@ -12,6 +12,7 @@ from qgis.core import (
     QgsFeatureRequest,
     QgsSettings,
     QgsTolerance,
+    QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QEvent, QPoint, Qt, QTimer
 from qgis.PyQt.QtGui import QColor
@@ -54,11 +55,14 @@ from .status import (
     ReviewStatusBar,
 )
 from .zone import (
+    FINAL_PREVIEW_THEME,
     FLAG_LAYERS,
     LABEL_BASES,
     LABELS,
-    MAP_THEMES,
     REFERENCE,
+    REFERENCE_LAYERS,
+    REVIEW_THEMES,
+    ROAD_CATEGORIES_THEME,
     HandEditsNotSaved,
     Zone,
 )
@@ -83,7 +87,25 @@ FLAG_OPS = ("apply_fix", "reject", "mark_reviewed", "undo_fix")
 HISTORY_KEYS = {"Z": "undo", "Shift+Z": "redo"}
 
 # View key -> the review view or preview it opens.
-VIEW_KEYS = {str(n + 1): theme for n, theme in enumerate((*MAP_THEMES, GRAPH_PREVIEW))}
+VIEW_KEYS = {
+    str(n + 1): theme
+    for n, theme in enumerate(
+        (*REVIEW_THEMES, FINAL_PREVIEW_THEME, GRAPH_PREVIEW, ROAD_CATEGORIES_THEME)
+    )
+}
+
+# Category key -> the scale it reclassifies the picked roads to.
+CATEGORY_KEYS = {"Shift+1": "large", "Shift+2": "medium", "Shift+3": "small"}
+# What Shift and a digit type on common keyboard layouts, so Shift+1 works
+# whatever the layout sends.
+SHIFTED_DIGITS = {"!": "1", "@": "2", '"': "2", "#": "3", "\u00a3": "3"}
+# Shown once a session per zone version when the chip sweep starts before
+# the category pass is done.
+CATEGORIES_WARNING = (
+    "Warning: the category pass of this road label base is not done. Check "
+    "categories first: Road categories (6), Shift+1, 2 or 3 on each wrong "
+    "road, then Categories done."
+)
 
 # Chip key -> button label.
 CHIP_KEYS = {
@@ -101,8 +123,11 @@ ROAD_KEYS = {
     "D": "Delete piece",
     "L": "Draw road",
     "O": "Copy to labels",
+    "B": "Replace area",
 }
-MAP_TOOL_KEYS = ("C", "P", "L")
+MAP_TOOL_KEYS = ("C", "P", "L", "B")
+# Road tools that need the Reference roads layer.
+REFERENCE_KEYS = ("O", "B")
 # Road tool key -> (row, column, columns spanned) in the panel's grid.
 ROAD_GRID = {
     "C": (0, 0, 1),
@@ -111,8 +136,19 @@ ROAD_GRID = {
     "D": (1, 1, 1),
     "L": (2, 0, 2),
     "O": (3, 0, 2),
+    "B": (4, 0, 2),
 }
 
+
+# What the status bar says when a road map tool is armed.
+TOOL_PROMPTS = {
+    "C": "Click a road to cut it there.",
+    "P": "Click a road piece to pick it.",
+    "B": (
+        "Drag a box on the map: label roads touching it are replaced with the "
+        "Reference roads touching it or running along them. A click does nothing."
+    ),
+}
 
 # The annotator's own QGIS setting for the panel's layout, Tabs or Split.
 LAYOUT_SETTING = "rosa_review_queue/layout"
@@ -139,6 +175,10 @@ CHIP_ORDER_NAMES = {
 DEFAULT_CHIP_ORDER = "snake_rows"
 CHIP_ORDER_SETTING = "rosa_review_queue/chip_order"
 
+# The annotator's own QGIS setting for whether Apply fix, Reject, Mark
+# reviewed and Undo fix go to the next flag (on, the default) or stay.
+NEXT_FLAG_SETTING = "rosa_review_queue/next_flag_after_action"
+
 # How the flag list marks a reviewed flag: a tick and greyed text.
 REVIEWED_MARK = "\u2713"
 REVIEWED_COLOUR = QColor("#9e9e9e")
@@ -157,12 +197,16 @@ SECTION_HELP = {
         "chip order. Marking a chip reviewed (H) marks every unreviewed flag "
         "in that chip reviewed and rejects every pending proposal in that "
         "chip. Pressing H again unmarks only the chip; press Z straight after "
-        "to undo the whole chip review."
+        "to undo the whole chip review. A chip is named like a square on a "
+        "chess board: K17 is column K from the west, row 17 from the north, "
+        "counted over the zone's whole tile grid."
     ),
     "Flags": (
         "Filters the flag list by scope (whole zone or current chip), flag "
         "type, and reviewed state. Step through listed flags with , and ., or "
         "pick or type a #number or flag type in the list to jump directly. "
+        "Clear Go to next flag after an action to stay on a flag after Apply "
+        "fix, Reject, Mark reviewed or Undo fix. "
         "Reload queue refreshes the list after external changes to the zone."
     ),
     "Selected flag": (
@@ -178,11 +222,24 @@ SECTION_HELP = {
         "Ctrl+Z undoes hand edits). Cut (C) splits a road, Pick (P) selects a "
         "piece, Delete (D) and Keep (K) set its status with the chosen "
         "reason, Draw (L) starts Add Line Feature, and Copy (O) copies "
-        "selected Reference roads into Labels."
+        "selected Reference roads into Labels. Replace area (B) takes a box "
+        "you drag on the map: label roads touching it are deleted and "
+        "Reference roads touching it or running along a deleted road are "
+        "copied in, all as replaced; Z undoes the whole box."
+    ),
+    "Categories": (
+        "The category pass, done before the chip sweep. Road categories (6) "
+        "draws large and medium roads bold and small roads faded. Pick or "
+        "select roads on Labels and press Shift+1, Shift+2 or Shift+3 to make "
+        "them the road label base's large, medium or small class; scale_class "
+        "and buffer follow. A kept road becomes modified, reclassified. Press "
+        "Categories done when the pass is finished. Each road label base keeps "
+        "its own."
     ),
     "Search": (
-        "Jump to a feature by typing label 123, raw 55, or flag 12 (a bare "
-        "number searches Labels) and pressing Enter. Paste lines from a "
+        "Jump to a feature by typing label 123, raw 55, flag 12 or a chip "
+        "name such as K17 (a bare number searches Labels) and pressing Enter. "
+        "Paste lines from a "
         "migrate-zones or check-zones report to step through every named "
         "feature with Previous and Next."
     ),
@@ -191,8 +248,8 @@ SECTION_HELP = {
         "overlays, and Show selection highlight controls how selected "
         "features are drawn. Final preview (4) draws saved roads at training "
         "mask width. Graph preview (5) shows the training road graph for the "
-        "current chip's parent tile. Your review overlays return when you "
-        "leave either preview."
+        "current chip's parent tile. Road categories (6) draws the labels by "
+        "category. Your review overlays return when you leave a preview."
     ),
     "Snapping": (
         "Toggles QGIS's project snapping on or off while keeping the "
@@ -225,6 +282,8 @@ class ReviewPanel(QDockWidget):
         self._labels = None
         self._drawing = False
         self._draw_tool = None
+        # The map tool in use when B armed the box tool, put back after a box.
+        self._tool_before_box = None
         self._flag_watchers: list = []
         self._syncing_selection = 0
         self._layer_tree_root = None
@@ -260,6 +319,24 @@ class ReviewPanel(QDockWidget):
             self.label_base.addItem(LABEL_BASE_NAMES[label_base], label_base)
         self.label_base.activated.connect(self._switch_label_base)
         zone_form.addRow("Road label base", self.label_base)
+
+        # Categories: the category pass, before the chip sweep.
+        category_box = self._section(layout, "Categories")
+        category_buttons = QHBoxLayout()
+        self.category_buttons = {}
+        for key, scale in CATEGORY_KEYS.items():
+            button = QPushButton(f"{scale.capitalize()} ({key})")
+            button.clicked.connect(lambda _=False, s=scale: self.reclassify(s))
+            category_buttons.addWidget(button)
+            self.category_buttons[scale] = button
+        category_box.addLayout(category_buttons)
+        self.categories_done_button = QPushButton("Categories done")
+        self.categories_done_button.clicked.connect(
+            lambda _=False: self.toggle_categories_done()
+        )
+        category_box.addWidget(self.categories_done_button)
+        # The zone versions the chip sweep has warned about this session.
+        self._categories_warned: set[str] = set()
 
         # Chips: step through every kept tile's 16 chips and mark them reviewed.
         chip_box = self._section(layout, "Chips")
@@ -308,6 +385,14 @@ class ReviewPanel(QDockWidget):
         self.hide_reviewed = QCheckBox("Hide reviewed")
         self.hide_reviewed.toggled.connect(lambda _: self.refresh())
         filters.addRow("", self.hide_reviewed)
+        self.next_flag_after_action = QCheckBox("Go to next flag after an action")
+        self.next_flag_after_action.setChecked(
+            QgsSettings().value(NEXT_FLAG_SETTING, True, type=bool)
+        )
+        self.next_flag_after_action.toggled.connect(
+            lambda on: QgsSettings().setValue(NEXT_FLAG_SETTING, on)
+        )
+        filters.addRow("", self.next_flag_after_action)
         list_box.addLayout(filters)
         self.hidden_label = QLabel()
         self.hidden_label.setWordWrap(True)
@@ -396,15 +481,17 @@ class ReviewPanel(QDockWidget):
             self.tools = {
                 "C": roads.ClickTool(canvas, self._cut_at),
                 "P": roads.ClickTool(canvas, self._pick_at),
+                "B": roads.BoxTool(canvas, self._replace_box),
             }
             canvas.mapToolSet.connect(self._tool_changed)
             canvas.contextMenuAboutToShow.connect(self._populate_context_menu)
 
-        # Search: go to one label, raw label or flag by its number, or step
+        # Search: go to one label, raw label or flag by its number, or a chip
+        # by its name, or step
         # through a pasted list of them, such as a report's (see ``search``).
         search_box = self._section(layout, "Search")
         self.search = QLineEdit()
-        self.search.setPlaceholderText("label 123, raw 55 or flag 12, then Enter")
+        self.search.setPlaceholderText("label 123, raw 55, flag 12 or K17, then Enter")
         self.search.returnPressed.connect(self.find_typed)
         search_box.addWidget(self.search)
         self.paste = QPlainTextEdit()
@@ -433,7 +520,7 @@ class ReviewPanel(QDockWidget):
         list_row.addWidget(self.clear_list)
         search_box.addLayout(list_row)
         # The pasted list as (kind, fid) pairs, and the place in it.
-        self.fid_list: list[tuple[str, int]] = []
+        self.fid_list: list[tuple[str, int | str]] = []
         self.fid_at = 0
 
         # View modes: the zone project's map themes. The view stays as the
@@ -557,14 +644,17 @@ class ReviewPanel(QDockWidget):
             *((self.buttons[k], hint) for k, hint in hints.ACTIONS.items()),
             *((self.chip_buttons[k], hint) for k, hint in hints.CHIPS.items()),
             *((self.road_buttons[k], hint) for k, hint in hints.ROADS.items()),
+            *((self.category_buttons[s], hint) for s, hint in hints.CATEGORIES.items()),
+            (self.categories_done_button, hints.CATEGORIES_DONE),
             *((self.layout_buttons[m], hint) for m, hint in hints.LAYOUTS.items()),
             *((self.list_buttons[n], hint) for n, hint in hints.LIST_STEPS.items()),
             *(
                 (self.view_buttons[theme], hints.view(theme, key))
                 for key, theme in VIEW_KEYS.items()
-                if theme != GRAPH_PREVIEW
+                if theme not in (GRAPH_PREVIEW, ROAD_CATEGORIES_THEME)
             ),
             (self.view_buttons[GRAPH_PREVIEW], hints.GRAPH_PREVIEW),
+            (self.view_buttons[ROAD_CATEGORIES_THEME], hints.ROAD_CATEGORIES),
             (self.reload_button, hints.RELOAD),
             (self.undo_fix_button, hints.UNDO_FIX),
             (self.snapping, hints.SNAPPING),
@@ -573,6 +663,7 @@ class ReviewPanel(QDockWidget):
             (self.roads_toggle, hints.ROADS_OVERLAY),
             (self.flags_toggle, hints.FLAGS_OVERLAY),
             (self.show_selection_highlight, hints.SELECTION_HIGHLIGHT),
+            (self.next_flag_after_action, hints.NEXT_FLAG_AFTER_ACTION),
             *(
                 (button, f"Open help for {section}.")
                 for section, button in self.help_buttons.items()
@@ -679,6 +770,8 @@ class ReviewPanel(QDockWidget):
             return lambda: self.chip_key(key)
         if key in ROAD_KEYS:
             return lambda: self.road(key)
+        if key in CATEGORY_KEYS:
+            return lambda: self.reclassify(CATEGORY_KEYS[key])
         if key in ACTIONS:
             return lambda: self.act(key)
         if key in HISTORY_KEYS:
@@ -990,8 +1083,8 @@ class ReviewPanel(QDockWidget):
 
     def _populate_context_menu(self, menu: QMenu, event):
         """List every visible flag and the nearest reference road within QGIS's
-        Identify radius in the map canvas's right-click menu, whatever layer is
-        active."""
+        Identify radius, and the chip under the cursor, in the map canvas's
+        right-click menu, whatever layer is active."""
         if (
             self.zone is None
             or self.state is None
@@ -1038,16 +1131,27 @@ class ReviewPanel(QDockWidget):
                         "select_found_flag", zoom=False, fid=f
                     )
                 )
-        ref_fid = self.zone.reference_at(point, tolerance)
-        if ref_fid is not None:
+        ref = self.zone.reference_at(point, tolerance)
+        if ref is not None:
             if menu.actions():
                 menu.addSeparator()
             copy_action = menu.addAction("Copy this road")
             copy_action.setProperty(hints.MENU_HINT, hints.COPY_ROAD)
             copy_action.triggered.connect(
-                lambda _=False, f=ref_fid: self._copy_reference([f])
+                lambda _=False, r=ref: self._copy_reference(r[0], [r[1]])
             )
-        if hits or ref_fid is not None:
+        chip = self.zone.chip_at(self.canvas, point)
+        if chip is not None:
+            if menu.actions():
+                menu.addSeparator()
+            chip_action = menu.addAction(f"Go to chip {chip[1]}")
+            chip_action.setProperty(hints.MENU_HINT, hints.GO_TO_CHIP)
+            chip_action.triggered.connect(
+                lambda _=False, f=chip[0]: self._send_chip(
+                    "go_to_chip", zoom=False, fid=f
+                )
+            )
+        if hits or ref is not None or chip is not None:
             self.status.register_menu(menu)
 
     def _context_act(self, op: str, fid: int, **args):
@@ -1055,21 +1159,41 @@ class ReviewPanel(QDockWidget):
         stays on it and the map does not move."""
         self._send(op, writes=True, zoom=False, fid=fid, stay=True, **args)
 
-    def _copy_reference(self, fids: list[int]):
-        """Copy reference roads ``fids`` into labels through the review service,
-        without moving the map or changing the current flag."""
-        if not fids:
-            self._say(
-                "Select one or more roads on Reference roads first, then press O.",
-                error=True,
-            )
-            return
+    def _copy_reference(self, layer_id: str, fids: list[int]):
+        """Copy roads ``fids`` of reference layer ``layer_id`` into labels
+        through the review service, without moving the map or changing the
+        current flag."""
         self._send(
             "copy_reference",
             writes=True,
             zoom=False,
             reference_fids=sorted(fids),
+            layer=REFERENCE_LAYERS[layer_id],
         )
+
+    def _copy_selected_reference(self, project):
+        """Copy the roads selected on one reference layer of ``project`` (O)."""
+        selected = {}
+        for layer_id in REFERENCE_LAYERS:
+            layer = project.mapLayer(layer_id)
+            if isinstance(layer, QgsVectorLayer) and layer.selectedFeatureIds():
+                selected[layer_id] = layer.selectedFeatureIds()
+        if not selected:
+            self._say(
+                "Select one or more roads on Reference roads or Reference roads "
+                "(all classes) first, then press O.",
+                error=True,
+            )
+            return
+        if len(selected) > 1:
+            self._say(
+                "Roads are selected on both reference layers. Select on one reference "
+                "layer at a time, then press O.",
+                error=True,
+            )
+            return
+        ((layer_id, fids),) = selected.items()
+        self._copy_reference(layer_id, fids)
 
     def _chip_order_picked(self, _index: int):
         """Remember the chip order picked as the annotator's own setting, and
@@ -1083,20 +1207,58 @@ class ReviewPanel(QDockWidget):
         if self.zone is None or self.state is None:
             return
         if key == "[":
-            self._send_chip("previous_chip", zoom=True)
+            sent = self._send_chip("previous_chip", zoom=True)
         elif key == "]":
-            self._send_chip("next_chip", zoom=True)
-        elif key == "H":
+            sent = self._send_chip("next_chip", zoom=True)
+        else:
             chip = self.state.get("chip")
             if chip is None:
                 return
-            self._send_chip(
+            sent = self._send_chip(
                 "set_chip_reviewed",
                 writes=True,
                 zoom=False,
                 fid=chip["fid"],
                 reviewed=not chip["reviewed"],
             )
+        if sent:
+            self._warn_categories_not_done()
+
+    def _warn_categories_not_done(self):
+        """Once a session per zone version, warn that the chip sweep started
+        before the category pass was done. The sweep goes on."""
+        assert self.zone is not None and self.state is not None
+        if (
+            self.state["progress"]["categories_done"]
+            or self.zone.gpkg in self._categories_warned
+        ):
+            return
+        self._categories_warned.add(self.zone.gpkg)
+        # After the chip action's own message, so the annotator still sees it.
+        self._say(f"{self.status.text} {CATEGORIES_WARNING}".strip(), error=True)
+
+    def reclassify(self, scale: str):
+        """Make the roads picked or selected on Labels the road label base's
+        ``scale`` class, in one undo step (Shift+1, Shift+2, Shift+3)."""
+        if self.zone is None or self.state is None:
+            return
+        labels = self.zone.project.mapLayer(LABELS)
+        fids = sorted(labels.selectedFeatureIds()) if labels is not None else []
+        if not fids:
+            self._say(
+                "Pick (P) or select one or more roads on Labels first, then "
+                "press Shift+1, Shift+2 or Shift+3.",
+                error=True,
+            )
+            return
+        self._send("reclassify", writes=True, zoom=False, fids=fids, scale=scale)
+
+    def toggle_categories_done(self):
+        """Record the category pass as done, or clear it."""
+        if self.zone is None or self.state is None:
+            return
+        done = not self.state["progress"]["categories_done"]
+        self._send("set_categories_done", writes=True, zoom=False, done=done)
 
     def _send_chip(
         self, op: str, writes: bool = False, zoom: bool = True, **args
@@ -1157,7 +1319,8 @@ class ReviewPanel(QDockWidget):
         self.progress_label.setText(
             f"{p['chips_reviewed']}/{p['chips_total']} chips reviewed, "
             f"{p['remaining']} remaining\n"
-            f"{p['flags_reviewed']}/{p['flags_total']} flags reviewed"
+            f"{p['flags_reviewed']}/{p['flags_total']} flags reviewed\n"
+            f"{'Categories done' if p['categories_done'] else 'Categories not done'}"
         )
         if chip is None:
             self.chip_details["tile"].setText("This zone has no kept tiles.")
@@ -1165,9 +1328,17 @@ class ReviewPanel(QDockWidget):
             self.chip_details["status"].setText("")
             return
         self.chip_details["tile"].setText(str(chip["tile_id"]))
-        self.chip_details["chip"].setText(f"{chip['chip']} of 16")
+        self.chip_details["chip"].setText(chip["chip"])
         self.chip_details["status"].setText(
             "Reviewed" if chip["reviewed"] else "Not reviewed"
+        )
+
+    def _render_categories(self):
+        done = bool(self.state and self.state["progress"]["categories_done"])
+        for button in (*self.category_buttons.values(), self.categories_done_button):
+            button.setEnabled(self.state is not None)
+        self.categories_done_button.setText(
+            "Clear categories done" if done else "Categories done"
         )
 
     def road(self, key: str):
@@ -1178,24 +1349,21 @@ class ReviewPanel(QDockWidget):
         if key == "L":
             self._draw()
             return
+        if key in REFERENCE_KEYS and self.zone.project.mapLayer(REFERENCE) is None:
+            self._say("This project has no Reference roads layer.", error=True)
+            return
         if key == "O":
-            reference = self.zone.project.mapLayer(REFERENCE)
-            if reference is None:
-                self._say("This project has no Reference roads layer.", error=True)
-                return
-            self._copy_reference(reference.selectedFeatureIds())
+            self._copy_selected_reference(self.zone.project)
             return
         if key in MAP_TOOL_KEYS:
             tool = self.tools.get(key)
             if tool is None:
                 return
             if self._roads_shown():
+                if key == "B" and self.canvas.mapTool() is not tool:
+                    self._tool_before_box = self.canvas.mapTool()
                 self.canvas.setMapTool(tool)
-                self._say(
-                    "Click a road to cut it there."
-                    if key == "C"
-                    else "Click a road piece to pick it."
-                )
+                self._say(TOOL_PROMPTS[key])
             self.road_buttons[key].setChecked(self.canvas.mapTool() is tool)
             return
         labels = self.zone.project.mapLayer(LABELS)
@@ -1430,6 +1598,31 @@ class ReviewPanel(QDockWidget):
         road = roads.road_at(labels, point, tolerance, statuses)
         return labels, point, tolerance, road
 
+    def _replace_box(self, box):
+        """Replace the label roads in ``box`` (map coordinates), dragged with
+        the box tool, with the Reference roads in it, then put back the map
+        tool in use before B."""
+        labels = self.zone.project.mapLayer(LABELS) if self.zone else None
+        if labels is None or not self._roads_shown():
+            return
+        box = self.tools["B"].toLayerCoordinates(labels, box)
+        before, self._tool_before_box = self._tool_before_box, None
+        if before is not None:
+            self.canvas.setMapTool(before)
+        else:
+            self.canvas.unsetMapTool(self.tools["B"])
+        self._send(
+            "replace_area",
+            writes=True,
+            zoom=False,
+            box=[
+                box.xMinimum(),
+                box.yMinimum(),
+                box.xMaximum(),
+                box.yMaximum(),
+            ],
+        )
+
     def _roads_shown(self) -> bool:
         """Whether Labels is on the map, so Pick and Cut act on roads the
         annotator can see. If not, say how to show them."""
@@ -1529,8 +1722,11 @@ class ReviewPanel(QDockWidget):
             self._say(f"{'Undid' if op == 'undo' else 'Redid'} {name}.", done=True)
 
     def _act_on_flag(self, op: str, item: dict) -> bool:
-        """Send flag action ``op`` on ``item``. Mark reviewed toggles it."""
+        """Send flag action ``op`` on ``item``. Mark reviewed toggles it. With
+        Go to next flag after an action off, the panel stays on ``item``."""
         args = {"reviewed": not item["reviewed"]} if op == "mark_reviewed" else {}
+        if not self.next_flag_after_action.isChecked():
+            args["stay"] = True
         return self._send(op, writes=True, fid=item["fid"], **args)
 
     def _jump(self, index: int):
@@ -1614,6 +1810,8 @@ class ReviewPanel(QDockWidget):
                 if op == "previous_flag"
                 else "That is the list's last flag."
             )
+        elif op == "replace_area":
+            self._say(_replaced_text(answer), done=True)
         elif op in DONE:
             done = DONE[op] if args.get("reviewed", True) else "marked unreviewed"
             self._say(f"#{args['fid']}: {done}. {deleted}".strip(), done=True)
@@ -1625,6 +1823,20 @@ class ReviewPanel(QDockWidget):
             rows = "row" if len(copied) == 1 else "rows"
             self._say(
                 f"Copied {len(copied)} reference {noun} into labels ({rows} {_ids(copied)}).",
+                done=True,
+            )
+        elif op == "reclassify":
+            changed = answer["reclassified"]
+            scale = args["scale"]
+            self._say(
+                f"Made road row(s) {_ids(changed)} {scale}."
+                if changed
+                else f"The selected roads are already {scale}.",
+                done=bool(changed),
+            )
+        elif op == "set_categories_done":
+            self._say(
+                "Categories done." if args["done"] else "Categories done cleared.",
                 done=True,
             )
         elif op in (*MOVES, "select_flag", "select_found_flag") and (
@@ -1693,12 +1905,16 @@ class ReviewPanel(QDockWidget):
             button.setToolTip(f"{op.capitalize()} the panel's last write ({key})")
             button.setEnabled(name is not None)
         self._render_chip()
+        self._render_categories()
         self._render_jump(state)
         self._render_selected_roads()
         for key, button in self.road_buttons.items():
             button.setEnabled(
                 self.zone is not None
-                and (key != "O" or self.zone.project.mapLayer(REFERENCE) is not None)
+                and (
+                    key not in REFERENCE_KEYS
+                    or self.zone.project.mapLayer(REFERENCE) is not None
+                )
                 and (
                     key not in MAP_TOOL_KEYS
                     or key in self.tools
@@ -1817,10 +2033,13 @@ class ReviewPanel(QDockWidget):
             self.status.clear()
 
     def find_typed(self):
-        """Go to the label, raw label or flag typed in the search box."""
+        """Go to the label, raw label, flag or chip typed in the search box."""
         pairs = parse_fids(self.search.text())
         if not pairs:
-            self._say("Type label 123, raw 55 or flag 12.", error=True)
+            self._say(
+                "Type label 123, raw 55, flag 12 or a chip name such as K17.",
+                error=True,
+            )
             return
         self.find(*pairs[0])
 
@@ -1829,7 +2048,9 @@ class ReviewPanel(QDockWidget):
         self.fid_list, self.fid_at = parse_fids(self.paste.toPlainText()), 0
         self._render_fid_list()
         if not self.fid_list:
-            self._say("The pasted text names no label, raw label or flag.", error=True)
+            self._say(
+                "The pasted text names no label, raw label, flag or chip.", error=True
+            )
             return
         self._go_fid(0)
 
@@ -1854,14 +2075,17 @@ class ReviewPanel(QDockWidget):
         self.list_buttons["next"].setEnabled(self.fid_at < n - 1)
         self.clear_list.setEnabled(n > 0)
 
-    def find(self, kind: str, fid: int) -> bool:
+    def find(self, kind: str, fid: int | str) -> bool:
         """Zoom to and select the ``kind`` (label, raw or flag) numbered
         ``fid``, or say it is not in the zone and leave the map. A flag
-        found also becomes the selected flag."""
+        found also becomes the selected flag. A ``chip``'s ``fid`` is its
+        name, and the chip found becomes the current chip."""
         if self.zone is None:
             return False
         if kind == "flag":
             return self._send("select_found_flag", fid=fid)
+        if kind == "chip":
+            return self._send_chip("go_to_chip", name=fid)
         try:
             answer = self.client.ask("find", self.zone.gpkg, kind=kind, fid=fid)
         except ServiceError as exc:
@@ -1960,7 +2184,10 @@ def _key_name(event) -> str:
     text = event.text().upper()
     if not text.strip():
         return ""
-    shifted = bool(modifiers & Qt.KeyboardModifier.ShiftModifier) and text.isalpha()
+    shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
+    if shift and (text.isdigit() or text in SHIFTED_DIGITS):
+        return f"Shift+{SHIFTED_DIGITS.get(text, text)}"
+    shifted = shift and text.isalpha()
     return f"Shift+{text}" if shifted else text
 
 
@@ -2065,7 +2292,7 @@ def _tally(values) -> str:
 
 def _entry_text(n: int, entry: list) -> str:
     """A flag list entry, numbered as the panel counts flags, with its chip
-    and a tick once reviewed: "3. #12 stub, chip 7 ✓"."""
+    and a tick once reviewed: "3. #12 stub, chip K17 ✓"."""
     _, name, _, reviewed, chip = entry
     text = f"{n + 1}. {name}" + (f", chip {chip}" if chip is not None else "")
     return text + (f" {REVIEWED_MARK}" if reviewed else "")
@@ -2080,3 +2307,18 @@ def _context_choice_label(hit) -> str:
     flag_type = hit.type or "flag"
     suffix = " (Reviewed)" if hit.reviewed else ""
     return f"Select {flag_type} #{hit.fid}{suffix}"
+
+
+def _replaced_text(answer: dict) -> str:
+    """The status bar's report of what a Replace area did."""
+
+    def roads(n: int, kind: str) -> str:
+        return f"{n} {kind} road{'' if n == 1 else 's'}"
+
+    text = (
+        f"Replaced the area: deleted {roads(len(answer['deleted']), 'label')}, "
+        f"added {roads(len(answer['added']), 'reference')}"
+    )
+    if skipped := answer["skipped"]:
+        text += f", skipped {roads(len(skipped), 'reference')} already copied"
+    return text + ". Z undoes it."

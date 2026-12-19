@@ -145,30 +145,30 @@ To change only part of a road, split it first with [Split Features](#cut-a-road-
 Add a road when the reference imagery shows a road that the labels do not have.
 
 !!! warning "Never copy a reference road by hand"
-    Use **Reference roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace a reference road into **Labels**. Reference roads enter the labels only through an `additional_reference_road` proposal in the review panel, which records the source as `data_source`. A hand copy carries no such mark. Snapping already ignores the reference layer, but nothing stops a copy and paste.
+    Use **Reference roads** to find where to look. Draw every vertex from the imagery. Never copy, paste or trace a reference road into **Labels**. Reference roads enter the labels only through the review panel: an `additional_reference_road` proposal, **Copy to labels** (`O`) or **Replace area** (`B`). Each records the source as `data_source`. A hand copy carries no such mark. Snapping already ignores the reference layer, but nothing stops a copy and paste.
 
 1. Turn editing on for **Labels**.
 2. Turn snapping on (++s++), so that the new road meets the roads it joins.
 3. Click **Add Line Feature** and draw the road along its centre in the **NGI aerial** layer. Start and end on a vertex of the road it joins.
-4. Right-click to finish. The form opens with `status = added` and the road label base's default `road_class` already set: **Other Road** on CDNGI, **unclassified** on Overture.
+4. Right-click to finish. The form opens with `status = added` and the road label base's default `road_class`, its small class, already set: **Street** on CDNGI, **residential** on Overture.
 5. Set `reason`: `identified_satellite_road` for a road you found in the imagery, `additional_reference_road` for one a reference flag pointed you to, or `gap` for a short connector. A road that only the 2020 Sentinel-2 image shows is also `identified_satellite_road`.
-6. If the road is clearly a main road or a street, change `road_class` to the large or small class in the list. `scale_class` and `buffer` follow `road_class` by themselves.
+6. If the road is wider than a street, change `road_class` to the medium or large class in the list. `scale_class` and `buffer` follow `road_class` by themselves.
 7. Click **OK**, then save layer edits.
 
 The classes come from your road label base, so a road you add matches the rest of the zone:
 
 | Road label base | `road_class` | `scale_class` | `buffer` |
 | --- | --- | --- | --- |
+| CDNGI | Street | small | 4 m |
 | CDNGI | Other Road | medium | 5 m |
 | CDNGI | Main Road | large | 8 m |
-| CDNGI | Street | small | 4 m |
+| Overture | residential | small | 4 m |
 | Overture | unclassified | medium | 5 m |
 | Overture | primary | large | 8 m |
-| Overture | residential | small | 4 m |
 
 If the new road meets another road in the middle of a segment, the other road has no vertex there. Add one with the [Vertex tool](#reshape-a-road-with-the-vertex-tool) at the junction, on top of your road's end. Leave that road's `status` as it is. The vertex lies on its line, so a `kept` road is still `kept`. The plugin does the same when it accepts a gap connector.
 
-!!! note "Screenshot: a new road drawn with snapping on, and the form that opens with status = added and road_class = Other Road"
+!!! note "Screenshot: a new road drawn with snapping on, and the form that opens with status = added and road_class = Street"
 
 ## Delete a road
 
@@ -196,11 +196,13 @@ Every row you change gets one `reason`. Each status allows its own reasons, and 
 | `added` | `gap` | A road stops short of a road it clearly joins. Add the short connecting road. |
 | `added` | `additional_reference_road` | The reference source has a road that the labels do not, and the reference imagery shows it. Accept its proposal, or draw it from the imagery. |
 | `added` | `identified_satellite_road` | You found a road in the imagery that the labels do not have, with no flag pointing at it. This includes a road that only the 2020 Sentinel-2 image shows. See [Check a road on Sentinel-2](#check-a-road-on-sentinel-2). |
+| `added` | `replaced` | You redrew a road as a new row instead of editing its label. Give the old row `deleted` with `replaced` too. The panel's **Replace area (B)** sets it on every reference road it copies in. |
 | `deleted` | `stub` | A short dead-end branch sticks out where the imagery shows no road. The detector looks at branches shorter than 30 m. |
 | `deleted` | `missing_reference_road` | The reference source has no road where the label has one, and the reference imagery shows none either. |
 | `deleted` | `invalid_car_reference_road` | The label is a track or path that a car can't drive, which the reference source marks as a non-car class. |
 | `deleted` | `identified_satellite_no_road` | You found a label where the imagery shows no road, with no flag pointing at it. This includes a road that the 2020 Sentinel-2 image clearly lacks. |
 | `deleted` | `duplicate` | Two labels lie on the same road. Delete the extra one. |
+| `deleted` | `replaced` | You redrew this road as a new row. Give the new row `added` with `replaced` too. The panel's **Replace area (B)** sets it on every label road it deletes. |
 | `modified` | `misalignment` | The road exists but the line lies off its centre in the reference imagery. |
 | `modified` | `crossing` | Two roads cross without a shared vertex, and you add the junction vertex. |
 | `modified` | `moved` | The road itself has changed, for example it was extended or its curve redrawn. |
@@ -258,10 +260,12 @@ A flag keeps its colour until someone reviews it. To list the flags left, right-
 
 ### QGIS refuses to save a road class change
 
-The form or the save shows a constraint message: *Existing roads keep their raw class; added roads are Other Road, Main Road, Street.*
+The form or the save shows a constraint message: *A road takes one of the road label base's added road classes; an existing road may keep its raw class.*
 
-- For a row with a `raw_id`, set `road_class` back to its raw value. To see the raw value, click the road with **Identify Features** and look at the **Raw labels** result.
-- For a road you added, pick one of **Other Road**, **Main Road** or **Street**.
+- Pick one of the classes in the drop-down list: **Street**, **Other Road** or **Main Road** on CDNGI.
+- For a row with a `raw_id`, you can also set `road_class` back to its raw value. To see the raw value, click the road with **Identify Features** and look at the **Raw labels** result.
+
+To change a road's category, use the [category pass](review-with-plugin.md#check-road-categories) in the review panel instead of the form: it also sets the row's `status` and `reason`.
 
 Some existing roads have a class, such as National Road, that is not in the drop-down list. That is expected. Leave the value as it is.
 

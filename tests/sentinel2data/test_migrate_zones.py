@@ -38,7 +38,9 @@ from tests.sentinel2data.synthetic_zone import (
     write_overture,
 )
 from tests.sentinel2data.test_build_zones import (
+    buildings_of,
     synthetic_allocation,
+    synthetic_buildings,
     version_gpkg,
     zone_dir,
 )
@@ -206,11 +208,20 @@ def clean_v1(gpkg) -> dict:
     return {"split": split, "added": added, "proposal": proposal, "gone": gone}
 
 
-@pytest.fixture
-def detector_config(tmp_path):
-    path = tmp_path / "detectors.yaml"
-    path.write_text(yaml.safe_dump(base_config()))
+def write_migrate_config(path, zone) -> Path:
+    """The detectors with the reference-source ones off, and ``zone``'s dense
+    layers as the full ones the all-classes reference roads come from."""
+    config = base_config()
+    config["reference"]["cdngi"]["path"] = str(zone.roads_path)
+    config["reference"]["overture"]["path"] = str(zone.overture_path)
+    path = Path(path)
+    path.write_text(yaml.safe_dump(config))
     return path
+
+
+@pytest.fixture
+def detector_config(shared_synthetic_zone, tmp_path):
+    return write_migrate_config(tmp_path / "detectors.yaml", shared_synthetic_zone)
 
 
 def build_args(zone, baseline, detector_config):
@@ -221,6 +232,7 @@ def build_args(zone, baseline, detector_config):
         "--dataset-dir", str(baseline),
         "--allocation", str(synthetic_allocation()),
         "--detector-config", str(detector_config),
+        "--buildings", str(synthetic_buildings()),
     ]
 
 
@@ -251,7 +263,7 @@ def read_labels(gpkg):
     return pyogrio.read_dataframe(gpkg, layer="labels", fid_as_index=True)
 
 
-def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_reasons(
+def test_a_v1_package_comes_out_as_v5_with_the_same_rows_fids_and_translated_reasons(
     shared_synthetic_zone, baseline, detector_config, flat_old, tmp_path
 ):
     old, fids = flat_old
@@ -262,7 +274,7 @@ def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_rea
 
     gpkg = new_gpkg(out / TRAIN_DIR)
     version = pyogrio.read_dataframe(gpkg, layer="package_metadata")
-    assert version["package_version"].tolist() == [4]
+    assert version["package_version"].tolist() == [5]
     after = read_labels(gpkg)
     carried = after.loc[after.index <= fids["proposal"]]
     # Every old row but the unsaved proposal, with its fid, raw_id and status.
@@ -299,7 +311,7 @@ def test_a_v1_package_comes_out_as_v4_with_the_same_rows_fids_and_translated_rea
     # the translations, and the dropped reviewed flag.
     assert "split 1" in result.output and "raw_id 3: deleted, kept" in result.output
     assert "added 1" in result.output and "deleted 1" in result.output and "modified 1" in result.output
-    # v1 -> v2, then v2 -> v3, then v3 -> v4.
+    # v1 -> v2, then v2 -> v3, then v3 -> v4 (v4 -> v5 renames nothing).
     assert "defect phantom -> reason missing_overture_road (1 row)" in result.output
     assert "flag type phantom? -> missing_overture_road" in result.output
     assert "reason missing_overture_road -> missing_reference_road (1 row: fid 1)" in result.output
@@ -323,6 +335,59 @@ def move_raw(gpkg, raw_id):
 def set_version(gpkg, version):
     with connect(gpkg) as con, con:
         con.execute("UPDATE package_metadata SET package_version = ?", (version,))
+
+
+def to_v4(folder: Path) -> Path:
+    """Turn the zone folder ``folder``, as built now, into a v4 package: each
+    version stamped 4, its chips numbered 1..16 within their tile, its
+    reference file holding only ``reference_roads``, its
+    ``reference_copies`` log, if any, with no ``reference_layer``, no
+    ``reclassified`` reason, no ``category_pass`` table, and its added-road
+    classes listed medium, large, small. The folder has no buildings file."""
+    (folder / f"{folder.name}_buildings.gpkg").unlink()
+    for label_base in ("cdngi", "overture"):
+        gpkg = new_gpkg(folder, label_base)
+        set_version(gpkg, 4)
+        number_chips_within_tiles(gpkg)
+        with connect(gpkg) as con, con:
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'reference_copies'").fetchone():
+                con.execute("ALTER TABLE reference_copies DROP COLUMN reference_layer")
+            con.execute("DELETE FROM label_reasons WHERE reason = 'reclassified'")
+            con.execute('DROP TABLE "category_pass"')
+            for table in ("gpkg_contents", "gpkg_ogr_contents"):
+                con.execute(f"DELETE FROM {table} WHERE table_name = 'category_pass'")
+            con.execute("DELETE FROM added_road_classes")
+            con.executemany(
+                "INSERT INTO added_road_classes (road_class, scale_class, buffer) VALUES (?, ?, ?)",
+                V4_ADDED_ROAD_CLASSES[label_base],
+            )
+        reference = gpkg.with_name(f"{gpkg.stem}_reference.gpkg")
+        roads = pyogrio.read_dataframe(reference, layer="reference_roads")
+        reference.unlink()
+        pyogrio.write_dataframe(roads, reference, layer="reference_roads", driver="GPKG")
+    return folder
+
+
+# A v4 package's added-road classes, the medium default first.
+V4_ADDED_ROAD_CLASSES = {
+    "cdngi": [("Other Road", "medium", 5.0), ("Main Road", "large", 8.0), ("Street", "small", 4.0)],
+    "overture": [("unclassified", "medium", 5.0), ("primary", "large", 8.0), ("residential", "small", 4.0)],
+}
+
+
+def number_chips_within_tiles(gpkg):
+    """Give ``gpkg``'s chips their v4 fields: ``chip`` numbered 1..16 from the
+    tile's north-west corner, row by row, and no ``grid_row`` or ``grid_col``.
+    Fids are kept: a fresh layer numbers its rows in the order written."""
+    chips = pyogrio.read_dataframe(gpkg, layer="chips", fid_as_index=True)
+    tiles = pyogrio.read_dataframe(gpkg, layer="tiles", read_geometry=False, fid_as_index=True)
+    assert list(chips.index) == list(range(1, len(chips) + 1))
+    tile = tiles.loc[chips["tile_fid"]]
+    chip_row = chips["grid_row"].to_numpy() - tile["row"].to_numpy() * 4
+    chip_col = chips["grid_col"].to_numpy() - tile["col"].to_numpy() * 4
+    chips["chip"] = pd.array(chip_row * 4 + chip_col + 1, dtype="int64")
+    chips = chips.drop(columns=["grid_row", "grid_col"])
+    pyogrio.write_dataframe(chips, gpkg, layer="chips", driver="GPKG")
 
 
 def set_defect(gpkg, fid, defect):
@@ -383,14 +448,14 @@ def layout_old(packaged, tmp_path) -> Path:
 def test_a_package_newer_than_the_code_is_refused_and_not_written(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
-    set_version(gpkg_in(layout_old / SHARED_DIR), 5)
+    set_version(gpkg_in(layout_old / SHARED_DIR), 6)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
 
     assert result.exit_code == 1
     assert f"Refused {SHARED_DIR.as_posix()}:" in result.output
-    assert "package version 5, newer than this code's 4" in result.output
+    assert "package version 6, newer than this code's 5" in result.output
     assert not (out / SHARED_DIR).exists()
     assert new_gpkg(out / TRAIN_DIR).is_file()
 
@@ -489,7 +554,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
     # The shared zone is migrated first and passes; the train zone is refused.
-    set_version(gpkg_in(layout_old / TRAIN_DIR), 5)
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 6)
     out = tmp_path / "out"
 
     result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
@@ -501,7 +566,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
     assert summary(1, 0, 1) in lines
     heading = lines.index("Refused zones, fix these in --old then rerun with --resume:")
     assert lines[heading + 1] == f"  {TRAIN_DIR.as_posix()}:"
-    assert lines[heading + 2].startswith("    - ") and "newer than this code's 4" in lines[heading + 2]
+    assert lines[heading + 2].startswith("    - ") and "newer than this code's 5" in lines[heading + 2]
     assert not (out / TRAIN_DIR).exists()
     # The refusals and the summary go to stderr; the zone reports and writes to stdout.
     stderr, stdout = result.stderr.splitlines(), result.stdout.splitlines()
@@ -515,7 +580,7 @@ def test_each_zone_is_written_before_the_next_starts_and_the_summary_lists_what_
 def test_after_fixing_a_refused_zone_a_resume_run_writes_it_and_leaves_the_written_one_alone(
     shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
 ):
-    set_version(gpkg_in(layout_old / TRAIN_DIR), 5)
+    set_version(gpkg_in(layout_old / TRAIN_DIR), 6)
     out = tmp_path / "out"
     run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out, expect_ok=False)
     shared_before = tree_digest(out / SHARED_DIR)
@@ -708,6 +773,27 @@ def test_a_valid_split_into_deleted_and_kept_pieces_is_carried(
     for fid in (3, kept):
         assert after.geometry[fid].equals_exact(before.geometry[fid], 0)
     assert "split raw_id 3: deleted, kept" in result.output
+
+
+def test_a_road_redrawn_as_a_new_row_is_carried_with_replaced_on_both_rows(
+    shared_synthetic_zone, baseline, detector_config, layout_old, tmp_path
+):
+    gpkg = train_gpkg(layout_old)
+    with connect(gpkg) as con, con:
+        set_label(con, 2, status="deleted", reason="replaced", annotator="ann")
+        redrawn = insert_label(
+            con, status="added", reason="replaced", road_class="Street", buffer=4.0, annotator="ann",
+            geometry=DRAWN_ROAD,
+        )
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, layout_old, out)
+
+    after = read_labels(new_gpkg(out / TRAIN_DIR))
+    assert (after.at[2, "status"], after.at[2, "reason"]) == ("deleted", "replaced")
+    assert (after.at[redrawn, "status"], after.at[redrawn, "reason"]) == ("added", "replaced")
+    assert after.geometry[redrawn].equals_exact(DRAWN_ROAD, 0)
+    assert f"Wrote {out / TRAIN_DIR}" in result.output.splitlines()
 
 
 def test_a_single_kept_row_that_moved_is_carried_as_it_is(
@@ -1106,7 +1192,7 @@ def test_a_v3_zone_folder_carries_each_version_into_its_own_and_keeps_its_road_l
         assert len(other) == 16 and not other["reviewed"].astype(bool).any()
         metadata = pyogrio.read_dataframe(gpkg, layer="package_metadata")
         assert metadata.columns.tolist() == ["package_version", "label_base"]
-        assert metadata.values.tolist() == [[4, label_base]]
+        assert metadata.values.tolist() == [[5, label_base]]
     assert "cdngi: migrated from package version 3" in result.output
     assert "overture: migrated from package version 3" in result.output
     # Only a flat package names the overture detector.
@@ -1162,14 +1248,18 @@ def test_a_v3_flags_decision_becomes_reviewed_and_keeps_its_annotator(
         assert line in result.output, result.output
 
 
-def test_a_v4_zone_folder_carries_reviewed_chips_over(
+def test_a_v4_zone_folder_names_its_chips_and_carries_their_review_over(
     shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
 ):
     old = tmp_path / "old"
     folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_ZONE)
     old_gpkg = new_gpkg(folder)
-    chips_before = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
-    picked = [int(chips_before.index[2]), int(chips_before.index[20])]
+    built = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
+    to_v4(folder)
+    v4 = pyogrio.read_dataframe(old_gpkg, layer="chips", fid_as_index=True)
+    picked = [int(v4.index[2]), int(v4.index[20])]
+    # Tile r0_c0's chip 3 and tile r0_c1's chip 5, numbered within their tile.
+    assert [int(v4.at[fid, "chip"]) for fid in picked] == [3, 5]
     with connect(old_gpkg) as con, con:
         con.executemany(
             "UPDATE chips SET reviewed = 1, annotator = ? WHERE fid = ?",
@@ -1181,7 +1271,40 @@ def test_a_v4_zone_folder_carries_reviewed_chips_over(
 
     chips_after = pyogrio.read_dataframe(new_gpkg(out / TRAIN_DIR), layer="chips", fid_as_index=True)
     assert len(chips_after) == 32
+    # Named on the zone grid as a fresh build names them.
+    columns = ["tile_fid", "chip", "grid_row", "grid_col"]
+    assert chips_after[columns].equals(built[columns])
+    assert [chips_after.at[fid, "chip"] for fid in picked] == ["C1", "E2"]
     assert (bool(chips_after.at[picked[0], "reviewed"]), chips_after.at[picked[0], "annotator"]) == (True, "Thandi")
     assert (bool(chips_after.at[picked[1], "reviewed"]), chips_after.at[picked[1], "annotator"]) == (True, "Sipho")
     rest = chips_after.drop(index=picked)
     assert not rest["reviewed"].astype(bool).any() and rest["annotator"].isna().all()
+
+
+def layers_and_fields(path: Path) -> dict[str, list[str]]:
+    return {name: list(pyogrio.read_info(path, layer=name)["fields"]) for name, _ in pyogrio.list_layers(path)}
+
+
+def test_a_migrated_v4_package_has_the_layers_and_fields_of_a_fresh_build(
+    shared_synthetic_zone, baseline, detector_config, packaged, tmp_path
+):
+    old = tmp_path / "old"
+    folder = shutil.copytree(zone_dir(packaged, TRAIN_ZONE), old / TRAIN_DIR)
+    to_v4(folder)
+    out = tmp_path / "out"
+
+    result = run_migrate(shared_synthetic_zone, baseline, detector_config, old, out)
+
+    assert "cdngi: migrated from package version 4" in result.output
+    fresh = tmp_path / "fresh" / TRAIN_ZONE
+    shutil.copytree(zone_dir(packaged, TRAIN_ZONE), fresh)
+    for label_base in ("cdngi", "overture"):
+        migrated, built = new_gpkg(out / TRAIN_DIR, label_base), new_gpkg(fresh, label_base)
+        assert pyogrio.read_dataframe(migrated, layer="package_metadata")["package_version"].tolist() == [5]
+        assert layers_and_fields(migrated) == layers_and_fields(built)
+        reference = migrated.with_name(f"{migrated.stem}_reference.gpkg")
+        assert layers_and_fields(reference) == layers_and_fields(built.with_name(f"{built.stem}_reference.gpkg"))
+        assert "reference_roads_all" in layers_and_fields(reference)
+    buildings = out / TRAIN_DIR / f"{TRAIN_ZONE}_buildings.gpkg"
+    assert layers_and_fields(buildings) == layers_and_fields(fresh / f"{TRAIN_ZONE}_buildings.gpkg")
+    assert sorted(buildings_of(out / TRAIN_DIR)["id"]) == ["cut", "inside"]

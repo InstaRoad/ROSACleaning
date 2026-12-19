@@ -106,7 +106,13 @@ class Service:
             moved = _at_flag(snap, flag)
         elif op == "select_found_flag":
             active_fid = request["fid"]
-        elif op in ("state", "copy_reference"):
+        elif op in (
+            "state",
+            "copy_reference",
+            "replace_area",
+            "reclassify",
+            "set_categories_done",
+        ):
             active_fid = request.get("active_fid")
 
         state = self._state(gpkg, **listed, active_fid=active_fid, snap=moved)
@@ -201,6 +207,7 @@ def _dispatch(
                 gpkg,
                 request["reference_fids"],
                 annotator=request["annotator"],
+                layer=request.get("layer", review.REFERENCE_LAYER),
                 record=record,
             )
             answer["copied"] = list(copied)
@@ -210,6 +217,37 @@ def _dispatch(
                 else f"{len(copied)} reference roads"
             )
             action = Action(f"copy {roads}")
+        case "replace_area":
+            replaced = review.replace_area(
+                gpkg, request["box"], annotator=request["annotator"], record=record
+            )
+            answer |= {
+                "deleted": list(replaced.deleted),
+                "added": list(replaced.added),
+                "skipped": list(replaced.skipped),
+            }
+            action = Action("replace area")
+        case "reclassify":
+            changed = review.reclassify(
+                gpkg,
+                request["fids"],
+                request["scale"],
+                annotator=request["annotator"],
+                record=record,
+            )
+            answer["reclassified"] = list(changed)
+            roads = (
+                f"label #{changed[0]}"
+                if len(changed) == 1
+                else f"{len(changed)} labels"
+            )
+            action = Action(f"reclassify {roads} {request['scale']}")
+        case "set_categories_done":
+            done = bool(request["done"])
+            review.set_categories_done(
+                gpkg, done, annotator=request["annotator"], record=record
+            )
+            action = Action("categories done" if done else "categories not done")
         case "previous_flag" | "next_flag" as op:
             go = (
                 review.go_previous_flag
@@ -242,9 +280,13 @@ def _dispatch(
             moved = _on_chip(snap, chip)
         case "go_to_chip":
             snap = review.snapshot(gpkg, chip_order=chip_order)
-            chip = review.go_to_chip(
-                gpkg, request["fid"], chip_order=chip_order, snap=snap
+            # A chip by fid, or by the name an annotator typed.
+            fid = (
+                review.chip_named(snap, request["name"]).fid
+                if "name" in request
+                else request["fid"]
             )
+            chip = review.go_to_chip(gpkg, fid, chip_order=chip_order, snap=snap)
             moved = _on_chip(snap, chip)
         case "set_chip_reviewed":
             fid = request["fid"]

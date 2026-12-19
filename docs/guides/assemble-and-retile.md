@@ -38,6 +38,7 @@ The contract fixes this split. In `cleaning/contract.py`, `ROAD_STATUSES` is `ke
 Other parts of the zone are read like this:
 
 - **The `data_source` and `scale_class` fields.** Every row records its source, `cdngi` or `overture`, and its scale, large, medium or small. An accepted `additional_reference_road` proposal carries the reference source, so a zone can mix both. The published labels can count and separate the two, as ODbL attribution needs, and a consumer can treat both sources' classes alike by their scale.
+- **Reclassified roads.** The category pass writes a road's new `road_class`, `scale_class` and `buffer` into its labels row, so assembling that row publishes the corrected class and mask width with no extra step. The row is `modified` with reason `reclassified`, or keeps `added`. **Raw labels** keeps the source's class for the comparison. Each version's `category_pass` table says whether the pass was finished.
 - **The `reason` field** does not reach the tiles. It feeds the raw versus cleaned statistics that KEL-5 plans: label revisions by status and reason, and km added, deleted and modified, per zone, split and urbanisation class.
 - **Flags** never become roads. A flag holds only a location.
 - **Proposals.** Accepting a proposal turns its row into `added`, and rejecting it removes the row. A proposal still `proposed` at assembly has not been reviewed.

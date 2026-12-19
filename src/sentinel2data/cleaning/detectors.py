@@ -130,8 +130,13 @@ class DetectorConfig:
     invalid_car_reference_road: InvalidCarConfig
 
     @classmethod
+    def read(cls, path) -> "DetectorConfig":
+        """The config at ``path``, its files not checked (see ``load``)."""
+        return _parse(cls, yaml.safe_load(Path(path).read_text()), str(path))
+
+    @classmethod
     def load(cls, path) -> "DetectorConfig":
-        config = _parse(cls, yaml.safe_load(Path(path).read_text()), str(path))
+        config = cls.read(path)
         reference = config.reference
         if reference.enabled or config.invalid_car_reference_road.enabled:
             # Zones of either road label base may run, so both full layers are read.
@@ -143,6 +148,10 @@ class DetectorConfig:
 
     def as_dict(self) -> dict:
         return dataclasses.asdict(self)
+
+    def full_road_layers(self) -> dict[str, Path]:
+        """Road label base -> the path of its full layer, every class kept."""
+        return {name: self.reference.source(name).roads_path for name in LABEL_BASES}
 
 
 def _parse(cls, raw, where):

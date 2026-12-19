@@ -39,6 +39,10 @@ FINAL_PREVIEW = "rosa_zone_final_preview"
 LEGACY_FINAL_PREVIEW = "rosa_zone_labels_preview"
 RAW_LABELS = "rosa_zone_raw_labels"
 REFERENCE = "rosa_zone_reference"
+REFERENCE_ALL = "rosa_zone_reference_all"
+# Each reference layer's id -> its layer in ``<zone>_reference.gpkg``, as the
+# review service's ``copy_reference`` names it (``contract.REFERENCE_LAYERS``).
+REFERENCE_LAYERS = {REFERENCE: "reference_roads", REFERENCE_ALL: "reference_roads_all"}
 FLAG_POINTS = "rosa_zone_flags_points"
 FLAG_AREAS = "rosa_zone_flags_areas"
 TILES = "rosa_zone_tiles"
@@ -84,7 +88,10 @@ REVIEW_THEMES = (
     "Sentinel-2 false colour",
 )
 FINAL_PREVIEW_THEME = "Final preview"
-MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW_THEME)
+# Labels in their Road categories style, for the category pass. Like Final
+# preview it is a preview: leaving it restores the review overlays.
+ROAD_CATEGORIES_THEME = "Road categories"
+MAP_THEMES = (*REVIEW_THEMES, FINAL_PREVIEW_THEME, ROAD_CATEGORIES_THEME)
 
 # The road sources a zone version's raw labels can come from, as the
 # packager names the version folders (``contract.LABEL_BASES``).
@@ -478,6 +485,12 @@ class Zone:
         if cleanup is not None:
             cleanup()
 
+    def _default_labels_style(self):
+        labels = self.project.mapLayer(LABELS)
+        if isinstance(labels, QgsVectorLayer):
+            labels.styleManager().setCurrentStyle("default")
+            labels.triggerRepaint()
+
     def apply_theme(self, name: str, canvas=None) -> bool:
         """Show map theme ``name``. Review views preserve stored review overlay
         visibility (Roads, Flags, Chips, Tiles); Final preview controls its own
@@ -488,6 +501,14 @@ class Zone:
             return self.enter_preview(
                 FINAL_PREVIEW_THEME,
                 lambda: self._apply_map_theme(FINAL_PREVIEW_THEME, canvas),
+            )
+        if name == ROAD_CATEGORIES_THEME:
+            # The theme gives Labels its Road categories style; leaving puts
+            # the status style back whichever view comes next.
+            return self.enter_preview(
+                ROAD_CATEGORIES_THEME,
+                lambda: self._apply_map_theme(ROAD_CATEGORIES_THEME, canvas),
+                cleanup=self._default_labels_style,
             )
         if name in REVIEW_THEMES:
             themes = self.project.mapThemeCollection()
@@ -604,6 +625,20 @@ class Zone:
                         ranked[fid] = (rank, _flag_hit(feature))
         return [hit for _, hit in sorted(ranked.values(), key=lambda pair: pair[0])]
 
+    def chip_at(self, canvas, point: QgsPointXY) -> tuple[int, str] | None:
+        """The fid and name of the chip containing ``point``, in the zone's
+        CRS, or None when there is none or the Chips layer is not drawn on
+        ``canvas``."""
+        layer = self.project.mapLayer(CHIPS)
+        if not isinstance(layer, QgsVectorLayer) or not self.on_map(canvas, layer):
+            return None
+        here = QgsGeometry.fromPointXY(point)
+        request = QgsFeatureRequest().setFilterRect(here.boundingBox())
+        for feature in layer.getFeatures(request):
+            if feature.hasGeometry() and feature.geometry().contains(here):
+                return feature.id(), feature["chip"]
+        return None
+
     def on_map(self, canvas, layer: QgsVectorLayer) -> bool:
         """Whether ``layer`` is drawn on ``canvas``: ticked in the Layers panel
         with its groups, and inside its scale range."""
@@ -614,12 +649,13 @@ class Zone:
             and layer.isInScaleRange(canvas.scale())
         )
 
-    def reference_at(self, point: QgsPointXY, tolerance: float) -> int | None:
-        """The fid of the reference road nearest ``point``, in the zone's CRS,
-        within ``tolerance``. None when no reference road lies within it."""
-        layer = self.project.mapLayer(REFERENCE)
-        if not isinstance(layer, QgsVectorLayer) or not self.layer_visible(REFERENCE):
-            return None
+    def reference_at(
+        self, point: QgsPointXY, tolerance: float
+    ) -> tuple[str, int] | None:
+        """The layer id and fid of the reference road nearest ``point``, in
+        the zone's CRS, within ``tolerance``, on the first shown layer of
+        ``REFERENCE_LAYERS`` that has one. None when no shown reference road
+        lies within it."""
         here = QgsGeometry.fromPointXY(point)
         near = QgsRectangle(
             point.x() - tolerance,
@@ -628,14 +664,21 @@ class Zone:
             point.y() + tolerance,
         )
         request = QgsFeatureRequest().setFilterRect(near).setNoAttributes()
-        hits = [
-            f
-            for f in layer.getFeatures(request)
-            if f.hasGeometry() and f.geometry().distance(here) <= tolerance
-        ]
-        if not hits:
-            return None
-        return min(hits, key=lambda f: (f.geometry().distance(here), f.id())).id()
+        for layer_id in REFERENCE_LAYERS:
+            layer = self.project.mapLayer(layer_id)
+            if not isinstance(layer, QgsVectorLayer) or not self.layer_visible(
+                layer_id
+            ):
+                continue
+            hits = [
+                f
+                for f in layer.getFeatures(request)
+                if f.hasGeometry() and f.geometry().distance(here) <= tolerance
+            ]
+            if hits:
+                nearest = min(hits, key=lambda f: (f.geometry().distance(here), f.id()))
+                return layer_id, nearest.id()
+        return None
 
     def zoom(self, canvas, extent: QgsRectangle):
         """Zoom ``canvas`` to ``extent``, given in the zone's CRS."""

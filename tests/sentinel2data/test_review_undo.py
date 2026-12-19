@@ -8,12 +8,18 @@ import shutil
 import sqlite3
 from contextlib import closing
 
+import pyogrio
 import pytest
 
 from sentinel2data.cleaning import gpkg_geometry, review, review_history
 from sentinel2data.cleaning.review_service import Service
 from tests.sentinel2data.test_copy_reference import reference_roads
 from tests.sentinel2data.test_detect import gpkg, run_detect, update_in_place
+from tests.sentinel2data.test_replace_area import (
+    DUPLICATE_STREETS_BOX,
+    SECONDARY_ROAD_BOX,
+    area,
+)
 from tests.sentinel2data.test_review import flag_of_type
 from tests.sentinel2data.test_review_service import ask, refused
 
@@ -26,6 +32,7 @@ WRITTEN_TABLES = (
     "proposal_rows",
     "connector_vertices",
     "reference_copies",
+    "category_pass",
 )
 
 
@@ -80,6 +87,28 @@ def test_apply_fix_undone_puts_the_zone_back_and_redone_applies_it_again(zone, s
 
 def first_reference_road(zone) -> int:
     return int(reference_roads(zone).index[0])
+
+
+def kept_roads_not_large(zone, n) -> list[int]:
+    labels = pyogrio.read_dataframe(
+        zone, layer="labels", fid_as_index=True, read_geometry=False
+    )
+    return [
+        int(f)
+        for f in labels.index[
+            (labels["status"] == "kept") & (labels["scale_class"] != "large")
+        ][:n]
+    ]
+
+
+def street_on(zone, box) -> int:
+    labels = pyogrio.read_dataframe(zone, layer="labels", fid_as_index=True)
+    return int(labels.index[labels.geometry.intersects(area(box))][0])
+
+
+def reference_on(zone, box) -> int:
+    refs = reference_roads(zone)
+    return int(refs.index[refs.geometry.intersects(area(box))][0])
 
 
 def proposals_of(zone) -> list[review.FlagItem]:
@@ -192,6 +221,51 @@ ACTIONS = {
         {"reference_fids": [first_reference_road(z)]},
         "copy reference road",
     ),
+    "reclassify a road": lambda z: (
+        [],
+        "reclassify",
+        {"fids": (f := kept_roads_not_large(z, 1)), "scale": "large"},
+        f"reclassify label #{f[0]} large",
+    ),
+    "reclassify three roads in one step": lambda z: (
+        [],
+        "reclassify",
+        {"fids": kept_roads_not_large(z, 3), "scale": "large"},
+        "reclassify 3 labels large",
+    ),
+    "set categories done": lambda z: (
+        [],
+        "set_categories_done",
+        {"done": True},
+        "categories done",
+    ),
+    "clear categories done": lambda z: (
+        [("set_categories_done", {"done": True})],
+        "set_categories_done",
+        {"done": False},
+        "categories not done",
+    ),
+    "replace an area": lambda z: (
+        [],
+        "replace_area",
+        {"box": SECONDARY_ROAD_BOX},
+        "replace area",
+    ),
+    "replace an area over modified, added and copied rows": lambda z: (
+        [
+            (
+                "reclassify",
+                {"fids": [street_on(z, DUPLICATE_STREETS_BOX)], "scale": "large"},
+            ),
+            (
+                "copy_reference",
+                {"reference_fids": [reference_on(z, DUPLICATE_STREETS_BOX)]},
+            ),
+        ],
+        "replace_area",
+        {"box": DUPLICATE_STREETS_BOX},
+        "replace area",
+    ),
     "copy two reference roads": lambda z: (
         [],
         "copy_reference",
@@ -215,6 +289,15 @@ def tables(zone) -> set[str]:
         return {n for (n,) in con.execute("SELECT name FROM sqlite_master")}
 
 
+def drop_review_tables(zone, names=REVIEW_LOG_TABLES):
+    """Make ``zone`` a package from before the packager created the review
+    core's tables, whose first review write creates them."""
+    with closing(sqlite3.connect(zone)) as con, con:
+        for name in names:
+            con.execute(f'DROP TABLE "{name}"')
+            con.execute("DELETE FROM gpkg_contents WHERE table_name = ?", (name,))
+
+
 def schema(zone) -> set[tuple[str, str]]:
     with closing(sqlite3.connect(zone)) as con:
         return set(con.execute("SELECT type, name FROM sqlite_master"))
@@ -223,10 +306,12 @@ def schema(zone) -> set[tuple[str, str]]:
 @pytest.fixture(params=["no review logs yet", "review logs exist"])
 def set_up(request, zone):
     """Sets up a write type on the zone, returning its op, args and name.
-    The first param leaves the zone without review log tables when the
-    write type needs no setup, so its write is the zone's first."""
+    The first param starts from a zone without review log tables, so when
+    the write type needs no setup its write is the one that creates them."""
 
     def run(action, service):
+        if request.param == "no review logs yet":
+            drop_review_tables(zone)
         setup, op, args, name = ACTIONS[action](zone)
         if request.param == "review logs exist":
             other = Service()  # its undo step is not the service's under test
@@ -275,6 +360,7 @@ def test_each_action_undone_puts_the_zone_back_and_redone_does_it_again(
 
 
 def test_undo_and_redo_restore_a_review_log_whose_fid_is_not_first(zone, service):
+    drop_review_tables(zone, ["flag_deletions"])
     with closing(sqlite3.connect(zone)) as con, con:
         con.execute(
             "CREATE TABLE flag_deletions (flag_fid INTEGER NOT NULL, "
@@ -437,6 +523,20 @@ def test_a_write_that_changes_nothing_adds_no_step(zone, service):
     ask(zone, "undo", service)
 
     assert ask(zone, "state", service)["state"]["undo"] is None
+
+
+def test_a_reclassify_that_changes_nothing_adds_no_step(zone, service):
+    ask(zone, "set_categories_done", service, done=True, annotator="Thandi")
+    labels = pyogrio.read_dataframe(zone, layer="labels", fid_as_index=True)
+    street = int(labels.index[labels["road_class"] == "Street"][0])
+
+    answer = ask(
+        zone, "reclassify", service, fids=[street], scale="small", annotator="Thandi"
+    )
+
+    assert answer["reclassified"] == []
+    assert answer["state"]["undo"] == "categories done"
+    assert ask(zone, "undo", service)["state"]["undo"] is None
 
 
 def test_another_geopackage_or_a_restart_clears_the_history(zone, service, tmp_path):

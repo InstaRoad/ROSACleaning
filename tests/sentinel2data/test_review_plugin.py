@@ -3,17 +3,23 @@ the review service, which starts a real service process here, and installing
 the plugin into a QGIS profile. ``tests/qgis/test_review_plugin.py`` covers
 the parts that run in QGIS."""
 
+import ast
 import sys
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from sentinel2data.cleaning import review
+from sentinel2data.cleaning.contract import REFERENCE_LAYERS, SCALE_CLASSES
+from sentinel2data.cleaning.qgis_plugin import rosa_review_queue as plugin_package
+from sentinel2data.cleaning.qgis_plugin.rosa_review_queue import hints
 from sentinel2data.cleaning.qgis_plugin.rosa_review_queue.client import (
     ReviewClient,
     ServiceError,
     service_python,
 )
+from sentinel2data.cleaning.qgis_project import SCALE_CLASS_LOOKS
 from sentinel2data.cli import app
 from tests.sentinel2data.test_detect import gpkg, run_detect
 from tests.sentinel2data.test_review import read
@@ -103,3 +109,23 @@ def test_a_plugin_with_no_service_python_says_how_to_install(tmp_path, monkeypat
     monkeypatch.delenv("ROSA_REVIEW_PYTHON", raising=False)
     with pytest.raises(ServiceError, match="install-qgis-plugin"):
         service_python(tmp_path)
+
+
+def plugin_dict_values(module: str, name: str) -> list:
+    """The values of dict literal ``name`` in plugin module ``module``, read
+    from its source, since the plugin's modules import QGIS."""
+    source = (Path(plugin_package.__file__).parent / f"{module}.py").read_text()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            assert isinstance(node.value, ast.Dict)
+            return [ast.literal_eval(v) for v in node.value.values]
+    raise AssertionError(f"{module}.{name} not found")
+
+
+def test_the_plugins_copies_of_contract_names_match_the_contract():
+    assert tuple(plugin_dict_values("panel", "CATEGORY_KEYS")) == SCALE_CLASSES
+    assert tuple(plugin_dict_values("zone", "REFERENCE_LAYERS")) == REFERENCE_LAYERS
+    assert tuple(hints.CATEGORIES) == SCALE_CLASSES
+    assert tuple(SCALE_CLASS_LOOKS) == SCALE_CLASSES

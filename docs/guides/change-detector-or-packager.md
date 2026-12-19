@@ -16,7 +16,9 @@ You need the full data, not only a zone package. The [Data Description](../guide
 - The baseline dataset directory that `generate` wrote. The packager reads its `tile_status/` tables and its `generation_report.yaml`.
 - The allocation, `src/sentinel2data/configs/allocation.csv` in the repo. It gives each zone's split, its owner (`A`, `B` or `C`) and whether it is shared.
 
-Running the `reference` and `invalid_car_reference_road` detectors also reads the two full layers, `<data-dir>/cdngi_full.parquet` and `<data-dir>/overture_full.parquet`, unless you disable both detectors. To build them, run `roads --cdngi <data-dir>/<cdngi> --all-classes --out <data-dir>/cdngi_full.parquet` and `roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet` with `.venv/bin/python -m sentinel2data.cli`.
+`build-zones` also reads the buildings cache, `<data-dir>/overture_buildings.gpkg`, for each zone's **Buildings** layer. See [Fill the buildings cache](#fill-the-buildings-cache).
+
+`build-zones`, and the `reference` and `invalid_car_reference_road` detectors, also read the two full layers, `<data-dir>/cdngi_full.parquet` and `<data-dir>/overture_full.parquet`. The packager falls back to the dense layers with a warning when they are missing. The detectors need them unless you disable both. To build them, run `roads --cdngi <data-dir>/<cdngi> --all-classes --out <data-dir>/cdngi_full.parquet` and `roads --overture <data-dir>/<overture>.parquet --all-classes --out <data-dir>/overture_full.parquet` with `.venv/bin/python -m sentinel2data.cli`.
 
 Use the same roads parquet and imagery root that `generate` used. The packager does not check this, and a different parquet gives raw labels that no longer match the tiles.
 
@@ -34,8 +36,13 @@ Run `build-zones` from `<repo>`:
   --output-dir <data-dir>/<zones folder> \
   --allocation src/sentinel2data/configs/allocation.csv \
   --overture <data-dir>/overture_dense.parquet \
+  --buildings <data-dir>/overture_buildings.gpkg \
   --zone <zone filename stem>
 ```
+
+Each zone's **Buildings** layer is clipped from the `--buildings` cache. Without `--buildings`, or for a zone the cache has no buildings for, the layer is empty and the command prints a warning. The build still succeeds.
+
+Each version's **Reference roads (all classes)** layer comes from the full road layers that the detector config names under `reference` (`cdngi_full.parquet` and `overture_full.parquet`). Pass `--detector-config <file>` to use another config. If a full layer is missing, the command prints a warning and builds the layer from the dense one, with no class left out but without the classes the dense file never had.
 
 The command writes one folder per annotator, split by the allocation:
 
@@ -75,6 +82,23 @@ The `label_base` file starts as `overture` for a zone whose name ends in `_Urban
 
 A new package has no flags. Run `detect` on it next, as [Tune a detector](#tune-a-detector) shows.
 
+
+## Fill the buildings cache
+
+The buildings cache is one GeoPackage of Overture buildings for every zone, layer `overture_buildings` in EPSG:3857. Ask kelviy for the file. To build it yourself, run `fetch-buildings` from `<repo>`:
+
+```sh
+.venv/bin/python -m sentinel2data.cli fetch-buildings \
+  --dataset-dir <data-dir>/<baseline dataset> \
+  --out <data-dir>/overture_buildings.gpkg
+```
+
+The command reads the public Overture release on S3 with no credentials, by default the latest one. Pass `--release <release>` to pick another. It fetches the buildings over each zone's whole tile grid, the area each zone's buildings file is clipped to, one zone at a time, and appends them to the file. Pass `--zone <zone filename stem>` to fetch only some zones.
+
+A zone already in the file is skipped, so if the run stops, run the same command again and it carries on. To fetch every zone again, for example from a newer release, delete the file first. The first run also writes `overture_buildings_extents_<release>.json` next to the file, which lists the release's files that cover South Africa, so later runs skip that step.
+
+Buildings are for review only. They never go into the dataset ([ADR 0006](../adr/0006-overture-buildings-are-review-context-only.md)).
+
 ## Rebuild safely
 
 `build-zones` refuses to replace a zone in two cases:
@@ -95,13 +119,13 @@ The packager always rewrites `<zone>.qgs`, `label_base`, `<zone>_s2_rgbnir.tif` 
 
 ## Refresh a zone's project
 
-A zone's `<zone>.qgs` is written when the zone is built, so it holds the styling, value lists and flag categories of that moment. After a change to `cleaning/qgis_project.py`, a new flag type or a changed label, a zone built earlier keeps its old project. A flag whose type the project has no category for is not drawn at all. Rebuilding would fix it, but it rebuilds the labels and refuses a zone that holds cleaning work, so write the projects again instead:
+A zone's `<zone>.qgs` is written when the zone is built, so it holds the styling, value lists and flag categories of that moment. The packager also writes each GeoPackage's `label_reasons` table then. That table feeds the reason drop-down and the review panel's reason lists. After a change to `cleaning/qgis_project.py`, a new flag type, a changed label or a change to `LABEL_REASONS`, a zone built earlier keeps its old project and reason list. A flag whose type the project has no category for is not drawn at all. Rebuilding would fix it, but it rebuilds the labels and refuses a zone that holds cleaning work, so write the projects again instead:
 
 ```bash
 python -m sentinel2data.cli rewrite-qgis-project --zones-dir <zones folder>
 ```
 
-`--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces only `<zone>.qgs`, pointed at the version the `label_base` file names, and reads the GeoPackages only for their field names and versions, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
+`--zones-dir` can be the whole tree, one annotator's folder or any folder under it, because zone folders are found at any depth. `--zone <zone>` limits it to one zone, every copy of it. `--zone <code>/<folder>/<zone>` picks one copy. Repeat the option for several. It replaces `<zone>.qgs`, pointed at the version the `label_base` file names. In each GeoPackage it rewrites only the `label_reasons` table, and only when that table differs from `LABEL_REASONS`. Labels, flags and chips are never written, so no cleaning work is at risk. Run it with unchanged code and it writes the same bytes and leaves the GeoPackages untouched, so it is safe over every zone. Reopen the project in QGIS afterwards to see the change.
 
 Close the zone in QGIS first. QGIS holds the project in memory and writes its own copy back when it saves, which would undo the rewrite. The command refuses a zone either of whose GeoPackages has a `-wal` file, prints `Refused <path>: <reason>`, rewrites the other zones and exits with code 1. It also refuses a zone folder with no `label_base` file.
 

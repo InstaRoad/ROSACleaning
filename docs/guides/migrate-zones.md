@@ -4,14 +4,15 @@ Rebuild one annotator's zones with the current code and carry their cleaning wor
 
 Follow this page when a detector, the packager or the package format has changed and an annotator's zones already hold cleaning work. `build-zones` refuses such zones. `migrate-zones` rebuilds them and keeps the work. Terms such as zone package, cleaning work and package version are defined in the [glossary](../glossary.md).
 
-!!! note "Version-3 zones need migrating"
-    The code on `main` writes package version 4. A version-3 zone can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code, so migrate it first.
+!!! note "Older zones need migrating"
+    The code writes package version 5. A zone of an older version can't be rewritten with `rewrite-qgis-project`, checked with `check-zones` or run through `detect` by the new code, so migrate it first.
 
 ## What you need
 
 - The six build inputs that [Change a detector or the packager](change-detector-or-packager.md#what-you-need) lists: the roads parquet, the dense Overture roads parquet, the imagery root, the baseline dataset and the allocation. Use the same roads parquet and imagery root that built the old packages. Otherwise the raw labels differ and every zone is refused.
 - The annotator's old zones, for example the folder they handed back. A zone can be a package from before the road label base choice, one flat `<zone>/<zone>.gpkg`, or a zone folder with a `label_base` file and its `cdngi/` and `overture/` versions. The zones can sit in a flat folder, `<old>/<zone>/`, or in the annotator layout, `<old>/<code>/<Shared|Train|Val|Test>/<zone>/`. It can also be the whole tree that holds all three annotators.
-- A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file.
+- A detector config, as in [Tune a detector](change-detector-or-packager.md#tune-a-detector). Without one, the command reads the default file. Its `reference` section names the full CDNGI and Overture road layers, which also give each version its **Reference roads (all classes)** layer. If a full layer is missing, the command warns and uses the dense one, which lacks the excluded classes.
+- The buildings cache, as in [Change a detector or the packager](change-detector-or-packager.md#build-zones). Pass it with `--buildings`. Without it, each zone gets an empty **Buildings** layer and the command prints a warning.
 - A folder for the result that does not hold any of the annotator's zones yet, unless you [resume a run](#fix-and-resume). If it holds any and you did not pass `--resume`, the command stops before it reads `--old` or builds a zone, says how many are there, and exits with code 2.
 
 Close every old zone in QGIS first. The command refuses a zone whose GeoPackage has a `-wal` file.
@@ -30,7 +31,8 @@ Run `migrate-zones` from `<repo>`:
   --dataset-dir <data-dir>/<baseline dataset> \
   --allocation src/sentinel2data/configs/allocation.csv \
   --overture <data-dir>/overture_dense.parquet \
-  --detector-config <data-dir>/detectors.yaml
+  --detector-config <data-dir>/detectors.yaml \
+  --buildings <data-dir>/overture_buildings.gpkg
 ```
 
 The command builds every zone the allocation gives `--annotator`, the zones they own and their copy of each shared zone. It never asks a question, so it can run unattended. For each zone it finds the annotator's old copy in `--old`: a zone outside the annotator layout, or one under the annotator's code. A zone with no old copy gets a fresh build, on its default road label base.
@@ -47,10 +49,11 @@ For each version with old work, the command:
     - From version 1 to 2, it turns each label's `defect` into a `reason` and renames the `phantom?` and `missing?` flag types.
     - From version 2 to 3, it renames `temporally_added` to `identified_satellite_road`, `temporally_removed` to `identified_satellite_no_road`, and each `*_overture_road` reason and flag type to its `*_reference_road` form. It rewrites the flag keys and the review logs to match.
     - From version 3 to 4, it replaces flag decisions with a reviewed checkbox. `real` and `not_defect` become reviewed. `pending` and `needs_qgis` become unreviewed. Each reviewed kept tile marks all 16 of its chips reviewed with the tile's annotator. Tile notes are dropped.
+    - From version 4 to 5, it gives each chip its chip name, such as `K17`, in place of its number within the tile. It records that each copied reference road came from **Reference roads**. The rebuilt package adds the `reclassified` reason and lists the small added-road class first, and its category pass starts not done.
     - From a flat package of any version, it renames the `overture` detector and flag source to `reference`, and rewrites the flag keys to match.
 3. Compares the old `raw_labels` with the rebuilt one, road by road.
 4. Checks the old `labels` rows and tiles against the rules in [Confirm or fix](#confirm-or-fix). It leaves out `proposed` roads that no one saved and no reviewed flag names.
-5. Copies the label rows and reviewed flags with their fids. It also copies chip review by tile ID and chip number.
+5. Copies the label rows and reviewed flags with their fids. It also copies each chip's review onto the chip at the same place on the zone grid, and from a version 5 package, whether its categories are done.
 6. Runs `detect` on both versions, so new proposals get new fids.
 7. Keeps each reviewed flag that `detect` found again, with its annotator and the log that lets the review panel undo its fix. It drops the other reviewed flags and lists them in the summary.
 

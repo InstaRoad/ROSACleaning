@@ -19,13 +19,17 @@ per copy, with ``output_dir`` the copy's ``<out>/<code>/<folder>`` (see
     tiles, chips, flags, detector runs, the allowed label reasons, the classes an
     added road may take, and the package version and road label base).
   * ``<zone>_reference.gpkg``: the reference source's roads clipped to the
-    zone. A separate file, so no reference geometry ever sits in the zone
-    GeoPackage that becomes the published labels.
+    zone, in two layers: ``reference_roads`` leaves out the classes the
+    source's raw labels leave out, and ``reference_roads_all`` keeps every
+    class, from the source's full layer. A separate file, so no reference
+    geometry ever sits in the zone GeoPackage that becomes the published labels.
 
 Both versions take their tiles from the frozen baseline's tile-status table,
 so the road label base choice changes labels only, never which tiles exist.
 """
 import sqlite3
+import sys
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
@@ -40,8 +44,11 @@ import shapely
 import yaml
 from rasterio.enums import Resampling
 
+from sentinel2data.cleaning.buildings import write_zone_buildings, zone_buildings
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
+    CATEGORY_PASS_FIELDS,
+    CATEGORY_PASS_LAYER,
     CHIP_COLUMNS,
     CHIP_FIELDS,
     CHIP_ROWS,
@@ -57,17 +64,21 @@ from sentinel2data.cleaning.contract import (
     PACKAGE_METADATA_LAYER,
     PACKAGE_VERSION,
     RAW_LABELS_LAYER,
+    REFERENCE_ALL_LAYER,
     REFERENCE_COPIES_LAYER,
     REFERENCE_LAYER,
     ROAD_FIELDS,
     TILES_LAYER,
     added_road_classes,
+    chip_name,
+    chip_place,
     default_label_base,
     is_pending_detector_output,
     is_reviewed,
     reference_of,
 )
 from sentinel2data.cleaning.qgis_project import write_zone_project
+from sentinel2data.cleaning.review_tables import ensure_review_tables
 from sentinel2data.generator.config import (
     EXCLUDED_ROAD_CLASSES,
     OVERTURE_ROAD_CLASSIFICATION,
@@ -170,6 +181,10 @@ class ZoneFolder:
     def label_base_file(self) -> Path:
         return self.root / "label_base"
 
+    @property
+    def buildings(self) -> Path:
+        return self.root / f"{self.zone_filename}_buildings.gpkg"
+
     def version(self, label_base: str) -> ZoneVersion:
         return ZoneVersion(self.root, self.zone_filename, label_base)
 
@@ -248,15 +263,19 @@ def package_label_base(gpkg) -> str | None:
 
 
 def rewrite_zone_project(folder: ZoneFolder) -> Path:
-    """Write ``folder``'s QGIS project again with the current styling, changing
+    """Write ``folder``'s QGIS project again with the current styling, and each
+    version's ``label_reasons`` table again with the current reasons, changing
     nothing else. Returns the project path.
 
     A project bakes in its styling, value lists and flag categories when the
     zone is packaged, so a zone packaged before a styling change keeps the old
     ones, and a flag whose type the project has no category for is not drawn at
     all. Repackaging would fix that, but it rebuilds the labels from the roads
-    parquet and refuses a zone holding cleaning work, so this rewrites the one
-    file instead. The GeoPackage is read for its field names, never written.
+    parquet and refuses a zone holding cleaning work, so this rewrites the
+    project instead. The form's reason drop-down and the review panel's reason
+    lists read the GeoPackage's ``label_reasons`` table, so a changed reason
+    list rewrites that table too. Nothing else in the GeoPackage is written,
+    and a table that already matches is left alone.
 
     Refuses a package of another version (``ZoneVersionMismatch``), because
     the project would not fit its columns.
@@ -268,7 +287,7 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
     packager wrote from the zone COG on the same grid, so they match what
     packaging puts in the project.
     """
-    for path in (*(p for v in folder.versions for p in (v.gpkg, v.reference)), folder.s2_imagery):
+    for path in (*(p for v in folder.versions for p in (v.gpkg, v.reference)), folder.buildings, folder.s2_imagery):
         if not path.is_file():
             raise ZoneProjectIncomplete(folder.root, path)
     active = folder.active
@@ -283,6 +302,8 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
             raise ZoneVersionMismatch(version.gpkg, number)
     with rasterio.open(folder.s2_imagery) as src:
         crs, extent = src.crs.to_string(), tuple(src.bounds)
+    for version in folder.versions:
+        _refresh_label_reasons(version.gpkg)
     _write_project(folder, active, crs, extent)
     return folder.project
 
@@ -290,7 +311,8 @@ def rewrite_zone_project(folder: ZoneFolder) -> Path:
 def _write_project(folder: ZoneFolder, active: ZoneVersion, crs, extent):
     fields = pyogrio.read_info(active.gpkg, layer=RAW_LABELS_LAYER)["fields"]
     write_zone_project(
-        folder.project, gpkg=active.gpkg, reference=active.reference, s2_imagery=folder.s2_imagery,
+        folder.project, gpkg=active.gpkg, reference=active.reference, buildings=folder.buildings,
+        s2_imagery=folder.s2_imagery,
         crs=crs, extent=extent, road_columns=[c for c in fields if c not in ("raw_id", "geometry")],
     )
 
@@ -390,21 +412,26 @@ def chip_boxes(bounds) -> list:
 
 def chip_grid(tiles: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     """The 4x4 review chips of every ``kept`` tile in ``tiles`` (indexed by its
-    GeoPackage fid), ordered by tile ``row``, ``col``, then chip 1..16."""
+    GeoPackage fid), ordered by tile ``row``, ``col``, then from the
+    north-west chip, row by row. Each is named and placed on the zone grid."""
     kept = tiles[tiles["status"] == "kept"].sort_values(["row", "col"], kind="stable")
     if kept.empty:
         return gpd.GeoDataFrame(_empty_table(CHIP_FIELDS), geometry=gpd.GeoSeries([], crs=tiles.crs))
-    tile_fids, numbers, geometries = [], [], []
+    tile_fids, grid_rows, grid_cols, geometries = [], [], [], []
     for tile_fid, tile in kept.iterrows():
-        for number, box in enumerate(chip_boxes(tile.geometry.bounds), start=1):
+        for index, box in enumerate(chip_boxes(tile.geometry.bounds)):
+            grid_row, grid_col = chip_place(int(tile["row"]), int(tile["col"]), index)
             tile_fids.append(int(tile_fid))
-            numbers.append(number)
+            grid_rows.append(grid_row)
+            grid_cols.append(grid_col)
             geometries.append(box)
     n = len(geometries)
     return gpd.GeoDataFrame(
         {
             "tile_fid": pd.array(tile_fids, dtype="int64"),
-            "chip": pd.array(numbers, dtype="int64"),
+            "chip": pd.array([chip_name(r, c) for r, c in zip(grid_rows, grid_cols)], dtype="string"),
+            "grid_row": pd.array(grid_rows, dtype="int64"),
+            "grid_col": pd.array(grid_cols, dtype="int64"),
             "reviewed": [False] * n,
             "annotator": pd.array([None] * n, dtype="string"),
         },
@@ -419,6 +446,27 @@ def _empty_table(fields: dict) -> pd.DataFrame:
 
 def empty_flags(crs) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(_empty_table(FLAG_FIELDS), geometry=gpd.GeoSeries([], crs=crs))
+
+
+def _reason_pairs() -> list[tuple[str, str]]:
+    """Every (status, reason) pair ``LABEL_REASONS`` allows, in contract order."""
+    return [(status, reason) for status, reasons in LABEL_REASONS.items() for reason in reasons]
+
+
+def _refresh_label_reasons(gpkg: Path) -> None:
+    """Make ``gpkg``'s ``label_reasons`` table list the contract's reasons.
+
+    The table is a copy of ``LABEL_REASONS`` that annotators never edit, so it
+    is replaced whole. A table that already matches is not written, so the file
+    is untouched.
+    """
+    pairs = _reason_pairs()
+    with closing(sqlite3.connect(gpkg)) as con, con:
+        stored = con.execute(f'SELECT status, reason FROM "{LABEL_REASONS_LAYER}" ORDER BY fid').fetchall()
+        if stored == pairs:
+            return
+        con.execute(f'DELETE FROM "{LABEL_REASONS_LAYER}"')
+        con.executemany(f'INSERT INTO "{LABEL_REASONS_LAYER}" (status, reason) VALUES (?, ?)', pairs)
 
 
 def write_zone_gpkg(path, raw, tiles, label_base):
@@ -438,9 +486,8 @@ def write_zone_gpkg(path, raw, tiles, label_base):
     # A plain DataFrame, so pyogrio writes a table with no geometry column.
     pyogrio.write_dataframe(_empty_table(DETECTOR_RUN_FIELDS), path, layer=DETECTOR_RUNS_LAYER, driver="GPKG")
     # The QGIS labels form offers a row the reasons listed here for its status.
-    pairs = [(status, reason) for status, reasons in LABEL_REASONS.items() for reason in reasons]
     pyogrio.write_dataframe(
-        pd.DataFrame(pairs, columns=["status", "reason"]), path, layer=LABEL_REASONS_LAYER, driver="GPKG"
+        pd.DataFrame(_reason_pairs(), columns=["status", "reason"]), path, layer=LABEL_REASONS_LAYER, driver="GPKG"
     )
     # The QGIS labels form offers an added road these classes, and sets its
     # scale and buffer from them.
@@ -452,6 +499,12 @@ def write_zone_gpkg(path, raw, tiles, label_base):
         pd.DataFrame({"package_version": [PACKAGE_VERSION], "label_base": [label_base]}),
         path, layer=PACKAGE_METADATA_LAYER, driver="GPKG",
     )
+    # The category pass starts not done; the review core sets and clears it.
+    pass_row = {name: pd.Series([None], dtype=dtype) for name, dtype in CATEGORY_PASS_FIELDS.items()}
+    pass_row["done"] = pd.Series([False], dtype="boolean")
+    pyogrio.write_dataframe(pd.DataFrame(pass_row), path, layer=CATEGORY_PASS_LAYER, driver="GPKG")
+    with closing(sqlite3.connect(path)) as con, con:
+        ensure_review_tables(con)
 
 
 # Zone COG bands written to the imagery file, in order, with their names.
@@ -482,21 +535,58 @@ def write_s2_imagery(cog_path, out_path):
 
 
 
-def write_reference_roads(cog_path, roads_path, excluded_classes, out_path):
-    """The reference source's roads clipped to the zone, the classes in
-    ``excluded_classes`` left out, one 2D LineString per row with its
-    ``road_class``, as a fresh GeoPackage at ``out_path``."""
+def _reference_roads(cog_path, roads_path, excluded_classes) -> gpd.GeoDataFrame:
+    """The roads of ``roads_path`` clipped to the zone, the classes in
+    ``excluded_classes`` left out, one 2D LineString per row with its ``road_class``."""
     zone, _ = exclude_road_classes(load_zone_roads(cog_path, roads_path), excluded_classes)
     roads = zone.roads
     if "road_class" not in roads:  # no roads in the zone
         roads = roads.assign(road_class=pd.Series([], dtype="string"))
     roads = roads[["road_class", roads.geometry.name]].explode(index_parts=False)
     roads = roads.set_geometry(shapely.force_2d(roads.geometry.values), crs=zone.crs)
-    roads = roads[(roads.geom_type == "LineString") & (roads.length > 0)]
+    return roads[(roads.geom_type == "LineString") & (roads.length > 0)]
+
+
+def write_reference_roads(cog_path, source: "LabelBaseSource", out_path):
+    """The reference source's roads clipped to the zone, as a fresh GeoPackage
+    at ``out_path``: ``REFERENCE_LAYER`` from its dense layer less its excluded
+    classes, and ``REFERENCE_ALL_LAYER`` from its full layer with every class,
+    each road marked ``excluded`` when its class is one of them."""
     out_path = Path(out_path)
     out_path.unlink(missing_ok=True)
+    roads = _reference_roads(cog_path, source.roads_path, source.excluded_classes)
     roads.to_file(out_path, layer=REFERENCE_LAYER, driver="GPKG", geometry_type="LineString")
+    every = _reference_roads(cog_path, source.all_classes_path, ())
+    every.insert(1, "excluded", every["road_class"].isin(source.excluded_classes).astype(bool))
+    every.to_file(out_path, layer=REFERENCE_ALL_LAYER, driver="GPKG", geometry_type="LineString")
     return out_path
+
+
+def all_classes_road_layers(full: Mapping[str, Path], dense: Mapping[str, Path]) -> dict[str, Path]:
+    """Road label base -> the road layer its all-classes reference roads come
+    from: its ``full`` layer, or, with a warning, its ``dense`` one when the
+    full layer is missing. Nothing is left out of either."""
+    layers = {}
+    for name in LABEL_BASES:
+        layers[name] = Path(full[name])
+        if not layers[name].is_file():
+            print(
+                f"Warning: no full {name} road layer at {layers[name]}; the all-classes reference roads "
+                f"use the dense one, {dense[name]}, which lacks the classes it leaves out.",
+                file=sys.stderr,
+            )
+            layers[name] = Path(dense[name])
+    return layers
+
+
+def categories_done(con: sqlite3.Connection) -> bool:
+    """Whether the category pass of the zone version open on ``con`` is done.
+    A package from before the category pass has no table, so not done."""
+    try:
+        row = con.execute(f'SELECT done FROM "{CATEGORY_PASS_LAYER}" LIMIT 1').fetchone()
+    except sqlite3.OperationalError:  # no such table
+        return False
+    return bool(row and row[0])
 
 
 def zone_cleaning_work(gpkg) -> list:
@@ -518,15 +608,13 @@ def zone_cleaning_work(gpkg) -> list:
         reviewed = is_reviewed(flags)
         untouched = flags["annotator"].isna()
         with closing(sqlite3.connect(gpkg)) as con:
-            has_copies = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-                (REFERENCE_COPIES_LAYER,),
-            ).fetchone()
+            tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
             copied = (
                 int(con.execute(f'SELECT COUNT(*) FROM "{REFERENCE_COPIES_LAYER}"').fetchone()[0])
-                if has_copies
+                if REFERENCE_COPIES_LAYER in tables
                 else 0
             )
+            done = categories_done(con)
     except Exception as exc:  # noqa: BLE001 - any failure means "don't touch it"
         return [f"not a readable zone GeoPackage: {exc}"]
 
@@ -557,6 +645,8 @@ def zone_cleaning_work(gpkg) -> list:
         work.append("chips with an annotator")
     if copied:
         work.append(f"{copied} copied reference road(s)")
+    if done:
+        work.append("categories done")
     return work
 
 
@@ -579,18 +669,25 @@ def is_open_elsewhere(gpkg) -> bool:
 
 @dataclass(frozen=True)
 class LabelBaseSource:
-    """A road label base's road layer, and the road classes its raw labels leave out."""
+    """A road label base's road layer, the road classes its raw labels leave
+    out, and the layer with every class (see ``all_classes_road_layers``)."""
     roads_path: Path
     excluded_classes: tuple
+    all_classes_path: Path
 
 
 def package_zone(
-    zone: ZoneInputs, *, roads_path, overture_path, dataset_dir, output_dir, overwrite=False, label_base=None,
+    zone: ZoneInputs, *, roads_path, overture_path, all_classes_roads: Mapping[str, Path], dataset_dir, output_dir,
+    overwrite=False, label_base=None, buildings: Path | None = None,
 ) -> ZoneFolder:
     """Write one zone's folder: both versions, the imagery, the ``label_base``
     file and the project. ``roads_path`` is the CDNGI road layer the baseline
     was generated from and ``overture_path`` the Overture one, both dense.
-    ``label_base`` is the active one, by default ``default_label_base``.
+    ``all_classes_roads`` maps each road label base to its layer with every
+    class (see ``all_classes_road_layers``). ``label_base`` is the active one,
+    by default ``default_label_base``. ``buildings`` is the buildings cache
+    the zone's buildings are clipped from; with none, or none of its buildings
+    in the zone, the zone gets an empty buildings layer and a warning.
 
     Refuses (``ZoneHasCleaningWork``) to replace a zone GeoPackage that holds
     cleaning work unless ``overwrite``, which first moves the old file aside
@@ -617,8 +714,12 @@ def package_zone(
         print(f"Backed up {gpkg.relative_to(folder.root)} to {_back_up(gpkg).name}")
 
     sources = {
-        "cdngi": LabelBaseSource(Path(roads_path), baseline_excluded_classes(dataset_dir)),
-        "overture": LabelBaseSource(Path(overture_path), OVERTURE_EXCLUDED_CLASSES),
+        "cdngi": LabelBaseSource(
+            Path(roads_path), baseline_excluded_classes(dataset_dir), Path(all_classes_roads["cdngi"]),
+        ),
+        "overture": LabelBaseSource(
+            Path(overture_path), OVERTURE_EXCLUDED_CLASSES, Path(all_classes_roads["overture"]),
+        ),
     }
     tiles = tile_grid(tile_status)
     for version in folder.versions:
@@ -630,11 +731,12 @@ def package_zone(
         tmp = version.gpkg.with_name(f".{version.gpkg.stem}.tmp.gpkg")
         write_zone_gpkg(tmp, raw, tiles, version.label_base)
         tmp.replace(version.gpkg)
-        write_reference_roads(zone.cog_path, reference.roads_path, reference.excluded_classes, version.reference)
+        write_reference_roads(zone.cog_path, reference, version.reference)
     # The files of a package from before the road label base choice.
     folder.flat_gpkg.unlink(missing_ok=True)
     (folder.root / f"{zone.zone_filename}_overture.gpkg").unlink(missing_ok=True)
 
+    write_zone_buildings(zone_buildings(buildings, zone.cog_path, zone.zone_filename), folder.buildings)
     write_s2_imagery(zone.cog_path, folder.s2_imagery)
     folder.write_label_base(label_base or default_label_base(zone.zone_filename))
     with rasterio.open(zone.cog_path) as src:

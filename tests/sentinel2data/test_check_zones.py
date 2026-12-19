@@ -70,7 +70,7 @@ def test_a_reason_its_status_does_not_allow_is_refused_in_either_version_with_th
     assert (
         f"Not ready {TRAIN_KEY}: {label_base}: label fid 1: illegal status/reason pair: deleted with reason 'gap'; "
         "deleted allows stub, missing_reference_road, invalid_car_reference_road, identified_satellite_no_road, "
-        f"duplicate (at {at[1][0]:.1f}, {at[1][1]:.1f})"
+        f"duplicate, replaced (at {at[1][0]:.1f}, {at[1][1]:.1f})"
     ) in result.output
     assert (
         f"Not ready {TRAIN_KEY}: {label_base}: label fid 2: illegal reason: 'temporally_added' is not in the label "
@@ -82,13 +82,13 @@ def test_a_reason_its_status_does_not_allow_is_refused_in_either_version_with_th
 
 
 def test_a_package_of_an_older_version_is_refused(folders):
-    update(gpkg(folders), "UPDATE package_metadata SET package_version = 3")
+    update(gpkg(folders), "UPDATE package_metadata SET package_version = 4")
 
     result = run_check(folders, "--zone", TRAIN_ZONE)
 
     assert result.exit_code == 1
     assert (
-        f"Not ready {TRAIN_KEY}: cdngi: package version 3, but this code checks version 4; migrate the zone first"
+        f"Not ready {TRAIN_KEY}: cdngi: package version 4, but this code checks version 5; migrate the zone first"
     ) in result.output
 
 

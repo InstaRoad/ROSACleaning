@@ -3,6 +3,7 @@ of the train zone after ``detect``, with a real review service behind them."""
 
 import os
 import pickle
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -46,6 +47,7 @@ from rosa_review_queue.client import ReviewClient
 from rosa_review_queue.panel import (
     CHIP_ORDER_SETTING,
     LAYOUT_SETTING,
+    NEXT_FLAG_SETTING,
     REVIEWED_COLOUR,
     ReviewPanel,
 )
@@ -66,13 +68,14 @@ from rosa_review_queue.zone import (
     LABELS,
     RAW_LABELS,
     REFERENCE,
+    REFERENCE_ALL,
     S2_RGB,
     TILES,
     Zone,
 )
 
 from tests.qgis.conftest import only_dir, open_copy
-from tests.sentinel2data.zone_expectations import MAP_THEMES
+from tests.sentinel2data.zone_expectations import MAP_THEMES, THEME_KEYS
 
 
 def plain(value):
@@ -415,6 +418,7 @@ def test_hovering_a_panel_button_or_tool_explains_it_then_restores_feedback(
         panel.chip_buttons["H"],
         panel.road_buttons["C"],
         panel.road_buttons["O"],
+        panel.road_buttons["B"],
         panel.view_buttons["Sentinel-2 RGB"],
         panel.roads_toggle,
         panel.flags_toggle,
@@ -608,11 +612,13 @@ def test_the_road_tools_cut_with_one_click_then_delete_and_keep_a_piece(
         "invalid_car_reference_road",
         "identified_satellite_no_road",
         "duplicate",
+        "replaced",
     ]
     assert [panel.add_reason.itemData(i) for i in range(panel.add_reason.count())] == [
         "gap",
         "additional_reference_road",
         "identified_satellite_road",
+        "replaced",
     ]
     panel.delete_reason.setCurrentText("stub")
     panel.road("D")
@@ -894,9 +900,9 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
     tile_id = kept[0]["tile_id"]
     total_chips = 16 * len(kept)
 
-    # Starts on the first chip in tile (row, col), chip order, outlined on the Chips layer.
+    # Starts on the zone's north-west chip, outlined on the Chips layer.
     assert panel.state["chip"]["tile_id"] == tile_id
-    assert panel.state["chip"]["chip"] == 1
+    assert panel.state["chip"]["chip"] == "A1"
     assert panel.state["progress"]["chips_total"] == total_chips
     assert panel.state["progress"]["chips_reviewed"] == 0
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
@@ -904,14 +910,16 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
 
     # ] steps forward and [ steps back through the service, zooming and outlining.
     press(Qt.Key.Key_BracketRight)
-    assert panel.state["chip"]["chip"] == 2
+    assert panel.state["chip"]["chip"] == "B1"
+    # The chip message leads; a warning that categories are not done follows.
+    assert panel.status.text.startswith(f"Chip B1 of tile {tile_id}.")
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
     assert canvas.extent().contains(QgsRectangle(*panel.state["chip"]["extent"]))
     press(Qt.Key.Key_BracketLeft)
-    assert panel.state["chip"]["chip"] == 1
+    assert panel.state["chip"]["chip"] == "A1"
     assert chips_layer.selectedFeatureIds() == [panel.state["chip"]["fid"]]
     press(Qt.Key.Key_BracketLeft)
-    assert panel.state["chip"]["chip"] == 1
+    assert panel.state["chip"]["chip"] == "A1"
     assert panel.status.text == "That is the zone's first chip."
 
     # Find a chip that holds an unreviewed flag (or proposal) and step to it.
@@ -966,11 +974,11 @@ def test_chip_keys_step_through_zone_chips_zoom_outline_and_mark_reviews_flags(
 # --- the flag list ------------------------------------------------------------
 
 
-def press_in(panel, qgis_app, key):
+def press_in(panel, qgis_app, key, modifier=Qt.KeyboardModifier.NoModifier):
     """Press ``key`` with focus in the panel, as an annotator does."""
     panel.body.setFocus()
     qgis_app.processEvents()
-    QTest.keyClick(QApplication.focusWidget(), key)
+    QTest.keyClick(QApplication.focusWidget(), key, modifier)
     qgis_app.processEvents()
 
 
@@ -1052,22 +1060,21 @@ def test_comma_and_period_step_the_flag_list_and_brackets_follow_the_chip_order(
     assert panel.state["item"]["fid"] == listed[0]
     press_in(panel, qgis_app, Qt.Key.Key_Comma)
     assert panel.status.text == "That is the list's first flag."
-    # B and F are gone.
-    for key in (Qt.Key.Key_B, Qt.Key.Key_F):
-        press_in(panel, qgis_app, key)
+    # F is gone.
+    press_in(panel, qgis_app, Qt.Key.Key_F)
     assert panel.state["item"]["fid"] == listed[0]
 
-    # Snake rows by default: ] goes east along the tile's top row of chips.
+    # Snake rows by default: ] goes east along the zone's top row of chips.
     assert panel.chip_order.currentData() == "snake_rows"
     press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
-    assert panel.state["chip"]["chip"] == 2
+    assert panel.state["chip"]["chip"] == "B1"
     pick(panel.chip_order, qgis_app, "columns")
     while panel.status.text != "That is the zone's first chip.":
         press_in(panel, qgis_app, Qt.Key.Key_BracketLeft)
-    assert panel.state["chip"]["chip"] == 1
-    # Columns: ] goes south down the tile's first column of chips.
+    assert panel.state["chip"]["chip"] == "A1"
+    # Columns: ] goes south down the zone's first column of chips.
     press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
-    assert panel.state["chip"]["chip"] == 5
+    assert panel.state["chip"]["chip"] == "A2"
 
 
 def test_the_chip_order_is_the_annotators_setting_and_survives_a_plugin_reload(
@@ -1090,7 +1097,214 @@ def test_the_chip_order_is_the_annotators_setting_and_survives_a_plugin_reload(
     try:
         assert reloaded.chip_order.currentData() == "snake_columns"
         reloaded.chip_key("]")
-        assert reloaded.state["chip"]["chip"] == 5
+        assert reloaded.state["chip"]["chip"] == "A2"
+    finally:
+        reloaded.release_tools()
+
+
+def test_go_to_chip_in_the_right_click_menu_makes_that_chip_current_and_leaves_the_map(
+    project, canvas, panel, qgis_app
+):
+    chips_layer = project.mapLayer(CHIPS)
+    assert panel.state["chip"]["chip"] == "A1"
+    c1 = next(f for f in chips_layer.getFeatures() if f["chip"] == "C1")
+    middle = c1.geometry().centroid().asPoint()
+    canvas.setExtent(
+        QgsRectangle(
+            middle.x() - 300, middle.y() - 300, middle.x() + 300, middle.y() + 300
+        )
+    )
+    qgis_app.processEvents()
+    view = canvas.extent()
+
+    menu = context_menu_at(canvas, middle)
+    assert menu_labels(menu)[-1] == "Go to chip C1"
+    panel.view_buttons["NGI aerial"].click()
+    routine = panel.status.text
+    menu.hovered.emit(menu.actions()[-1])
+    assert (panel.status.kind, panel.status.text) == (
+        KIND_HINT,
+        (
+            "Make this chip the current chip in the review panel and keep the map "
+            "in place."
+        ),
+    )
+    QApplication.sendEvent(menu, QEvent(QEvent.Type.Leave))
+    assert (panel.status.kind, panel.status.text) == (KIND_INFO, routine)
+
+    trigger_menu(canvas, middle, "Go to chip C1", qgis_app)
+    assert panel.state["chip"]["chip"] == "C1"
+    assert panel.chip_details["chip"].text() == "C1"
+    assert chips_layer.selectedFeatureIds() == [c1.id()]
+    assert canvas.extent() == view
+
+    # ] and [ step from the chip picked, in the chip order (snake rows).
+    panel.chip_key("]")
+    assert panel.state["chip"]["chip"] == "D1"
+    trigger_menu(canvas, middle, "Go to chip C1", qgis_app)
+    panel.chip_key("[")
+    assert panel.state["chip"]["chip"] == "B1"
+    # H marks the chip picked.
+    trigger_menu(canvas, middle, "Go to chip C1", qgis_app)
+    panel.chip_key("H")
+    assert panel.state["chip"]["chip"] == "C1"
+    assert panel.state["chip"]["reviewed"] is True
+
+    # With the chip outlines hidden there is no chip under the cursor.
+    chips_node = project.layerTreeRoot().findLayer(CHIPS)
+    chips_node.setItemVisibilityChecked(False)
+    qgis_app.processEvents()
+    assert "Go to chip C1" not in menu_labels(context_menu_at(canvas, middle))
+
+
+# --- go to next flag after an action -------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def next_flag_setting():
+    """The annotator's remembered auto-next choice, cleared for each test and
+    put back after it."""
+    settings = QgsSettings()
+    saved = settings.value(NEXT_FLAG_SETTING)
+    settings.remove(NEXT_FLAG_SETTING)
+    yield settings
+    if saved is None:
+        settings.remove(NEXT_FLAG_SETTING)
+    else:
+        settings.setValue(NEXT_FLAG_SETTING, saved)
+
+
+def test_with_go_to_next_flag_off_the_flag_actions_stay_and_the_moves_still_step(
+    zone, panel, qgis_app
+):
+    auto_next = panel.next_flag_after_action
+    assert panel.sections["Flags"].isAncestorOf(auto_next)
+    assert auto_next.text() == "Go to next flag after an action"
+    assert auto_next.isChecked()
+    assert auto_next.toolTip()
+    auto_next.click()
+    assert not auto_next.isChecked()
+
+    def proposal_row(fid):
+        return stored(zone, "SELECT proposal_fid FROM flags WHERE fid = ?", fid)[0][0]
+
+    def status(row):
+        return stored(zone, "SELECT status FROM labels WHERE fid = ?", row)
+
+    start = first_proposal(panel)
+    panel._jump(start)
+    proposal = panel.state["item"]["fid"]
+    row = proposal_row(proposal)
+
+    # A (key) accepts and stays.
+    press_in(panel, qgis_app, Qt.Key.Key_A)
+    assert status(row) == [("added",)]
+    assert panel.state["item"]["fid"] == proposal
+    # Undo fix (button) stays.
+    panel.undo_fix_button.click()
+    qgis_app.processEvents()
+    assert status(row) == [("proposed",)]
+    assert panel.state["item"]["fid"] == proposal
+    # Apply fix (button) stays, then Undo fix again.
+    panel.buttons["A"].click()
+    qgis_app.processEvents()
+    assert status(row) == [("added",)]
+    assert panel.state["item"]["fid"] == proposal
+    panel.undo_fix_button.click()
+    qgis_app.processEvents()
+    # X (key) rejects and stays.
+    press_in(panel, qgis_app, Qt.Key.Key_X)
+    assert status(row) == []
+    assert panel.state["item"]["fid"] == proposal
+
+    # V (key and button) toggles reviewed and stays.
+    at = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if not e[1].endswith(" (proposal)")
+    )
+    panel._jump(at)
+    flag = panel.state["item"]["fid"]
+    press_in(panel, qgis_app, Qt.Key.Key_V)
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", flag) == [(1,)]
+    assert panel.state["item"]["fid"] == flag
+    panel.buttons["V"].click()
+    qgis_app.processEvents()
+    assert stored(zone, "SELECT reviewed FROM flags WHERE fid = ?", flag) == [(0,)]
+    assert panel.state["item"]["fid"] == flag
+
+    # , and . still step the flag list.
+    listed = [e[0] for e in panel.state["items"]]
+    here = listed.index(flag)
+    press_in(panel, qgis_app, Qt.Key.Key_Period)
+    assert panel.state["item"]["fid"] == listed[here + 1]
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    assert panel.state["item"]["fid"] == flag
+
+    # The Reject button stays too, on another proposal.
+    other = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if e[1].endswith(" (proposal)") and e[0] != proposal
+    )
+    panel._jump(other)
+    second = panel.state["item"]["fid"]
+    panel.buttons["X"].click()
+    qgis_app.processEvents()
+    assert status(proposal_row(second)) == []
+    assert panel.state["item"]["fid"] == second
+
+
+def test_with_go_to_next_flag_on_the_flag_actions_move_on(zone, panel, qgis_app):
+    assert panel.next_flag_after_action.isChecked()
+    listed = [e[0] for e in panel.state["items"]]
+    start = first_proposal(panel)
+    panel._jump(start)
+    press_in(panel, qgis_app, Qt.Key.Key_A)
+    assert panel.state["index"] == start + 1
+    press_in(panel, qgis_app, Qt.Key.Key_Comma)
+    panel.undo_fix_button.click()
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] != listed[start]
+    panel._jump(start)
+    panel.buttons["X"].click()
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] != listed[start]
+    at = next(
+        n
+        for n, e in enumerate(panel.state["items"])
+        if not e[1].endswith(" (proposal)")
+    )
+    panel._jump(at)
+    flag = panel.state["item"]["fid"]
+    panel.buttons["V"].click()
+    qgis_app.processEvents()
+    assert panel.state["item"]["fid"] != flag
+
+
+def test_go_to_next_flag_is_the_annotators_setting_and_survives_a_plugin_reload(
+    zone, canvas, client, window, next_flag_setting, qgis_app
+):
+    first = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, first)
+    first.bind(zone)
+    first.next_flag_after_action.click()
+    assert next_flag_setting.value(NEXT_FLAG_SETTING, type=bool) is False
+    first.release_tools()
+    window.removeDockWidget(first)
+
+    reloaded = ReviewPanel(canvas, client, window)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, reloaded)
+    reloaded.bind(zone)
+    qgis_app.processEvents()
+    try:
+        assert not reloaded.next_flag_after_action.isChecked()
+        flag = reloaded.state["item"]["fid"]
+        reloaded.buttons["V"].click()
+        qgis_app.processEvents()
+        assert reloaded.state["item"]["fid"] == flag
+        reloaded.next_flag_after_action.click()
+        assert next_flag_setting.value(NEXT_FLAG_SETTING, type=bool) is True
     finally:
         reloaded.release_tools()
 
@@ -1173,9 +1387,9 @@ def test_switching_the_label_base_repoints_every_zone_layer_with_its_style_and_r
     assert [
         f["road_class"] for f in project.mapLayer(config["Layer"]).getFeatures()
     ] == [
+        "residential",
         "unclassified",
         "primary",
-        "residential",
     ]
 
 
@@ -1260,12 +1474,12 @@ def test_the_chips_layer_follows_the_label_base_switch_to_each_versions_own_chip
     assert panel.state["progress"]["chips_reviewed"] == 1
 
 
-def test_keys_1_to_4_and_the_view_buttons_apply_the_map_themes(panel, qgis_app):
+def test_the_theme_keys_and_the_view_buttons_apply_the_map_themes(panel, qgis_app):
     project = panel.zone.project
-    for n, name in enumerate(MAP_THEMES):
+    for key, name in THEME_KEYS.items():
         panel.body.setFocus()
         qgis_app.processEvents()
-        QTest.keyClick(QApplication.focusWidget(), getattr(Qt.Key, f"Key_{n + 1}"))
+        QTest.keyClick(QApplication.focusWidget(), getattr(Qt.Key, f"Key_{key}"))
         qgis_app.processEvents()
         assert shown(project) == sorted(MAP_THEMES[name]), name
     for name in reversed(MAP_THEMES):
@@ -1799,6 +2013,26 @@ def test_a_search_zooms_to_and_selects_a_label_or_raw_label(
     assert canvas.extent() == view
 
 
+@pytest.mark.parametrize("typed", ["chip C3", "c3"])
+def test_a_chip_found_by_name_becomes_the_current_chip(
+    project, zone, canvas, panel, qgis_app, typed
+):
+    assert panel.state["chip"]["chip"] != "C3"
+    search(panel, qgis_app, typed)
+    chip = panel.state["chip"]
+    assert chip["chip"] == "C3"
+    assert panel.chip_details["chip"].text() == "C3"
+    assert project.mapLayer(CHIPS).selectedFeatureIds() == [chip["fid"]]
+    assert canvas.extent().contains(QgsRectangle(*chip["extent"]))
+    assert panel.status.text == f"Chip C3 of tile {chip['tile_id']}."
+
+    view = canvas.extent()
+    search(panel, qgis_app, "Z9")
+    assert panel.status.text == "No chip Z9 in this zone"
+    assert panel.state["chip"]["chip"] == "C3"
+    assert canvas.extent() == view
+
+
 def test_a_flag_found_by_search_becomes_the_selected_flag(
     project, zone, canvas, panel, qgis_app
 ):
@@ -2035,6 +2269,17 @@ def menu_labels(menu: QMenu) -> list[str]:
     return [a.text() for a in menu.actions() if not a.isSeparator()]
 
 
+def go_to_chip_at(project, point: QgsPointXY) -> str:
+    """The right-click menu's Go to chip item for the chip holding ``point``."""
+    here = QgsGeometry.fromPointXY(point)
+    (chip,) = [
+        f["chip"]
+        for f in project.mapLayer(CHIPS).getFeatures()
+        if f.geometry().contains(here)
+    ]
+    return f"Go to chip {chip}"
+
+
 def trigger_menu(canvas, point: QgsPointXY, label: str, qgis_app):
     menu = context_menu_at(canvas, point)
     action = next(a for a in menu.actions() if a.text() == label)
@@ -2207,6 +2452,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         "Apply fix (A)",
         "Mark reviewed (V)",
         "Copy this road",
+        go_to_chip_at(project, stub_pt),
     ]
     trigger_menu(canvas, stub_pt, f"Select flag #{stub_fid}", qgis_app)
     assert panel.state["item"]["fid"] == stub_fid
@@ -2222,6 +2468,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         "Apply fix (A)",
         "Unmark reviewed (V)",
         "Copy this road",
+        go_to_chip_at(project, stub_pt),
     ]
     trigger_menu(canvas, stub_pt, "Unmark reviewed (V)", qgis_app)
     assert panel.state["item"]["reviewed"] is False
@@ -2244,6 +2491,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         f"Select flag #{area_fid}",
         "Apply fix (A)",
         "Mark reviewed (V)",
+        go_to_chip_at(project, area_pt),
     ]
     trigger_menu(canvas, area_pt, f"Select flag #{area_fid}", qgis_app)
     assert panel.state["item"]["fid"] == area_fid
@@ -2264,6 +2512,7 @@ def test_right_click_menu_lists_flags_with_labels_active_and_acts_without_moving
         "Reject (X)",
         "Mark reviewed (V)",
         "Copy this road",
+        go_to_chip_at(project, proposal_pt),
     ]
     trigger_menu(canvas, proposal_pt, "Reject (X)", qgis_app)
     assert panel.state["item"]["fid"] == proposal_fid
@@ -2441,6 +2690,262 @@ def test_right_click_copy_this_road_works_with_labels_active_without_moving(
     trigger_menu(canvas, mid, "Copy this road", qgis_app)
     assert labels.featureCount() == before_count + 1
     assert "already copied" in panel.status.text
+
+
+def press_o(panel, qgis_app):
+    panel.body.setFocus()
+    qgis_app.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_O)
+    qgis_app.processEvents()
+
+
+def test_o_key_copies_roads_selected_on_reference_roads_all_classes(
+    project, zone, labels, panel, qgis_app
+):
+    every = project.mapLayer(REFERENCE_ALL)
+    assert isinstance(every, QgsVectorLayer)
+    road = next(every.getFeatures())
+    every.selectByIds([road.id()])
+    before_count = labels.featureCount()
+
+    press_o(panel, qgis_app)
+
+    assert labels.featureCount() == before_count + 1
+    ((label_fid, layer, ref_fid),) = stored(
+        zone, "SELECT label_fid, reference_layer, reference_fid FROM reference_copies"
+    )
+    assert (layer, ref_fid) == ("reference_roads_all", road.id())
+    feat = labels.getFeature(label_fid)
+    assert (plain(feat["status"]), plain(feat["reason"])) == (
+        "added",
+        "additional_reference_road",
+    )
+    assert feat.geometry().equals(road.geometry())
+
+
+def test_o_key_refuses_roads_selected_on_both_reference_layers(
+    project, zone, labels, panel, qgis_app
+):
+    project.mapLayer(REFERENCE).selectByIds([1])
+    project.mapLayer(REFERENCE_ALL).selectByIds([1])
+    before_count = labels.featureCount()
+
+    press_o(panel, qgis_app)
+
+    assert labels.featureCount() == before_count
+    assert "one reference layer" in panel.status.text
+
+
+# --- Replace area (B) ---------------------------------------------------------
+
+
+def secondary_road(labels):
+    """The one Secondary Road label: a road at col 120 with nothing else
+    within 100 m of its middle."""
+    return next(f for f in labels.getFeatures() if f["road_class"] == "Secondary Road")
+
+
+def screen_of(canvas, point: QgsPointXY) -> QPoint:
+    pixel = canvas.getCoordinateTransform().transform(point)
+    return QPoint(round(pixel.x()), round(pixel.y()))
+
+
+def drag_box(canvas, qgis_app, start: QPoint, end: QPoint):
+    """Drag a box on the map from ``start`` to ``end``, as an annotator does."""
+    viewport = canvas.viewport()
+    QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+    QTest.mouseMove(viewport, end)
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=end)
+    qgis_app.processEvents()
+
+
+def around_secondary_road(canvas, labels, qgis_app) -> tuple[QPoint, QPoint]:
+    """Screen corners of a 40 px box around the middle of the Secondary Road,
+    with the map zoomed to it."""
+    line = secondary_road(labels).geometry()
+    canvas.setExtent(line.boundingBox().buffered(50))
+    qgis_app.processEvents()
+    middle = screen_of(canvas, line.interpolate(line.length() / 2).asPoint())
+    offset = QPoint(20, 20)
+    return middle - offset, middle + offset
+
+
+def test_b_arms_a_box_tool_whose_drag_replaces_the_roads_and_puts_back_the_tool(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    start, end = around_secondary_road(canvas, labels, qgis_app)
+    road = secondary_road(labels)
+    view = canvas.extent()
+    item = panel.state["item"]
+    panel.road("P")
+    assert canvas.mapTool() is panel.tools["P"]
+    edited = next(f for f in labels.getFeatures() if f.id() != road.id())
+    assert labels.startEditing()
+    assert labels.changeAttributeValue(
+        edited.id(), labels.fields().indexOf("surface"), "paved"
+    )
+
+    press_in(panel, qgis_app, Qt.Key.Key_B)
+
+    assert canvas.mapTool() is panel.tools["B"]
+    assert panel.road_buttons["B"].isChecked()
+    assert "Drag a box" in panel.status.text
+    count = labels.featureCount()
+
+    drag_box(canvas, qgis_app, start, end)
+
+    assert stored(zone, "SELECT surface FROM labels WHERE fid = ?", edited.id()) == [
+        ("paved",)
+    ]
+    assert not labels.isModified()
+    assert stored(
+        zone, "SELECT status, reason, annotator FROM labels WHERE fid = ?", road.id()
+    ) == [("deleted", "replaced", panel.annotator)]
+    ((label_fid, layer, annotator),) = stored(
+        zone, "SELECT label_fid, reference_layer, annotator FROM reference_copies"
+    )
+    assert (layer, annotator) == ("reference_roads", panel.annotator)
+    copied = labels.getFeature(label_fid)
+    assert (plain(copied["status"]), plain(copied["reason"])) == ("added", "replaced")
+    assert labels.featureCount() == count + 1
+    assert plain(labels.getFeature(road.id())["status"]) == "deleted"
+    assert panel.status.kind == KIND_SUCCESS
+    assert panel.status.text.startswith(
+        "Replaced the area: deleted 1 label road, added 1 reference road"
+    )
+    assert canvas.mapTool() is panel.tools["P"]
+    assert not panel.road_buttons["B"].isChecked()
+    assert canvas.extent() == view
+    assert panel.state["item"] == item
+
+    # One undo takes the whole replace back.
+    press_in(panel, qgis_app, Qt.Key.Key_Z)
+    assert stored(zone, "SELECT status FROM labels WHERE fid = ?", road.id()) == [
+        ("kept",)
+    ]
+    assert stored(zone, "SELECT * FROM reference_copies") == []
+    press_in(panel, qgis_app, Qt.Key.Key_Z, Qt.KeyboardModifier.ShiftModifier)
+    assert stored(zone, "SELECT status FROM labels WHERE fid = ?", road.id()) == [
+        ("deleted",)
+    ]
+
+
+def test_the_replace_button_arms_the_box_tool_and_a_click_writes_nothing(
+    zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    start, _ = around_secondary_road(canvas, labels, qgis_app)
+    assert panel.road_buttons["B"].text() == "Replace area (B)"
+    count = labels.featureCount()
+
+    panel.road_buttons["B"].click()
+    assert canvas.mapTool() is panel.tools["B"]
+    QTest.mouseClick(canvas.viewport(), Qt.MouseButton.LeftButton, pos=start)
+    qgis_app.processEvents()
+    # A straight-line drag has zero height and is also not a box.
+    drag_box(canvas, qgis_app, start, start + QPoint(40, 0))
+
+    assert labels.featureCount() == count
+    assert stored(zone, "SELECT COUNT(*) FROM labels WHERE reason = 'replaced'") == [
+        (0,)
+    ]
+    assert canvas.mapTool() is panel.tools["B"]
+
+
+def test_a_box_over_no_roads_says_so_and_writes_nothing(
+    zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    empty = panel.zone.project.mapLayer(TILES)
+    # The tile with no roads: r1_c1, the last kept tile in the grid's south-east.
+    tile = max(
+        empty.getFeatures(),
+        key=lambda f: (
+            f.geometry().boundingBox().xMinimum(),
+            -f.geometry().boundingBox().yMaximum(),
+        ),
+    )
+    box = tile.geometry().boundingBox()
+    canvas.setExtent(box)
+    qgis_app.processEvents()
+    middle = screen_of(canvas, box.center())
+    count = labels.featureCount()
+
+    panel.road("B")
+    drag_box(canvas, qgis_app, middle - QPoint(20, 20), middle + QPoint(20, 20))
+
+    assert labels.featureCount() == count
+    assert panel.status.kind == KIND_ERROR
+    assert "Nothing was written" in panel.status.text
+
+
+def test_a_replace_refreshes_the_graph_preview(
+    project, panel, canvas, labels, window, qgis_app
+):
+    window.resize(1200, 800)
+    line = secondary_road(labels).geometry()
+    x = line.boundingBox().xMinimum()
+    # With its reference road gone, the box only deletes the label road, so
+    # the graph loses its edges.
+    reference = project.mapLayer(REFERENCE)
+    on_line = [
+        f.id()
+        for f in reference.getFeatures()
+        if all(abs(p.x() - x) < 1e-6 for p in f.geometry().asPolyline())
+    ]
+    assert on_line and reference.dataProvider().deleteFeatures(on_line)
+
+    def secondary_edges():
+        panel.view_buttons["Graph preview"].click()
+        qgis_app.processEvents()
+        edges = [
+            f
+            for f in canvas.layers()[1].getFeatures()
+            if all(abs(p.x() - x) < 1e-6 for p in f.geometry().asPolyline())
+        ]
+        panel.view_buttons["NGI aerial"].click()
+        qgis_app.processEvents()
+        return edges
+
+    assert secondary_edges()
+    start, end = around_secondary_road(canvas, labels, qgis_app)
+    panel.road("B")
+    drag_box(canvas, qgis_app, start, end)
+
+    assert panel.status.text.startswith("Replaced the area: deleted 1 label road")
+    assert not secondary_edges()
+
+
+def test_right_click_copy_this_road_on_reference_roads_all_classes(
+    project, zone, labels, canvas, window, panel, qgis_app
+):
+    window.resize(1200, 800)
+    qgis_app.processEvents()
+    root = project.layerTreeRoot()
+    root.findLayer(REFERENCE).setItemVisibilityChecked(False)
+    root.findLayer(REFERENCE_ALL).setItemVisibilityChecked(True)
+    every = project.mapLayer(REFERENCE_ALL)
+    road = max(every.getFeatures(), key=lambda f: f.geometry().length())
+    mid = road.geometry().interpolate(road.geometry().length() / 2).asPoint()
+    canvas.setExtent(
+        QgsRectangle(mid.x() - 300, mid.y() - 300, mid.x() + 300, mid.y() + 300)
+    )
+    qgis_app.processEvents()
+    pixel = canvas.getCoordinateTransform().transform(mid)
+    mid = canvas.getCoordinateTransform().toMapCoordinates(
+        round(pixel.x()), round(pixel.y())
+    )
+    here = QgsGeometry.fromPointXY(mid)
+    nearest = min(
+        every.getFeatures(), key=lambda f: (f.geometry().distance(here), f.id())
+    )
+
+    trigger_menu(canvas, mid, "Copy this road", qgis_app)
+
+    assert stored(
+        zone, "SELECT reference_layer, reference_fid FROM reference_copies"
+    ) == [("reference_roads_all", nearest.id())]
 
 
 # --- Show selection highlight toggle ----------------------------------------
@@ -2860,6 +3365,7 @@ def test_wheel_over_closed_dropdowns_scrolls_panel_and_keeps_open_and_keyboard(
 def test_each_section_has_a_help_popover_that_a_second_click_closes(panel, qgis_app):
     assert tuple(panel.help_buttons) == (
         "Zone",
+        "Categories",
         "Chips",
         "Flags",
         "Selected flag",
@@ -2927,7 +3433,7 @@ def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
     chip = panel.state["chip"]
     total = panel.state["progress"]["chips_total"]
     assert panel.chip_details["tile"].accessibleName() == chip["tile_id"]
-    assert panel.chip_details["chip"].text() == f"{chip['chip']} of 16"
+    assert panel.chip_details["chip"].text() == chip["chip"] == "A1"
     assert panel.chip_details["status"].text() == "Not reviewed"
     assert panel.progress_label.text().startswith(f"0/{total} chips reviewed")
     panel.chip_key("H")
@@ -2939,6 +3445,9 @@ def test_chip_flag_and_road_details_show_as_rows_that_follow_the_review(
     assert panel.flag_details["flag"].text() == f"#{item['fid']} (Proposal)"
     assert panel.flag_details["type"].text() == item["type"]
     assert panel.flag_details["status"].text() == "Not reviewed"
+    # The flag's chip by its name, such as B3.
+    assert panel.flag_details["chip"].text() == item["chip"]
+    assert re.fullmatch(r"[A-H][1-4]", item["chip"])
     assert panel.fix_label.text() == panel.state["fix"]["text"]
 
     road = long_kept_road(labels)
@@ -3757,3 +4266,107 @@ def test_right_click_skips_flags_hidden_on_the_map(
     )
     areas.renderer().checkLegendSymbolItem(key, False)
     assert menu_labels(context_menu_at(canvas, click)) == []
+
+
+# --- the category pass --------------------------------------------------------
+
+SHIFT = Qt.KeyboardModifier.ShiftModifier
+
+
+def road_rows(zone, fids) -> list[tuple]:
+    marks = ", ".join("?" * len(fids))
+    return stored(
+        zone,
+        "SELECT status, reason, road_class, scale_class, buffer FROM labels "
+        f"WHERE fid IN ({marks}) ORDER BY fid",
+        *fids,
+    )
+
+
+def test_key_6_draws_labels_by_category_and_a_review_view_restores_the_status_style(
+    panel, labels, qgis_app
+):
+    project = panel.zone.project
+
+    press_in(panel, qgis_app, Qt.Key.Key_6)
+
+    assert shown(project) == sorted(MAP_THEMES["Road categories"])
+    assert "scale_class" in labels.renderer().classAttribute()
+
+    press_in(panel, qgis_app, Qt.Key.Key_2)
+
+    assert labels.renderer().classAttribute() == "status"
+    assert "Raw labels" in shown(project)
+
+
+def test_shift_1_2_3_reclassify_the_selected_roads_in_one_undo_step(
+    panel, labels, zone, qgis_app
+):
+    fids = sorted(
+        f.id()
+        for f in labels.getFeatures()
+        if f["status"] == "kept" and f["scale_class"] != "large"
+    )[:2]
+    labels.selectByIds(fids)
+
+    press_in(panel, qgis_app, Qt.Key.Key_1, SHIFT)
+
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Main Road", "large", 8.0)] * 2
+    )
+    assert panel.state["undo"] == "reclassify 2 labels large"
+    # A keyboard sends Shift+2 as "@", as most layouts do.
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_At, SHIFT)
+    qgis_app.processEvents()
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Other Road", "medium", 5.0)] * 2
+    )
+    press_in(panel, qgis_app, Qt.Key.Key_3, SHIFT)
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Street", "small", 4.0)] * 2
+    )
+
+    press_in(panel, qgis_app, Qt.Key.Key_Z)
+
+    assert (
+        road_rows(zone, fids)
+        == [("modified", "reclassified", "Other Road", "medium", 5.0)] * 2
+    )
+    assert sorted(labels.selectedFeatureIds()) == fids
+
+
+def test_reclassify_with_no_road_selected_says_how_to_pick_one(panel, labels, qgis_app):
+    labels.removeSelection()
+
+    press_in(panel, qgis_app, Qt.Key.Key_1, SHIFT)
+
+    assert panel.status.has_error and "Pick" in panel.status.text
+
+
+def test_the_chip_sweep_warns_once_until_categories_are_done(panel, zone, qgis_app):
+    first = panel.state["chip"]["fid"]
+
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+
+    # A warning, not a block: the sweep moved on.
+    assert panel.state["chip"]["fid"] != first
+    assert "category pass" in panel.status.text
+    assert panel.status.text.startswith("Chip ")
+    press_in(panel, qgis_app, Qt.Key.Key_BracketRight)
+    assert "category pass" not in panel.status.text
+
+    panel.categories_done_button.click()
+    qgis_app.processEvents()
+
+    assert stored(zone, "SELECT done FROM category_pass") == [(1,)]
+    assert "Categories done" in panel.progress_label.text()
+    assert panel.categories_done_button.text() == "Clear categories done"
+
+    panel.categories_done_button.click()
+    qgis_app.processEvents()
+
+    assert stored(zone, "SELECT done FROM category_pass") == [(0,)]
+    assert "Categories not done" in panel.progress_label.text()

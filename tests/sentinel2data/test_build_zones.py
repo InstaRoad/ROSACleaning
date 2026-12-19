@@ -10,6 +10,7 @@ import functools
 import tempfile
 import dataclasses
 import sqlite3
+from contextlib import closing
 import shutil
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -20,19 +21,27 @@ import numpy as np
 import pyogrio
 import pytest
 import rasterio
+import yaml
 from rasterio.windows import Window
 import shapely
 import shapely.affinity
 from shapely.geometry import LineString, Point
 from typer.testing import CliRunner
 
+from sentinel2data.cleaning.contract import chip_name
+from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH as DEFAULT_DETECTOR_CONFIG
 from sentinel2data.cli import app
 from tests.sentinel2data.synthetic_zone import (
+    TEST_ORIGIN,
     TEST_ZONE,
     TRAIN_ZONE,
+    VAL_ORIGIN,
     VAL_ZONE,
     SyntheticZone,
     train_pixels,
+    train_polygon,
+    write_buildings_cache,
+    write_overture,
     write_overture_dense,
 )
 from tests.sentinel2data.test_generate import run_generate
@@ -49,16 +58,23 @@ CONTRACT = {
     "raw_labels": ["raw_id", *LABEL_ROAD_FIELDS],
     "labels": ["raw_id", "status", "reason", "annotator", *LABEL_ROAD_FIELDS],
     "tiles": ["tile_id", "row", "col", "status"],
-    "chips": ["tile_fid", "chip", "reviewed", "annotator"],
+    "chips": ["tile_fid", "chip", "grid_row", "grid_col", "reviewed", "annotator"],
     "flags": ["flag_key", "type", "detector", "source", "raw_ids", "proposal_fid", "reviewed", "annotator"],
     "detector_runs": ["run_at", "config"],
     "label_reasons": ["status", "reason"],
     "added_road_classes": ["road_class", "scale_class", "buffer"],
     "package_metadata": ["package_version", "label_base"],
+    "category_pass": ["done", "annotator", "changed_at"],
+    # The review core's own tables, empty until the first review write.
+    "flag_deletions": ["flag_fid", "label_fid", "status", "reason", "annotator"],
+    "review_position": ["layer", "item_fid"],
+    "reference_copies": ["label_fid", "reference_layer", "reference_fid", "annotator"],
+    "proposal_rows": ["flag_fid", "label_fid", "removed", "before"],
+    "connector_vertices": ["flag_fid", "label_fid", "x", "y"],
 }
 # What each version of a zone folder holds, and the files next to them.
 VERSION_FILES = ["{zone}.gpkg", "{zone}_reference.gpkg"]
-ZONE_FILES = ["label_base", "cdngi", "overture", "{zone}.qgs", "{zone}_s2_rgbnir.tif"]
+ZONE_FILES = ["label_base", "cdngi", "overture", "{zone}.qgs", "{zone}_s2_rgbnir.tif", "{zone}_buildings.gpkg"]
 
 
 
@@ -101,10 +117,54 @@ def version_gpkg(folder, label_base="cdngi") -> Path:
     return folder / label_base / f"{folder.name}.gpkg"
 
 
-def run_build(zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocation=None, expect_ok=True):
+def write_detector_config(path, *, cdngi_full, overture_full) -> Path:
+    """The default detector config with ``cdngi_full`` and ``overture_full``
+    as the sources' full layers, written to ``path``."""
+    config = yaml.safe_load(DEFAULT_DETECTOR_CONFIG.read_text())
+    config["reference"]["cdngi"]["path"] = str(cdngi_full)
+    config["reference"]["overture"]["path"] = str(overture_full)
+    path = Path(path)
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
+# Buildings around the train zone, which spans pixels 0..296.
+BUILDING_INSIDE = train_polygon([(20, 20), (30, 20), (30, 30), (20, 30)])
+BUILDING_CUT = train_polygon([(-10, 50), (10, 50), (10, 60), (-10, 60)])  # the zone's west edge cuts it
+BUILDING_OUTSIDE = train_polygon([(-100, 50), (-90, 50), (-90, 60), (-100, 60)])
+
+
+@functools.cache
+def synthetic_buildings() -> Path:
+    """A buildings cache holding the three ``BUILDING_*`` buildings and one
+    in each of the other zones, so no zone warns of missing buildings."""
+    others = [(f"in_{name}", shapely.box(x + 200, y - 300, x + 300, y - 200)) for name, (x, y) in (
+        ("val", VAL_ORIGIN), ("test", TEST_ORIGIN),
+    )]
+    return write_buildings_cache(
+        Path(tempfile.mkdtemp()) / "buildings.gpkg",
+        [("inside", BUILDING_INSIDE), ("cut", BUILDING_CUT), ("outside", BUILDING_OUTSIDE), *others],
+    )
+
+
+def run_build(
+    zone: SyntheticZone, dataset_dir, output_dir, *extra_args, allocation=None, expect_ok=True, buildings=True,
+):
     """``build-zones``, with the synthetic zone's dense Overture layer unless
-    ``extra_args`` gives an ``--overture``."""
+    ``extra_args`` gives an ``--overture``. Unless ``extra_args`` gives a
+    ``--detector-config``, the full layers are the dense ones, so the
+    all-classes reference roads hold every class of the dense layers. Unless
+    ``buildings`` is False, the buildings come from ``synthetic_buildings``."""
     overture = [] if "--overture" in extra_args else ["--overture", str(zone.overture_path)]
+    if buildings:
+        overture += ["--buildings", str(synthetic_buildings())]
+    if "--detector-config" not in extra_args:
+        args = list(extra_args)
+        overture_dense = args[args.index("--overture") + 1] if "--overture" in args else zone.overture_path
+        config = write_detector_config(
+            Path(tempfile.mkdtemp()) / "detectors.yaml", cdngi_full=zone.roads_path, overture_full=overture_dense,
+        )
+        overture += ["--detector-config", str(config)]
     result = CliRunner().invoke(
         app,
         [
@@ -187,9 +247,9 @@ def test_each_version_has_exactly_the_contract_layers_and_fields(packaged, label
 
 
 @pytest.mark.parametrize("label_base", ["cdngi", "overture"])
-def test_a_fresh_version_records_package_version_4_and_its_label_base(packaged, label_base):
+def test_a_fresh_version_records_package_version_5_and_its_label_base(packaged, label_base):
     metadata = pyogrio.read_dataframe(gpkg_path(packaged, label_base=label_base), layer="package_metadata")
-    assert metadata[["package_version", "label_base"]].values.tolist() == [[4, label_base]]
+    assert metadata[["package_version", "label_base"]].values.tolist() == [[5, label_base]]
 
 
 def test_a_fresh_package_lists_the_reasons_each_status_allows(packaged):
@@ -318,7 +378,7 @@ def test_tiles_layer_matches_the_tile_status_table_including_untiled_strips(pack
     assert (train["status"] == "untiled").sum() == 5
 
 
-def test_chips_layer_has_sixteen_chips_per_kept_tile_in_nw_row_order(packaged):
+def test_chips_layer_has_sixteen_chess_named_chips_per_kept_tile(packaged):
     path = gpkg_path(packaged)
     with sqlite3.connect(path) as con:
         row = con.execute(
@@ -342,23 +402,48 @@ def test_chips_layer_has_sixteen_chips_per_kept_tile_in_nw_row_order(packaged):
     assert not chips["reviewed"].astype(bool).any()
     assert chips["annotator"].isna().all()
 
-    expected_order = [(int(fid), n) for fid in kept.index for n in range(1, 17)]
-    actual_order = list(zip(chips["tile_fid"].astype(int), chips["chip"].astype(int)))
+    # Kept tiles by row and column, each with its chips from the north-west, row by row.
+    expected_order = [
+        (int(fid), tile.row * 4 + r, tile.col * 4 + c)
+        for fid, tile in kept.iterrows()
+        for r in range(4)
+        for c in range(4)
+    ]
+    actual_order = list(
+        zip(chips["tile_fid"].astype(int), chips["grid_row"].astype(int), chips["grid_col"].astype(int))
+    )
     assert actual_order == expected_order
 
     # Non-kept tiles (dropped, untiled) get no chips.
     assert set(chips["tile_fid"].astype(int)) == set(kept.index.astype(int))
 
-    # Chip 1 is NW, chip 4 is NE, chip 13 is SW, chip 16 is SE; together they tile the kept tile.
-    first_fid = int(kept.index[0])
-    minx, miny, maxx, maxy = kept.geometry.loc[first_fid].bounds
+    # grid_row and grid_col place each chip on the zone's full tile grid: its
+    # north-west corner is grid_col chip widths east and grid_row chip heights
+    # south of the grid's north-west corner, which is tile r0_c0's.
+    first = kept.iloc[0]
+    assert (first.row, first.col) == (0, 0)
+    minx, miny, maxx, maxy = first.geometry.bounds
     dx, dy = (maxx - minx) / 4, (maxy - miny) / 4
-    by_num = chips[chips["tile_fid"] == first_fid].set_index("chip")
-    assert by_num.geometry.loc[1].equals(shapely.box(minx, maxy - dy, minx + dx, maxy))
-    assert by_num.geometry.loc[4].equals(shapely.box(maxx - dx, maxy - dy, maxx, maxy))
-    assert by_num.geometry.loc[13].equals(shapely.box(minx, miny, minx + dx, miny + dy))
-    assert by_num.geometry.loc[16].equals(shapely.box(maxx - dx, miny, maxx, miny + dy))
-    assert shapely.union_all(by_num.geometry.values).equals(kept.geometry.loc[first_fid])
+    for box, grid_row, grid_col in zip(chips.geometry, chips["grid_row"], chips["grid_col"]):
+        x, y = minx + grid_col * dx, maxy - grid_row * dy
+        assert box.equals(shapely.box(x, y - dy, x + dx, y))
+
+    # The name is the column's letters and the row's number from 1.
+    names = dict(zip(zip(chips["grid_row"].astype(int), chips["grid_col"].astype(int)), chips["chip"]))
+    assert names[(0, 0)] == "A1"
+    assert names[(0, 7)] == "H1"
+    assert names[(3, 2)] == "C4"
+    assert names[(2, 5)] == "F3"
+    assert len(set(chips["chip"])) == len(chips)
+
+
+@pytest.mark.parametrize(
+    "grid_row, grid_col, name",
+    [(0, 0, "A1"), (16, 10, "K17"), (0, 25, "Z1"), (4, 26, "AA5"), (0, 27, "AB1"), (0, 51, "AZ1"),
+     (0, 52, "BA1"), (99, 701, "ZZ100"), (0, 702, "AAA1")],
+)
+def test_a_chip_name_is_spreadsheet_column_letters_and_a_row_number_from_one(grid_row, grid_col, name):
+    assert chip_name(grid_row, grid_col) == name
 
 
 def test_flags_layer_is_empty_and_holds_points_or_areas(packaged):
@@ -712,6 +797,65 @@ def test_the_overture_versions_reference_is_the_cdngi_versions_raw_labels(packag
     assert roads.length.sum() == pytest.approx(raw.length.sum())
 
 
+def read_all_classes(out, label_base):
+    return gpd.read_file(reference_path(out, label_base=label_base), layer="reference_roads_all")
+
+
+@pytest.mark.parametrize("label_base", ["cdngi", "overture"])
+def test_each_versions_reference_holds_the_reference_roads_and_the_all_classes_layer(packaged, label_base):
+    layers = [name for name, _ in pyogrio.list_layers(reference_path(packaged, label_base=label_base))]
+    assert sorted(layers) == ["reference_roads", "reference_roads_all"]
+
+
+def test_the_all_classes_layer_keeps_the_classes_the_reference_roads_leave_out(packaged, shared_synthetic_zone):
+    roads = read_all_classes(packaged, "cdngi")
+    assert roads.crs.to_string() == shared_synthetic_zone.crs
+    assert list(roads.columns) == ["road_class", "excluded", "geometry"]
+    # The track the reference roads leave out is in, marked excluded; the road
+    # outside the zone is not.
+    assert sorted(zip(roads["road_class"], roads["excluded"])) == [
+        ("primary", False), ("residential", False), ("track", True),
+    ]
+    assert not roads.geometry.has_z.any()
+    # CDNGI's Track and Slipway, which the baseline excluded.
+    assert {"Track", "Slipway"} <= set(read_all_classes(packaged, "overture")["road_class"])
+    assert not {"Track", "Slipway"} & set(read_reference(packaged, "overture")["road_class"])
+
+
+def test_the_all_classes_layer_comes_from_the_full_layer_the_detector_config_names(
+    shared_synthetic_zone, baseline, overture, tmp_path
+):
+    # A footway, which only the full Overture layer has.
+    full = write_overture(tmp_path / "overture_full.parquet", [("footway", OVERTURE_INSIDE)])
+    config = write_detector_config(
+        tmp_path / "detectors.yaml", cdngi_full=shared_synthetic_zone.roads_path, overture_full=full,
+    )
+    out = tmp_path / "out"
+    run_build(
+        shared_synthetic_zone, baseline, out, "--zone", TRAIN_ZONE,
+        "--overture", str(overture), "--detector-config", str(config),
+    )
+    roads = read_all_classes(out, "cdngi")
+    assert list(zip(roads["road_class"], roads["excluded"])) == [("footway", True)]
+    assert sorted(read_reference(out, "cdngi")["road_class"]) == ["primary", "residential"]
+
+
+def test_a_missing_full_layer_falls_back_to_the_dense_layer_with_no_class_left_out(
+    shared_synthetic_zone, baseline, overture, tmp_path
+):
+    config = write_detector_config(
+        tmp_path / "detectors.yaml", cdngi_full=shared_synthetic_zone.roads_path,
+        overture_full=tmp_path / "missing.parquet",
+    )
+    out = tmp_path / "out"
+    result = run_build(
+        shared_synthetic_zone, baseline, out, "--zone", TRAIN_ZONE,
+        "--overture", str(overture), "--detector-config", str(config),
+    )
+    assert "no full overture road layer at" in result.output
+    assert sorted(read_all_classes(out, "cdngi")["road_class"]) == ["primary", "residential", "track"]
+
+
 # --- QGIS project ---------------------------------------------------------
 
 
@@ -807,6 +951,29 @@ def test_rewriting_restores_a_project_written_by_older_styling(zone_folders):
     assert project.read_bytes() == expected
 
 
+def test_rewriting_gives_a_zone_the_current_reason_list_and_keeps_its_work(zone_folders):
+    """A zone packaged before a reason was added gets it in both versions'
+    label_reasons tables, which feed the form and the review panel. Labels,
+    flags and chips are not written."""
+    versions = [gpkg_path(zone_folders, label_base=b) for b in ("cdngi", "overture")]
+    for gpkg in versions:
+        with closing(sqlite3.connect(gpkg)) as con, con:
+            # Stand in for a zone packaged before `replaced` existed.
+            con.execute("DELETE FROM label_reasons WHERE reason = 'replaced'")
+    work = ("labels", "flags", "chips")
+    before = [{layer: pyogrio.read_dataframe(g, layer=layer) for layer in work} for g in versions]
+
+    run_rewrite(zone_folders, "--zone", TRAIN_ZONE)
+
+    for gpkg, layers in zip(versions, before):
+        reasons = pyogrio.read_dataframe(gpkg, layer="label_reasons")
+        offered = {s: list(reasons.reason[reasons.status == s]) for s in LABEL_REASONS}
+        assert offered == LABEL_REASONS
+        for layer in work:
+            pd.testing.assert_frame_equal(pyogrio.read_dataframe(gpkg, layer=layer), layers[layer])
+        assert pyogrio.read_info(gpkg, layer="label_reasons")["features"] == len(reasons)
+
+
 def test_rewriting_leaves_every_other_file_alone(zone_folders):
     folder = zone_dir(zone_folders)
     others = {
@@ -889,3 +1056,44 @@ def test_a_package_of_another_version_is_refused_and_its_project_kept(zone_folde
 
     assert result.exit_code == 1 and "package version 1" in result.output
     assert project.read_bytes() == b"not overwritten"
+
+
+def buildings_of(folder) -> gpd.GeoDataFrame:
+    folder = Path(folder)
+    return gpd.read_file(folder / f"{folder.name}_buildings.gpkg", layer="buildings")
+
+
+def test_a_zone_holds_the_cached_buildings_clipped_to_it_in_the_zone_crs(packaged, shared_synthetic_zone):
+    buildings = buildings_of(zone_dir(packaged)).set_index("id")
+
+    assert buildings.crs == shared_synthetic_zone.crs
+    assert list(buildings.reset_index().columns) == ["id", "subtype", "class", "height", "geometry"]
+    assert sorted(buildings.index) == ["cut", "inside"]
+    assert buildings.loc["inside", "geometry"].symmetric_difference(BUILDING_INSIDE).area == pytest.approx(0, abs=0.01)
+    assert buildings.loc["cut", "geometry"].area == pytest.approx(BUILDING_CUT.area / 2)
+    assert buildings.loc["inside", ["subtype", "class", "height"]].tolist() == ["residential", "house", 6.5]
+
+
+def test_a_zone_the_buildings_cache_lacks_gets_an_empty_buildings_layer_and_a_warning(
+    shared_synthetic_zone, baseline, tmp_path
+):
+    cache = write_buildings_cache(tmp_path / "elsewhere.gpkg", [("outside", BUILDING_OUTSIDE)])
+
+    result = run_build(
+        shared_synthetic_zone, baseline, tmp_path / "out", "--zone", TRAIN_ZONE, "--buildings", str(cache),
+        buildings=False,
+    )
+
+    assert buildings_of(zone_dir(tmp_path / "out")).empty
+    assert f"no buildings for {TRAIN_ZONE}" in result.output
+
+
+def test_with_no_buildings_cache_a_zone_gets_an_empty_buildings_layer_and_a_warning(
+    shared_synthetic_zone, baseline, tmp_path
+):
+    result = run_build(shared_synthetic_zone, baseline, tmp_path / "out", "--zone", TRAIN_ZONE, buildings=False)
+
+    buildings = buildings_of(zone_dir(tmp_path / "out"))
+    assert buildings.empty and buildings.crs == shared_synthetic_zone.crs
+    assert list(buildings.columns) == ["id", "subtype", "class", "height", "geometry"]
+    assert "no buildings cache" in result.output

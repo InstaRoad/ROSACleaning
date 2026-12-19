@@ -11,8 +11,9 @@ kept. Layers, top to bottom:
 * Labels: editable, styled by ``status``, with value lists for ``status``,
   ``reason`` and ``road_class``. The ``reason`` list offers only the reasons
   the row's status allows, and a constraint refuses any other pair. A new road
-  defaults to ``added`` and the road label base's first added road class, and its
-  ``scale_class`` and ``buffer`` follow its ``road_class``.
+  defaults to ``added`` and the road label base's first added road class, the
+  small one, and its ``scale_class`` and ``buffer`` follow its ``road_class``.
+  A second style, Road categories, draws the roads by ``scale_class``.
 * Final preview: a read-only view of the labels layer with only the rows
   that ship (``kept``, ``modified``, ``added``), each drawn as wide as its
   training mask: ``2 * buffer`` metres, since the label generator buffers a
@@ -21,18 +22,28 @@ kept. Layers, top to bottom:
 * Reference roads: the reference source's roads, read-only, drawn as a line
   of circles. Snapping never uses it, so an annotator can't copy its geometry
   into a label by accident.
+* Reference roads (all classes): the same source's roads with the classes
+  Reference roads leaves out, read-only and hidden at start. Kept classes are
+  drawn as Reference roads draws them, excluded ones as an ivory dashed line
+  on a dark dashed outline.
+  Snapping never uses it.
 * Tiles: read-only; kept tiles outlined, ``dropped_no_road`` hatched, the rest greyed.
-* Chips: the 16 review chips of each kept tile, dashed outline, numbered 1 to 16,
-  green fill when reviewed. Snapping never uses it.
+* Chips: the 16 review chips of each kept tile, dashed outline, labelled with their
+  chess-grid name (such as K17), green fill when reviewed. Snapping never uses it.
+* Buildings: Overture buildings clipped to the zone, from one file at the zone
+  folder's root that both versions share. Read-only, hidden at start, drawn
+  with a light fill, and never snapped to. No map theme lists it, so it keeps
+  its visibility when the review plugin switches theme.
 * Sentinel-2 RGB and Sentinel-2 false colour (NIR, red, green), two views of
   one 4-band file, both hidden at start, and the NGI aerial reference
   imagery (XYZ).
 
-Four map themes switch what the labels are judged against: Sentinel-2 RGB,
+Five map themes switch what the labels are judged against: Sentinel-2 RGB,
 NGI aerial and Sentinel-2 false colour each show the review layers (flags,
-labels, raw labels, reference roads, tiles, chips) over that imagery, and Final
-preview shows the preview over Sentinel-2 RGB. The project opens as NGI
-aerial. The review plugin applies them on keys 1 to 4.
+labels, raw labels, reference roads, tiles, chips) over that imagery, Final
+preview shows the preview over Sentinel-2 RGB, and Road categories shows the
+labels in their Road categories style over NGI aerial. The project opens as NGI
+aerial. The review plugin applies them on keys 1 to 4 and 6.
 
 The ``label_reasons`` and ``added_road_classes`` tables are in the project
 for the ``reason`` and ``road_class`` lists but not in the layer tree. Both
@@ -49,6 +60,7 @@ from rosa_contract import TILE_STATUSES
 
 from sentinel2data.cleaning.contract import (
     ADDED_ROAD_CLASSES_LAYER,
+    BUILDINGS_LAYER,
     CHIPS_LAYER,
     FLAG_FIELDS,
     FLAG_TYPES,
@@ -58,9 +70,11 @@ from sentinel2data.cleaning.contract import (
     LABEL_STATUSES,
     LABELS_LAYER,
     RAW_LABELS_LAYER,
+    REFERENCE_ALL_LAYER,
     REFERENCE_LAYER,
     ROAD_STATUSES,
     TILES_LAYER,
+    ScaleClass,
 )
 
 # CDNGI aerial imagery, as served for OpenStreetMap South Africa.
@@ -107,6 +121,14 @@ CHIP_STYLE_KEY = "if(coalesce(\"reviewed\", false), 'reviewed', 'unreviewed')"
 CHIP_OUTLINE = "255,255,255,200"
 CHIP_REVIEWED_FILL = "46,160,67,90"
 
+# The all-classes reference roads: a road the reference layer leaves out is an
+# ivory dashed line on a wider dark dashed outline, seen on dark and pale ground.
+# Both share one dash pattern in mm, so the gaps line up whatever the widths.
+EXCLUDED_REFERENCE_KEY = "if(coalesce(\"excluded\", false), 'excluded', 'kept')"
+EXCLUDED_REFERENCE_COLOUR = "255,255,240,200"
+EXCLUDED_REFERENCE_OUTLINE = "40,40,40,255"
+EXCLUDED_REFERENCE_DASH = "3;2"
+
 # The Final preview draws a road at its training mask's width, in metres.
 PREVIEW_COLOUR = "255,255,0,150"
 PREVIEW_WIDTH = '2 * "buffer"'
@@ -123,12 +145,31 @@ REVIEW_LAYERS = (
     "chips",
 )
 FINAL_PREVIEW = "Final preview"
+ROAD_CATEGORIES = "Road categories"
 MAP_THEMES = {
     "Sentinel-2 RGB": (*REVIEW_LAYERS, "s2_rgb"),
     "NGI aerial": (*REVIEW_LAYERS, "ngi_aerial"),
     "Sentinel-2 false colour": (*REVIEW_LAYERS, "s2_false_colour"),
     FINAL_PREVIEW: ("final_preview", "s2_rgb"),
+    ROAD_CATEGORIES: ("labels", "ngi_aerial"),
 }
+# Map theme -> the layers it shows in a style of their own, not "default".
+THEME_STYLES = {ROAD_CATEGORIES: {"labels": ROAD_CATEGORIES}}
+
+# The Road categories style of the labels: (colour, width in mm) per
+# scale_class. Large and medium roads are bold so a wrong category stands
+# out; small roads are faded. Rows that are not roads now are not drawn.
+SCALE_CLASS_LOOKS: dict[ScaleClass, tuple[str, float]] = {
+    "large": ("230,0,0,255", 1.6),
+    "medium": ("255,140,0,255", 1.2),
+    "small": ("255,255,255,120", 0.4),
+}
+ROAD_CATEGORY_KEY = (
+    f"if(\"status\" IN ({', '.join(repr(s) for s in ROAD_STATUSES)}), \"scale_class\", NULL)"
+)
+# Buildings: a light fill, so they show under the labels without hiding the imagery.
+BUILDING_FILL = "255,200,150,90"
+BUILDING_OUTLINE = "200,120,60,200"
 # The theme the project opens as.
 START_THEME = "NGI aerial"
 
@@ -173,16 +214,30 @@ def _symbol(parent, symbol_type, name):
     return _el(parent, "symbol", type=symbol_type, name=name, alpha=1, clip_to_extent=1, force_rhr=0)
 
 
-def _line_layer(parent, colour, width=0.6, style="solid", unit="MM"):
+def _line_layer(parent, colour, width=0.6, style="solid", unit="MM", dash=None):
+    """``dash``: a custom dash pattern in mm, such as "3;2", in place of ``style``'s."""
     layer = _symbol_layer(parent, "SimpleLine")
-    _options(layer, {"line_color": colour, "line_width": width, "line_width_unit": unit,
-                     "line_style": style, "capstyle": "round", "joinstyle": "round"})
+    options = {"line_color": colour, "line_width": width, "line_width_unit": unit,
+               "line_style": style, "capstyle": "round", "joinstyle": "round"}
+    if dash:
+        options |= {"use_custom_dash": 1, "customdash": dash, "customdash_unit": "MM"}
+    _options(layer, options)
     return layer
 
 
 def _line_symbol(parent, name, colour, width=0.6, style="solid"):
     sym = _symbol(parent, "line", name)
     _line_layer(sym, colour, width, style)
+    return sym
+
+
+def _excluded_reference_symbol(parent, name):
+    sym = _symbol(parent, "line", name)
+    for colour, width in (
+        (EXCLUDED_REFERENCE_OUTLINE, 0.9),
+        (EXCLUDED_REFERENCE_COLOUR, 0.5),
+    ):
+        _line_layer(sym, colour, width, style="dash", dash=EXCLUDED_REFERENCE_DASH)
     return sym
 
 
@@ -370,11 +425,12 @@ def _added_class(attribute):
 
 
 def _road_class_rule():
-    """Existing roads are never reclassified: a row with a raw_id keeps its raw
-    label's class. A road added by an annotator takes one of the road label base's
-    added road classes."""
+    """A row takes one of the road label base's added road classes, or, if it
+    has a raw_id, keeps its raw label's class. The category pass gives an
+    existing road an added class."""
     raw_class = f"attribute(get_feature('{_layer_id('raw_labels')}', 'raw_id', \"raw_id\"), 'road_class')"
-    return f'if("raw_id" IS NULL, {_added_class("road_class")} IS NOT NULL, "road_class" = {raw_class})'
+    return (f'{_added_class("road_class")} IS NOT NULL '
+            f'OR ("raw_id" IS NOT NULL AND "road_class" = {raw_class})')
 
 
 def _road_class_widget(gpkg_src):
@@ -407,8 +463,8 @@ def _road_fields(columns, gpkg_src):
             spec[col] = {
                 "widget": _road_class_widget(gpkg_src),
                 "default": (_first_added_class(), False),
-                "constraint": (_road_class_rule(), "Existing roads keep their raw class; "
-                               "added roads take one of the road label base's added road classes"),
+                "constraint": (_road_class_rule(), "A road takes one of the road label base's added "
+                               "road classes; an existing road may keep its raw class"),
             }
         elif col in ("buffer", "scale_class"):
             # Follows road_class on every save, so choosing a class sets it.
@@ -464,27 +520,45 @@ def _snapping(root, snap_layers, never_snap):
 
 
 def _map_themes(root):
-    """One map theme per ``MAP_THEMES`` entry, showing its layers only."""
+    """One map theme per ``MAP_THEMES`` entry, showing its layers only, each in
+    its ``THEME_STYLES`` style or its default one."""
     presets = _el(root, "visibility-presets")
     for name, keys in MAP_THEMES.items():
         preset = _el(presets, "visibility-preset", name=name,
                      **{"has-expanded-info": 1, "has-checked-group-info": 1})
+        styles = THEME_STYLES.get(name, {})
         for key in keys:
-            _el(preset, "layer", id=_layer_id(key), visible=1, style="default", expanded=1)
+            _el(preset, "layer", id=_layer_id(key), visible=1, style=styles.get(key, "default"), expanded=1)
         for tag in ("expanded-legend-nodes", "checked-group-nodes", "expanded-group-nodes"):
             _el(preset, tag)
+
+
+def _road_categories_style(layer, fields: dict):
+    """Give the labels ``layer`` a second named style, ``ROAD_CATEGORIES``,
+    beside its default one. A style replaces the layer's whole style when
+    applied, so it repeats the form's ``fields`` config with its renderer."""
+    manager = _el(layer, "map-layer-style-manager", current="default")
+    _el(manager, "map-layer-style", name="default")
+    style = _el(_el(manager, "map-layer-style", name=ROAD_CATEGORIES), "qgis", version=QGIS_VERSION,
+                styleCategories="AllStyleCategories")
+    _categorized(style, ROAD_CATEGORY_KEY, [
+        (scale, lambda s, n, look=look: _line_symbol(s, n, *look))
+        for scale, look in SCALE_CLASS_LOOKS.items()
+    ])
+    _field_config(style, fields)
 
 
 def _relative(path, folder) -> str:
     return "./" + Path(os.path.relpath(path, folder)).as_posix()
 
 
-def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_columns):
+def write_zone_project(path, *, gpkg, reference, buildings, s2_imagery, crs, extent, road_columns):
     """Write the zone's QGIS project at ``path``.
 
     ``gpkg`` is the zone GeoPackage of the version the project opens on and
-    ``reference`` its reference roads GeoPackage; they and ``s2_imagery`` must
-    sit in or under the project's folder. ``extent`` is (xmin, ymin, xmax,
+    ``reference`` its reference roads GeoPackage, and ``buildings`` the zone's
+    buildings GeoPackage; they and ``s2_imagery`` must sit in or under the
+    project's folder. ``extent`` is (xmin, ymin, xmax,
     ymax) in ``crs``, the view the project opens on. ``road_columns`` are the
     road attribute columns of the labels layers.
     """
@@ -540,7 +614,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
                                               "dash" if st in ("deleted", "proposed") else "solid"))
         for st in LABEL_STATUSES
     ])
-    _field_config(ml, {
+    label_fields = {
         "raw_id": {"readonly": True},
         "status": {"widget": _value_map(LABEL_STATUSES), "default": ("'added'", False)},
         "reason": {
@@ -550,7 +624,9 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
         },
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
         **_road_fields(road_columns, gpkg_src),
-    })
+    }
+    _field_config(ml, label_fields)
+    _road_categories_style(ml, label_fields)
     add(ml)
 
     # Final preview: the rows that ship, as wide as their training masks.
@@ -584,6 +660,14 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
                        source=f"{_relative(reference, path.parent)}|layername={REFERENCE_LAYER}")
     _single(ml, lambda s, n: _circle_line_symbol(s, n, "0,0,0,255"))
     add(ml)
+    ml = _vector_layer(layers, layer_id="reference_all", name="Reference roads (all classes)", crs=crs,
+                       geometry="Line", wkb_type="LineString", read_only=True,
+                       source=f"{_relative(reference, path.parent)}|layername={REFERENCE_ALL_LAYER}")
+    _categorized(ml, EXCLUDED_REFERENCE_KEY, [
+        ("kept", lambda s, n: _circle_line_symbol(s, n, "0,0,0,255")),
+        ("excluded", _excluded_reference_symbol),
+    ])
+    add(ml)
 
     # Tiles: read-only reference grid.
     ml = _vector_layer(layers, layer_id="tiles", name="Tiles", crs=crs, geometry="Polygon",
@@ -615,13 +699,22 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
             s, n, "0,0,0,0", CHIP_OUTLINE, 0.3, style="no", outline_style="dash"
         )),
     ])
-    _labels(ml, '"chip"', 4)  # horizontal, inside the chip
+    _labels(ml, '"chip"', 4)  # its name, horizontal, inside the chip
     _field_config(ml, {
         "tile_fid": {"readonly": True},
         "chip": {"readonly": True},
+        "grid_row": {"readonly": True},
+        "grid_col": {"readonly": True},
         "reviewed": {"readonly": True, "widget": ("CheckBox", None), "default": ("false", False)},
         "annotator": {"default": (ANNOTATOR_DEFAULT, True)},
     })
+    add(ml)
+
+    # Buildings: review context only, read-only and never snapped to.
+    ml = _vector_layer(layers, layer_id="buildings", name="Buildings", crs=crs, geometry="Polygon",
+                       wkb_type="MultiPolygon", read_only=True,
+                       source=f"{_relative(buildings, path.parent)}|layername={BUILDINGS_LAYER}")
+    _single(ml, lambda s, n: _fill_symbol(s, n, BUILDING_FILL, BUILDING_OUTLINE, 0.2))
     add(ml)
 
     # Imagery
@@ -636,7 +729,7 @@ def write_zone_project(path, *, gpkg, reference, s2_imagery, crs, extent, road_c
     add(_raster_layer(layers, layer_id="ngi_aerial", name="NGI aerial", source=xyz,
                       provider="wms", crs=CRS.from_epsg(3857)))
 
-    _snapping(root, ["labels", "raw_labels"], ["reference", "final_preview", "chips"])
+    _snapping(root, ["labels", "raw_labels"], ["reference", "reference_all", "final_preview", "chips", "buildings"])
     _map_themes(root)
 
     lo = _el(root, "layerorder")

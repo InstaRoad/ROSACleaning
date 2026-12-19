@@ -343,9 +343,9 @@ def test_choosing_an_added_roads_class_sets_its_scale_and_buffer(labels):
         default["buffer"],
     ) == (
         "added",
-        "Other Road",
-        "medium",
-        5.0,
+        "Street",
+        "small",
+        4.0,
     )
     assert default["raw_id"] is None
 
@@ -380,12 +380,26 @@ def test_tile_grid_outlines_kept_hatches_no_road_and_greys_out_the_rest(project)
     assert not any(fields[f]["editable"] for f in ("tile_id", "row", "col", "status"))
 
 
-def test_chips_layer_has_dashed_outline_number_labels_and_green_reviewed_fill(project):
+def test_chips_layer_has_dashed_outline_chip_name_labels_and_green_reviewed_fill(
+    project,
+):
     chips = layer(project, "Chips")
     assert chips.id() == "rosa_zone_chips"
     assert chips.geometryType() == Qgis.GeometryType.Polygon
     assert chips.labelsEnabled()
-    assert chips.labeling().settings().fieldName == '"chip"'
+    settings = chips.labeling().settings()
+    assert settings.isExpression
+    # Each chip's map label is its chess-grid name; the first is the zone's
+    # north-west chip.
+    labels = []
+    for feature in chips.getFeatures():
+        context = QgsExpressionContext(
+            QgsExpressionContextUtils.globalProjectLayerScopes(chips)
+        )
+        context.setFeature(feature)
+        labels.append(QgsExpression(settings.fieldName).evaluate(context))
+    assert labels == [feature["chip"] for feature in chips.getFeatures()]
+    assert labels[:5] == ["A1", "B1", "C1", "D1", "A2"]
 
     renderer = chips.renderer()
     assert renderer.type() == "categorizedSymbol"
@@ -414,7 +428,9 @@ def test_chips_layer_has_dashed_outline_number_labels_and_green_reviewed_fill(pr
     reviewed_idx = chips.fields().indexOf("reviewed")
     assert chips.defaultValueDefinition(reviewed_idx).expression() == "false"
     assert fields["annotator"]["editable"]
-    assert not any(fields[f]["editable"] for f in ("tile_fid", "chip"))
+    assert not any(
+        fields[f]["editable"] for f in ("tile_fid", "chip", "grid_row", "grid_col")
+    )
 
 
 def test_flags_load_as_point_and_area_views_with_a_reviewed_checkbox(project):
@@ -481,6 +497,43 @@ def test_reference_roads_are_a_read_only_line_of_circles(project):
     assert project.layerTreeRoot().findLayer(reference.id()).isVisible()
 
 
+def test_reference_roads_all_classes_is_read_only_hidden_and_draws_excluded_classes_ivory(
+    project,
+):
+    roads = layer(project, "Reference roads (all classes)")
+    assert roads.readOnly()
+    assert roads.source().startswith(str(project.homePath()) + "/cdngi/")
+    assert not project.layerTreeRoot().findLayer(roads.id()).isVisible()
+    # The two Overture roads of Reference roads, and the track it leaves out.
+    by_class = {f["road_class"]: bool(f["excluded"]) for f in roads.getFeatures()}
+    assert by_class == {"primary": False, "residential": False, "track": True}
+    renderer = roads.renderer()
+    assert renderer.type() == "categorizedSymbol"
+    cats = renderer.categories()  # keeps the symbols alive
+    looks = {str(c.value()): c.symbol() for c in cats}
+    assert sorted(looks) == ["excluded", "kept"]
+    assert symbol_info(looks["kept"]) == [{"type": "MarkerLine", "marker": "Circle"}]
+    # An ivory dashed line on a wider dark dashed outline, gaps lined up.
+    outline, ivory = looks["excluded"].symbolLayers()
+    for line in (outline, ivory):
+        assert line.layerType() == "SimpleLine"
+        assert line.penStyle() == Qt.PenStyle.DashLine
+        assert line.useCustomDashPattern()
+    assert outline.customDashVector() == ivory.customDashVector()
+    assert outline.customDashPatternUnit() == ivory.customDashPatternUnit()
+    assert outline.color().getRgb() == (40, 40, 40, 255)
+    assert ivory.color().getRgb() == (255, 255, 240, 200)
+    assert ivory.width() == 0.5
+    assert outline.width() > ivory.width()
+    category = QgsExpression(renderer.classAttribute())
+    context = QgsExpressionContext()
+    for feat in roads.getFeatures():
+        context.setFeature(feat)
+        assert category.evaluate(context) == (
+            "excluded" if feat["excluded"] else "kept"
+        )
+
+
 def test_snapping_never_uses_reference_roads_or_chips(project):
     snapping = project.snappingConfig()
     assert not snapping.enabled()  # off until the annotator turns it on
@@ -489,8 +542,22 @@ def test_snapping_never_uses_reference_roads_or_chips(project):
         lyr.name(): s.enabled() for lyr, s in snapping.individualLayerSettings().items()
     }
     assert per_layer["Reference roads"] is False
+    assert per_layer["Reference roads (all classes)"] is False
     assert per_layer["Chips"] is False
+    assert per_layer["Buildings"] is False
     assert per_layer["Labels"] is True
+
+
+def test_buildings_are_read_only_hidden_at_start_and_drawn_with_a_light_fill(project):
+    buildings = layer(project, "Buildings")
+    assert buildings.isValid() and buildings.readOnly()
+    # One file at the zone folder's root, shared by both versions.
+    assert buildings.source().startswith(f"{project.homePath()}/{project.baseName()}_buildings.gpkg")
+    assert not project.layerTreeRoot().findLayer(buildings.id()).isVisible()
+    assert sorted(f["id"] for f in buildings.getFeatures()) == ["cut", "inside"]
+    (fill,) = buildings.renderer().symbol().symbolLayers()
+    assert fill.layerType() == "SimpleFill"
+    assert fill.color().alpha() < 255
 
 
 def test_four_map_themes_each_show_the_review_layers_over_one_imagery(project):
@@ -499,6 +566,40 @@ def test_four_map_themes_each_show_the_review_layers_over_one_imagery(project):
     for name, shown in MAP_THEMES.items():
         layers = [project.mapLayer(i) for i in themes.mapThemeVisibleLayerIds(name)]
         assert sorted(lyr.name() for lyr in layers) == sorted(shown), name
+
+
+def test_the_road_categories_theme_draws_large_and_medium_roads_bold_and_small_faded(
+    project, labels
+):
+    themes, root = project.mapThemeCollection(), project.layerTreeRoot()
+    constraint = labels.fields().field("reason").constraints().constraintExpression()
+    themes.applyTheme("Road categories", root, QgsLayerTreeModel(root))
+    try:
+        renderer = labels.renderer()
+        assert renderer.type() == "categorizedSymbol"
+        # Each category's symbol lives as long as the categories list.
+        listed = renderer.categories()
+        looks = {str(c.value()): c.symbol() for c in listed}
+        assert sorted(looks) == ["large", "medium", "small"]
+        width = {k: s.width() for k, s in looks.items()}
+        alpha = {k: s.color().alpha() for k, s in looks.items()}
+        assert width["large"] >= width["medium"] > width["small"]
+        assert alpha["small"] < alpha["medium"] == alpha["large"]
+        # Only the roads: deleted and proposed rows are not drawn.
+        context = QgsRenderContext()
+        renderer.startRender(context, labels.fields())
+        deleted = next(labels.getFeatures())
+        deleted["status"] = "deleted"
+        assert renderer.symbolForFeature(deleted, context) is None
+        renderer.stopRender(context)
+        # The form's rules stay as they are.
+        assert (
+            labels.fields().field("reason").constraints().constraintExpression()
+            == constraint
+        )
+    finally:
+        themes.applyTheme("NGI aerial", root, QgsLayerTreeModel(root))
+    assert labels.renderer().classAttribute() == "status"
 
 
 def test_the_project_opens_as_the_ngi_aerial_theme(project):
@@ -688,7 +789,7 @@ def test_splitting_a_label_keeps_its_raw_id_and_attributes_on_both_pieces(labels
     assert (pieces[0]["raw_id"], pieces[0]["status"]) == (1, "kept")
 
 
-def test_existing_roads_cannot_be_reclassified_and_added_roads_take_an_allowed_class(
+def test_existing_roads_keep_their_raw_class_or_take_an_added_class_and_added_roads_take_an_allowed_class(
     labels,
 ):
     idx = labels.fields().indexOf("road_class")
@@ -703,6 +804,8 @@ def test_existing_roads_cannot_be_reclassified_and_added_roads_take_an_allowed_c
         labels, context=labels.createExpressionContext()
     )
     assert ok(existing, "Other Road")
-    assert not ok(existing, "Street")
+    # The category pass reclassifies a road to one of the added classes.
+    assert ok(existing, "Street")
+    assert not ok(existing, "National Road")
     assert ok(added, "Main Road")
     assert not ok(added, "National Road")

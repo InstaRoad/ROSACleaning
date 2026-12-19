@@ -17,6 +17,11 @@ app = typer.Typer(help="ROSA Dataset CLI")
 
 DATASET_HELP = "Base path to the ROSA dataset directory"
 DatasetDir = Annotated[Path, typer.Option(help=DATASET_HELP)]
+BuildingsCache = Annotated[
+    Path | None,
+    typer.Option(help="Buildings cache GeoPackage (`fetch-buildings`) each zone's buildings layer is "
+                      "clipped from. Without it every zone gets an empty buildings layer"),
+]
 
 
 @app.callback()
@@ -138,18 +143,37 @@ def build_zones(
         typer.Option(help="Rebuild zones whose GeoPackage already holds cleaning work, losing it "
                           "(old file kept as .bak)"),
     ] = False,
+    detector_config: Annotated[
+        Path | None,
+        typer.Option(help="Detector config whose reference full layers the all-classes reference roads "
+                          "come from (default src/sentinel2data/configs/detectors.yaml)"),
+    ] = None,
+    buildings: BuildingsCache = None,
 ):
     """Build fresh zone packages into one folder per annotator: per copy, a CDNGI and an Overture
     version of the zone and one QGIS project. The road label base starts as Overture for _Urban zones and
     CDNGI otherwise."""
-    from sentinel2data.cleaning.packager import ZoneHasCleaningWork, ZoneIsOpen, package_zone
+    from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
+    from sentinel2data.cleaning.packager import (
+        ZoneHasCleaningWork,
+        ZoneIsOpen,
+        all_classes_road_layers,
+        package_zone,
+    )
 
+    try:
+        config = DetectorConfig.read(detector_config or DEFAULT_CONFIG_PATH)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--detector-config") from exc
     zones, plan = _build_inputs(imagery_dir, allocation, overture)
     names = list(zone) if zone else sorted(zones)
     unknown = [n for n in names if n not in zones]
     if unknown:
         raise typer.BadParameter(f"No zone COG under {imagery_dir} for: {', '.join(unknown)}")
 
+    all_classes_roads = all_classes_road_layers(
+        config.full_road_layers(), {"cdngi": roads, "overture": overture.expanduser()}
+    )
     refused = []
     for name in names:
         for copy in plan.copies(name):
@@ -157,8 +181,8 @@ def build_zones(
             try:
                 folder = package_zone(
                     zones[name], roads_path=roads, overture_path=overture.expanduser(),
-                    dataset_dir=dataset_dir, output_dir=output_dir / copy.relative_dir.parent,
-                    overwrite=overwrite,
+                    all_classes_roads=all_classes_roads, dataset_dir=dataset_dir, output_dir=output_dir / copy.relative_dir.parent,
+                    overwrite=overwrite, buildings=buildings,
                 )
             except (ZoneHasCleaningWork, ZoneIsOpen) as exc:
                 refused.append(label)
@@ -169,6 +193,47 @@ def build_zones(
     if refused:
         typer.echo(f"{len(refused)} zone(s) not rebuilt (cleaning work, or open elsewhere): {', '.join(refused)}", err=True)
         raise typer.Exit(1)
+
+
+@app.command()
+def fetch_buildings(
+    dataset_dir: Annotated[
+        Path,
+        typer.Option(help="Baseline dataset directory written by `generate`: its tile_status/ gives each "
+                          "zone's tile grid"),
+    ],
+    out: Annotated[
+        Path,
+        typer.Option(help="Buildings cache GeoPackage to fill (layer overture_buildings); created if missing"),
+    ],
+    zone: Annotated[
+        list[str] | None,
+        typer.Option(help="Zone filename stem to fetch. Repeat for several; default every zone"),
+    ] = None,
+    release: Annotated[
+        str | None,
+        typer.Option(help="Overture release, such as 2026-11-18.0 (default: the latest)"),
+    ] = None,
+):
+    """Fetch Overture buildings over each zone's whole tile grid from the public Overture release on S3 into
+    the buildings cache that `build-zones --buildings` reads. Zones already in the cache are skipped, so an
+    interrupted run resumes; delete the cache to fetch again."""
+    from sentinel2data.cleaning.buildings_fetch import (
+        OvertureBuildings,
+        fetch_buildings,
+        latest_overture_release,
+        zone_areas,
+    )
+
+    areas = zone_areas(dataset_dir, zone)
+    unknown = sorted(set(zone or ()) - set(areas))
+    if unknown:
+        raise typer.BadParameter(f"No zone tile grid in {dataset_dir} for: {', '.join(unknown)}")
+    release = release or latest_overture_release()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    reader = OvertureBuildings(release, out.with_name(f"overture_buildings_extents_{release}.json"))
+    typer.echo(f"Release {release}: {len(reader.files)} building files overlap South Africa")
+    fetch_buildings(out, areas, reader, release=release)
 
 
 @app.command()
@@ -205,6 +270,7 @@ def migrate_zones(
     resume: Annotated[
         bool, typer.Option("--resume", help="Keep the zones already in --out and migrate only the rest"),
     ] = False,
+    buildings: BuildingsCache = None,
 ):
     """Rebuild an annotator's zones with the current code and carry their labels and tiles over from --old.
 
@@ -218,6 +284,7 @@ def migrate_zones(
     from sentinel2data.cleaning.allocation import ANNOTATORS
     from sentinel2data.cleaning.detectors import DEFAULT_CONFIG_PATH, DetectorConfig
     from sentinel2data.cleaning.migration import find_old_copies
+    from sentinel2data.cleaning.packager import all_classes_road_layers
 
     if annotator not in ANNOTATORS:
         raise typer.BadParameter(f"not one of {', '.join(ANNOTATORS)}", param_hint="--annotator")
@@ -241,6 +308,9 @@ def migrate_zones(
             param_hint="--out",
         )
 
+    all_classes_roads = all_classes_road_layers(
+        config.full_road_layers(), {"cdngi": roads, "overture": overture.expanduser()}
+    )
     old_copies = find_old_copies(old, annotator)
     refused: dict[str, list[str]] = {}
     written = 0
@@ -252,6 +322,7 @@ def migrate_zones(
             problems = _migrate_one(
                 copy, zones[copy.zone], old_copies.get(copy.zone, []), Path(staging), out, config,
                 roads_path=roads, dataset_dir=dataset_dir, overture_path=overture.expanduser(),
+                all_classes_roads=all_classes_roads, buildings=buildings,
             )
             if problems:
                 refused[label] = problems
@@ -288,6 +359,8 @@ def _migrate_one(
     roads_path: Path,
     dataset_dir: Path,
     overture_path: Path,
+    all_classes_roads: dict[str, Path],
+    buildings: Path | None,
 ) -> list[str]:
     """Migrate ``copy`` of ``zone`` from its one old copy in ``old_candidates``
     (none for a fresh build) through ``staging`` and, if it has no problems,
@@ -305,6 +378,7 @@ def _migrate_one(
     migration = migrate_zone(
         zone, old_zone, staging / copy.relative_dir.parent, config,
         roads_path=roads_path, dataset_dir=dataset_dir, overture_path=overture_path,
+        all_classes_roads=all_classes_roads, buildings=buildings,
     )
     typer.echo(f"{copy.relative_dir.as_posix()}:")
     for line in migration.report():
@@ -488,7 +562,8 @@ def progress(
         typer.echo(
             f"{name}: {p.chips_reviewed}/{p.chips_total} chips reviewed, "
             f"{p.remaining} remaining "
-            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed)"
+            f"(flags {p.flags_reviewed}/{p.flags_total} reviewed), "
+            f"categories {'done' if p.categories_done else 'not done'}"
         )
 
 
