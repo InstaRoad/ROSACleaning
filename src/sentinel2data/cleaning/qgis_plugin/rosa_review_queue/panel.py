@@ -214,7 +214,9 @@ SECTION_HELP = {
         "the map, highlighted in cyan. Apply fix (A) accepts a proposal or "
         "deletes the flag's named roads, Reject (X) removes a proposal, Mark "
         "reviewed (V) toggles reviewed without changing roads, and Undo fix "
-        "puts back a flag's earlier fix or rejection."
+        "puts back a flag's earlier fix or rejection. Select flags starts "
+        "QGIS's Select tool on the current flag's layer, so a drag on the map "
+        "selects flags and not roads."
     ),
     "Selected roads": (
         "Shows details for the roads currently selected on Labels and edits "
@@ -442,6 +444,9 @@ class ReviewPanel(QDockWidget):
         self.undo_fix_button = QPushButton("Undo fix")
         self.undo_fix_button.clicked.connect(lambda _=False: self.undo_fix())
         flag_actions.addWidget(self.undo_fix_button, 1, 1)
+        self.select_flags_button = QPushButton("Select flags")
+        self.select_flags_button.clicked.connect(lambda _=False: self.select_flags())
+        flag_actions.addWidget(self.select_flags_button, 2, 0, 1, 2)
         flag_box.addLayout(flag_actions)
 
         # Selected roads: details of selected Labels rows, plus road tools.
@@ -657,6 +662,7 @@ class ReviewPanel(QDockWidget):
             (self.view_buttons[ROAD_CATEGORIES_THEME], hints.ROAD_CATEGORIES),
             (self.reload_button, hints.RELOAD),
             (self.undo_fix_button, hints.UNDO_FIX),
+            (self.select_flags_button, hints.SELECT_FLAGS),
             (self.snapping, hints.SNAPPING),
             (self.load_list, hints.LOAD_LIST),
             (self.clear_list, hints.CLEAR_LIST),
@@ -1460,6 +1466,18 @@ class ReviewPanel(QDockWidget):
             "Never trace the reference roads; copy them with O instead."
         )
 
+    def select_flags(self):
+        """Start QGIS's Select tool on the flags layer that shows the current
+        flag, so a drag on the map selects flags and not roads."""
+        if self.iface is None or self.zone is None:
+            return
+        layer = self.zone.flags_layer(self.state["item"] if self.state else None)
+        if layer is None:
+            return
+        self.iface.setActiveLayer(layer)
+        self.iface.actionSelect().trigger()
+        self._say(f"Drag over flags on the map to select them on {layer.name()}.")
+
     @contextmanager
     def _ignoring_flag_selection(self):
         """Suppress selection-following while the plugin itself updates
@@ -1904,6 +1922,9 @@ class ReviewPanel(QDockWidget):
             )
             button.setToolTip(f"{op.capitalize()} the panel's last write ({key})")
             button.setEnabled(name is not None)
+        self.select_flags_button.setEnabled(
+            self.zone is not None and self.iface is not None
+        )
         self._render_chip()
         self._render_categories()
         self._render_jump(state)

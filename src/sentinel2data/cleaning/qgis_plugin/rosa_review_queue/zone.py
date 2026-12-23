@@ -555,6 +555,17 @@ class Zone:
             canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
         canvas.refresh()
 
+    def flags_layer(self, item: dict | None) -> QgsVectorLayer | None:
+        """The flags layer that shows the flag ``item``, or the point flags
+        layer when there is no flag. None when the project has lost it."""
+        points, areas = (self.project.mapLayer(lid) for lid in FLAG_LAYERS)
+        layer = points
+        if item is not None and isinstance(areas, QgsVectorLayer):
+            request = QgsFeatureRequest(item["fid"]).setNoAttributes()
+            if any(True for _ in areas.getFeatures(request)):
+                layer = areas
+        return layer if isinstance(layer, QgsVectorLayer) else None
+
     def show_chip(self, canvas, chip: dict | None, zoom: bool = True):
         """Outline ``chip`` in yellow on the Chips layer, and zoom ``canvas``
         to it with a small margin unless ``zoom`` is False."""

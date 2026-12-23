@@ -37,7 +37,7 @@ The panel has these parts, from top to bottom:
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** The tile, the chip name and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, the **Go to next flag after an action** checkbox, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
-- **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
+- **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons. **Select flags** starts QGIS's Select tool on the current flag's layer. See [Select flags without selecting roads](#select-flags-without-selecting-roads).
 - **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or a chip by its name, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The view buttons and the **Roads**, **Flags** and **Show selection highlight** checkboxes. See [Switch the view](#switch-the-view).
@@ -173,6 +173,12 @@ You can work with QGIS's own map tools and keep **Labels** as the active layer.
 When you select one flag on either Flags layer, with **Select Features by Area or Single Click**, the Flags attribute table or **Identify Features**, that flag becomes the panel's selected flag without moving the map. The panel also selects the flag's roads in **Labels**, so the **Labels** attribute table and the road tools point at them.
 
 Selecting several flags or clearing the selection keeps the current flag. If its detector is hidden or a filter leaves it out, the panel explains why it cannot select the flag from the map.
+
+### Select flags without selecting roads
+
+QGIS's Select tool selects on the active layer, so with **Labels** active a drag selects roads. Click **Select flags** in the **Selected flag** section first. It makes the current flag's layer active and starts the Select tool. Then drag over the flags you want.
+
+Point flags and area flags are on separate layers, and one drag selects on one of them. The button picks the layer of the current flag, or the point flags when there is no current flag. To select on the other layer, make a flag of that kind current and click **Select flags** again. The button has no key.
 
 ### Right-click menu
 
@@ -351,7 +357,7 @@ When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, o
 | `Z` | Any | Undo the panel's last action. See [Saving and undo](#saving-and-undo) |
 | `Shift+Z` | Any | Redo the last action you undid |
 
-Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G`, `J` and `F` do nothing. No key uses Ctrl, Alt or Meta, so QGIS gets those, and ++ctrl+z++ stays QGIS's undo.
+Each key also has a button in the panel. **Undo fix** and **Select flags** are buttons only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G`, `J` and `F` do nothing. No key uses Ctrl, Alt or Meta, so QGIS gets those, and ++ctrl+z++ stays QGIS's undo.
 
 ### The keys need the panel to have focus
 

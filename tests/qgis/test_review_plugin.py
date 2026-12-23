@@ -426,6 +426,7 @@ def test_hovering_a_panel_button_or_tool_explains_it_then_restores_feedback(
         panel.help_buttons["Chips"],
         panel.undo_button,
         panel.reload_button,
+        panel.select_flags_button,
         panel.snapping,
     ]
     hints = []
@@ -2333,6 +2334,100 @@ def add_test_flag(
     for lid in FLAG_LAYERS:
         project.mapLayer(lid).reload()
     return added.id()
+
+
+class StandInInterface:
+    """The parts of QGIS's interface that Draw road and Select flags use:
+    the active layer, and actions that switch the canvas's map tool."""
+
+    def __init__(self, canvas):
+        self.active = None
+        self._actions = {}
+        for name in ("select", "add feature"):
+            tool = QgsMapTool(canvas)
+            tool.setObjectName(name)
+            action = QAction(name, canvas)
+            action.triggered.connect(lambda _=False, t=tool: canvas.setMapTool(t))
+            self._actions[name] = action
+
+    def setActiveLayer(self, layer):  # QGIS's own name
+        self.active = layer.id()
+        return True
+
+    def actionSelect(self):  # QGIS's own name
+        return self._actions["select"]
+
+    def actionAddFeature(self):  # QGIS's own name
+        return self._actions["add feature"]
+
+
+@pytest.fixture
+def interface(canvas):
+    return StandInInterface(canvas)
+
+
+@pytest.fixture
+def panel_in_qgis(zone, canvas, client, window, interface, qgis_app):
+    """The panel with QGIS's interface behind it, bound to the zone."""
+    panel = ReviewPanel(canvas, client, window, interface)
+    window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, panel)
+    window.show()
+    panel.bind(zone)
+    qgis_app.processEvents()
+    yield panel
+    panel.release_tools()
+
+
+def test_select_flags_starts_the_select_tool_on_the_current_flags_layer(
+    project, zone, labels, canvas, interface, panel_in_qgis, qgis_app
+):
+    panel = panel_in_qgis
+    area = add_area_flag(project, zone, panel, long_kept_road(labels))
+    point = next(f.id() for f in project.mapLayer(FLAG_POINTS).getFeatures())
+    view = canvas.extent()
+
+    for layer_id, fid in ((FLAG_POINTS, point), (FLAG_AREAS, area)):
+        project.mapLayer(layer_id).selectByIds([fid])
+        qgis_app.processEvents()
+        assert panel.state["item"]["fid"] == fid
+        # Draw road leaves Labels active, with its own tool on the map.
+        panel.road_buttons["L"].click()
+        assert interface.active == LABELS
+
+        panel.select_flags_button.click()
+        assert interface.active == layer_id
+        assert canvas.mapTool().objectName() == "select"
+        assert not panel.road_buttons["L"].isChecked()
+        assert selected(project, *FLAG_LAYERS) == [fid]
+        assert canvas.extent() == view
+    labels.rollBack()
+
+
+def test_select_flags_uses_the_points_layer_when_no_flag_is_current(
+    project, canvas, interface, panel_in_qgis, qgis_app
+):
+    panel = panel_in_qgis
+    for layer_id in FLAG_LAYERS:
+        layer = project.mapLayer(layer_id)
+        reviewed = layer.fields().indexOf("reviewed")
+        assert layer.dataProvider().changeAttributeValues(
+            {f.id(): {reviewed: True} for f in layer.getFeatures()}
+        )
+    panel.hide_reviewed.setChecked(True)
+    panel.refresh()
+    qgis_app.processEvents()
+    assert panel.state["item"] is None
+
+    panel.select_flags_button.click()
+    assert interface.active == FLAG_POINTS
+    assert canvas.mapTool().objectName() == "select"
+
+
+def test_select_flags_is_off_without_a_zone_or_qgis_interface(panel_in_qgis, panel):
+    assert not panel.select_flags_button.isEnabled()
+    assert panel_in_qgis.select_flags_button.isEnabled()
+    panel_in_qgis.bind(None)
+    assert not panel_in_qgis.select_flags_button.isEnabled()
 
 
 def test_right_click_lists_every_flag_within_the_identify_radius(
