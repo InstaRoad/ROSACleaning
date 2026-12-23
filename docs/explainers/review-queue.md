@@ -94,6 +94,8 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 
 `bulk_apply_fix` applies the fixes of several flags of one type in one transaction. It takes the flag fids and the type, and refuses a fid of another type. `_sort_flags` first sorts the flags into three groups, without writing. The answer lists the fixed fids, the label fids added and deleted, and each skipped or refused fid with its reason.
 
+`preview_bulk_fix` gives the same answer and writes nothing. Both use `_plan_bulk_fix`, so on an unchanged zone the write does what the preview said. The write plans again under its lock, so a change in between can alter the result. The plugin shows the preview as a [confirmation](review-plugin.md#details-that-matter).
+
 - **Fixed.** The flag is unreviewed, comes from a visible detector, and its Apply fix adds or deletes at least one road. The write marks it reviewed.
 - **Skipped.** The flag is already reviewed, comes from a hidden detector, has its fix applied or its proposal rejected, or its fix would change no road. A `crossing` flag is always skipped. Single Apply fix would mark such a flag reviewed. The batch leaves it alone, so it doesn't look like finished work.
 - **Refused.** Single Apply fix would refuse it with `NothingToDelete` or `NoRoadDrawn`, or it fails the duplicate check. The rest of the batch is still written.
@@ -192,7 +194,7 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - `cleaning/review.py`, `apply_fix`, `reject`, `set_reviewed`, `undo_fix`, `_mark`: the four actions on a flag.
 - `cleaning/review.py`, `flag_roads`: labels fids belonging to a flag.
 - `cleaning/review.py`, `_fix_rows`, `_FixInputs`, `DELETING_FLAG_TYPES`: the deletion rule and what it reads.
-- `cleaning/review.py`, `bulk_apply_fix`, `_plan_bulk_fix`, `_sort_flags`, `BulkFix`: bulk Apply fix. `_write_fix` is the label change it shares with `apply_fix`.
+- `cleaning/review.py`, `bulk_apply_fix`, `preview_bulk_fix`, `_plan_bulk_fix`, `_sort_flags`, `BulkFix`: bulk Apply fix. `_write_fix` is the label change it shares with `apply_fix`.
 - `cleaning/review.py`, `_delete_row`, `_undo_deletions`, `_logged_fixes`: the deletion log in `flag_deletions`, its undo, and whether a fix is applied. `cleaning/review_tables.py`, `ensure_review_tables`: the review core's own tables.
 - `cleaning/review.py`, `fix_preview`, `FixPreview`, `_deleted_raw_ids`: the fix preview, and the covered row of a duplicate.
 - `cleaning/proposals.py`, `accept`, `reject`, `undo`: proposal actions and their logs in `proposal_rows` and `connector_vertices`.

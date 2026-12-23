@@ -37,7 +37,7 @@ The panel has these parts, from top to bottom:
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** The tile, the chip name and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, the **Go to next flag after an action** checkbox, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
-- **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons. **Select flags** starts QGIS's Select tool on the current flag's layer. See [Select flags without selecting roads](#select-flags-without-selecting-roads). **Apply fix to selected** fixes all the flags selected on the map. See [Fix several flags at once](#fix-several-flags-at-once).
+- **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons. **Select flags** starts QGIS's Select tool on the current flag's layer. See [Select flags without selecting roads](#select-flags-without-selecting-roads). **Apply fix to selected** shows what fixing the flags selected on the map changes, and fixes them once you confirm. See [Fix several flags at once](#fix-several-flags-at-once).
 - **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or a chip by its name, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The view buttons and the **Roads**, **Flags** and **Show selection highlight** checkboxes. See [Switch the view](#switch-the-view).
@@ -182,18 +182,23 @@ Point flags and area flags are on separate layers, and one drag selects on one o
 
 ### Fix several flags at once
 
-When many flags of one type are clearly right, such as a cluster of `stub` flags, fix them in one step:
+When many flags of one type are clearly right, such as a cluster of `stub` flags, fix them together:
 
 1. Click **Select flags** and select the flags on the map. Hold Shift to add flags and Ctrl to remove them. Point flags and area flags are on separate layers, and the panel counts both.
 2. Check the count on **Apply fix to selected** in the **Selected flag** section. The button is on from two flags. The panel's current flag is selected too, so it counts.
-3. Click **Apply fix to selected**. It has no key, and `A` still acts on the current flag only.
+3. Click **Apply fix to selected**. It has no key, and `A` still acts on the current flag only. The panel saves your open hand edits, then shows what the fix changes under the button. No fix is written yet.
+4. If the selection has several flag types, pick one in the list. Each type shows its count, and the list starts on the current flag's type if you selected any.
+5. Check the roads highlighted in cyan. You can pan and zoom, and the confirmation stays open. To see the highlights, use a review view with **Roads** on.
+6. Click **Fix N flags** to write the fixes, or **Cancel** to write none. Hand edits the panel saved stay saved.
 
-The status bar says how many flags were fixed, how many roads were added and deleted, and why any flags were left out:
+The confirmation closes without fixing anything when you change the flag selection, edit a road or flag, switch zone or road label base, or take another review action. Click **Apply fix to selected** again to reopen it.
+
+The confirmation says how many flags will be fixed, how many roads will be added and deleted, and why any flags are left out. The status bar reports the same after the write. When no flag can be fixed, the **Fix** button is off.
 
 - **Skipped** flags needed no fix. They were already reviewed, come from a hidden detector, or their fix would change no road.
 - **Refused** flags need you to look at them. Their roads run outside the flag, no road is drawn yet, or the road a `duplicate` would keep is no longer a road.
 
-Both kinds stay as they were. The flags must all be of one type, or the panel writes nothing. The flag list's filters don't matter, only what you selected. `Z` takes the whole batch back, and **Undo fix** takes back one flag of it.
+Both kinds stay as they were, and so do the selected flags of other types. The flag list's filters don't matter, only what you selected. `Z` takes the whole batch back, and **Undo fix** takes back one flag of it.
 
 ### Right-click menu
 

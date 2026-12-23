@@ -1068,6 +1068,15 @@ def bulk_apply_fix(
     return plan.result
 
 
+def preview_bulk_fix(
+    gpkg, fids, flag_type: str, *, chip_order: str = DEFAULT_CHIP_ORDER
+) -> BulkFix:
+    """What ``bulk_apply_fix`` would do to the zone as it is now, from the same
+    plan. Reads only."""
+    with closing(sqlite3.connect(gpkg)) as con:
+        return _plan_bulk_fix(gpkg, con, fids, flag_type, chip_order).result
+
+
 def _plan_bulk_fix(gpkg, con, fids, flag_type: str, chip_order: str) -> _BulkPlan:
     """Read what the flags ``fids`` need, once for all of them, and sort them.
     Reads only. Refuses a fid that is no flag and one of another type."""

@@ -35,6 +35,12 @@ def gap_proposals(zone) -> list[review.FlagItem]:
     return [i for i in review.build_queue(zone) if i.is_proposal and i.type == "gap"]
 
 
+def preview(zone, fids, flag_type, service=None, **args) -> dict:
+    return ask(
+        zone, "preview_bulk_fix", service, fids=list(fids), flag_type=flag_type, **args
+    )
+
+
 def bulk(zone, fids, flag_type, service=None, **args) -> dict:
     args = {"annotator": "Thandi"} | args
     return ask(
@@ -349,3 +355,64 @@ def test_a_batch_of_mixed_types_no_flags_or_unknown_flags_is_refused(zone):
             zone, "bulk_apply_fix", fids=fids, flag_type="stub", annotator="Thandi"
         )
         assert answer["error_type"] == "ValueError"
+
+
+def test_the_preview_changes_nothing_and_the_write_does_what_it_said(zone):
+    fids, rows = stubs_on(zone, 4)
+    service = Service()
+    ask(zone, "mark_reviewed", service, fid=fids[1], reviewed=True, annotator="Sipho")
+    ask(zone, "apply_fix", service, fid=fids[2], annotator="Sipho")
+    ask(zone, "undo", service)
+    before = zone.read_bytes()
+
+    seen = preview(zone, reversed(fids), "stub", service)
+
+    assert zone.read_bytes() == before
+    # The preview is no undo step, and what was undone can still be redone.
+    assert seen["state"]["undo"] == f"#{fids[1]} reviewed"
+    assert seen["state"]["redo"] == f"apply fix on #{fids[2]}"
+    assert seen["fixed"] == [fids[0], fids[2], fids[3]]
+    assert seen["deleted"] == sorted([rows[0], rows[2], rows[3]])
+    assert left_out(seen["skipped"]) == {fids[1]: "already reviewed"}
+
+    done = bulk(zone, fids, "stub", service)
+
+    parts = ("fixed", "added", "deleted", "skipped", "refused")
+    assert [done[p] for p in parts] == [seen[p] for p in parts]
+    assert status_of(zone, rows) == ["deleted", "kept", "deleted", "deleted"]
+
+
+def test_the_preview_gives_added_roads_and_refusals(zone):
+    gaps = [i.fid for i in gap_proposals(zone)]
+    rows = read(zone, "flags").loc[gaps, "proposal_fid"].astype(int).tolist()
+    ((_, raw_id, line),) = roads(zone, 1)
+    kind = "missing_reference_road"
+    outside = add_flag(zone, kind, middle(line).buffer(1.0).envelope, [raw_id])
+
+    assert preview(zone, gaps, "gap")["added"] == rows
+    assert left_out(preview(zone, [outside], kind)["refused"]) == {
+        outside: "roads run outside the flag area"
+    }
+
+
+def test_the_preview_counts_a_road_deleted_earlier_in_the_batch(zone):
+    (_, raw_a, line_a), (_, raw_b, line_b) = roads(zone, 2)
+    pair = [
+        add_flag(zone, "duplicate", middle(line), [raw_a, raw_b])
+        for line in (line_a, line_b)
+    ]
+
+    answer = preview(zone, pair, "duplicate")
+
+    assert len(answer["fixed"]) == len(answer["deleted"]) == 1
+    assert list(left_out(answer["refused"]).values()) == [
+        "the road to keep is no longer a road"
+    ]
+
+
+def test_the_preview_refuses_mixed_types_no_flags_and_unknown_flags(zone):
+    stub, crossing = (flag_of_type(zone, t).fid for t in ("stub", "crossing"))
+    for fids in ([stub, crossing], [], [stub, 9999]):
+        answer = refused(zone, "preview_bulk_fix", fids=fids, flag_type="stub")
+        assert answer["error_type"] == "ValueError"
+        assert "unknown op" not in answer["error"]
