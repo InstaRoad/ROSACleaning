@@ -49,6 +49,10 @@ LAYOUTS = {
 
 RELOAD = "Rebuild the flag list from the zone's GeoPackage."
 UNDO_FIX = "Put back what Apply fix or Reject did on this flag."
+SELECT_FLAGS = (
+    "Start QGIS's Select tool on the current flag's layer, so a drag on the map "
+    "selects flags and not roads."
+)
 BULK_FIX = (
     "Apply the fix of every selected flag that can be fixed, in one step that Z "
     "undoes. Select two or more flags of one type on the map first."
