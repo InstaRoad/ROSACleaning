@@ -6,7 +6,7 @@ See the [review guide](../guides/review-with-plugin.md) for the QGIS workflow an
 
 ## Core idea
 
-Each kept tile has 16 chips, and the flag list follows the same order as the annotator's chip sweep. The list can show the whole zone or one chip, and it can filter by flag type or hide reviewed flags. The annotator can act on one flag or review a chip to close its remaining flags and reject its pending proposals. The GeoPackage records each change and the current chip and flag so review can resume after reopening the zone.
+Each kept tile has 16 chips, and the flag list follows the same order as the annotator's chip sweep. The list can show the whole zone or one chip, and it can filter by flag type or hide reviewed flags. The annotator can act on one flag, fix several flags of one type together, or review a chip to close its remaining flags and reject its pending proposals. The GeoPackage records each change and the current chip and flag so review can resume after reopening the zone.
 
 ## How it works
 
@@ -70,7 +70,7 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 
 `fix_preview` reads the flag, the labels and the logs, writes nothing, and returns a sentence and the labels fids that Apply fix changes. The review service sends it with every flag item, and the plugin shows both.
 
-- **A deleting flag** names the rows `_rows_to_delete` picks, for example `Apply fix deletes 2 road rows as duplicate.` A flag that `NothingToDelete` would refuse says so, with the refusal's message. A flag whose named rows are all deleted already says Apply fix deletes nothing.
+- **A deleting flag** names the rows `_fix_rows` picks, for example `Apply fix deletes 2 road rows as duplicate.` A flag that `NothingToDelete` would refuse says so, with the refusal's message. A flag whose named rows are all deleted already says Apply fix deletes nothing.
 - **A proposal** names its `proposed` row and its reason, and its data source when it has one: `Apply fix adds the proposed road as additional_reference_road, data source overture. Reject removes it.` A proposal changed in QGIS says Apply fix and Reject change no label.
 - **A flag whose fix is applied** names what the fix did: the rows its deletion log holds, or the accepted row, and says Undo fix puts it back. A rejected proposal says Reject removed its road.
 - **Any other flag**, `crossing` or an `additional_reference_road` flag with no proposal, names no row and says to fix it by hand.
@@ -89,6 +89,20 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - **Undo fix on a flag with nothing logged is refused** with `NoFixToUndo`.
 - **Repeating a fix or rejection.** If the flag was unmarked, repeating its action marks it reviewed again with the current annotator. It leaves the previous label changes in place.
 - **Concurrent writes are kept.** The flag `UPDATE` requires `reviewed` and `annotator` to be the ones just read, otherwise it raises `FlagChangedSinceRead` and writes nothing. In the same way, each label `UPDATE` requires the row to still be a road, so a row deleted in QGIS after the read keeps its own reason and annotator.
+
+## Bulk Apply fix
+
+`bulk_apply_fix` applies the fixes of several flags of one type in one transaction. It takes the flag fids and the type, and refuses a fid of another type. `_sort_flags` first sorts the flags into three groups, without writing. The answer lists the fixed fids, the label fids added and deleted, and each skipped or refused fid with its reason.
+
+- **Fixed.** The flag is unreviewed, comes from a visible detector, and its Apply fix adds or deletes at least one road. The write marks it reviewed.
+- **Skipped.** The flag is already reviewed, comes from a hidden detector, has its fix applied or its proposal rejected, or its fix would change no road. A `crossing` flag is always skipped. Single Apply fix would mark such a flag reviewed. The batch leaves it alone, so it doesn't look like finished work.
+- **Refused.** Single Apply fix would refuse it with `NothingToDelete` or `NoRoadDrawn`, or it fails the duplicate check. The rest of the batch is still written.
+- **The duplicate check.** A `duplicate` is refused unless at least one label row of the road it keeps is still a road. Deletions by earlier flags in the batch count, so a batch never deletes both copies. Single Apply fix has no such check.
+- **Flags run in flag list order,** whatever order they were selected in. The annotator's list filters don't apply.
+- **Two flags can delete the same road.** Except in the duplicate check, each flag is judged on the labels as they were before the batch. Both flags are fixed and both log the deletion, and the answer counts the road once.
+- **The zone is read once.** The core reads the flags, logs and labels for the whole batch under the write lock. An error, including `FlagChangedSinceRead`, writes nothing.
+- **Undo fix works on one flag of a batch,** because each flag has its own log rows.
+- **The flag position stays.** A batch that fixes nothing writes nothing.
 
 ## Filters and hidden detectors
 
@@ -177,7 +191,8 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - `cleaning/review.py`, `reclassify`, `NotARoad`, `set_categories_done`, and `cleaning/packager.py`, `categories_done`: the category pass.
 - `cleaning/review.py`, `apply_fix`, `reject`, `set_reviewed`, `undo_fix`, `_mark`: the four actions on a flag.
 - `cleaning/review.py`, `flag_roads`: labels fids belonging to a flag.
-- `cleaning/review.py`, `_rows_to_delete`, `DELETING_FLAG_TYPES`: the deletion rule.
+- `cleaning/review.py`, `_fix_rows`, `_FixInputs`, `DELETING_FLAG_TYPES`: the deletion rule and what it reads.
+- `cleaning/review.py`, `bulk_apply_fix`, `_plan_bulk_fix`, `_sort_flags`, `BulkFix`: bulk Apply fix. `_write_fix` is the label change it shares with `apply_fix`.
 - `cleaning/review.py`, `_delete_row`, `_undo_deletions`, `_logged_fixes`: the deletion log in `flag_deletions`, its undo, and whether a fix is applied. `cleaning/review_tables.py`, `ensure_review_tables`: the review core's own tables.
 - `cleaning/review.py`, `fix_preview`, `FixPreview`, `_deleted_raw_ids`: the fix preview, and the covered row of a duplicate.
 - `cleaning/proposals.py`, `accept`, `reject`, `undo`: proposal actions and their logs in `proposal_rows` and `connector_vertices`.

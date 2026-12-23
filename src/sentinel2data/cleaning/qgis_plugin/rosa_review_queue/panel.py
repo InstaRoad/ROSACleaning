@@ -214,7 +214,9 @@ SECTION_HELP = {
         "the map, highlighted in cyan. Apply fix (A) accepts a proposal or "
         "deletes the flag's named roads, Reject (X) removes a proposal, Mark "
         "reviewed (V) toggles reviewed without changing roads, and Undo fix "
-        "puts back a flag's earlier fix or rejection."
+        "puts back a flag's earlier fix or rejection. Apply fix to selected "
+        "fixes every flag of one type selected on the map that can be fixed, "
+        "and Z undoes them all."
     ),
     "Selected roads": (
         "Shows details for the roads currently selected on Labels and edits "
@@ -443,6 +445,11 @@ class ReviewPanel(QDockWidget):
         self.undo_fix_button.clicked.connect(lambda _=False: self.undo_fix())
         flag_actions.addWidget(self.undo_fix_button, 1, 1)
         flag_box.addLayout(flag_actions)
+        # Acts on the flags selected on the map, not on the current flag. No
+        # key, so one keypress never changes many roads.
+        self.bulk_fix_button = QPushButton()
+        self.bulk_fix_button.clicked.connect(lambda _=False: self.bulk_apply_fix())
+        flag_box.addWidget(self.bulk_fix_button)
 
         # Selected roads: details of selected Labels rows, plus road tools.
         road_box = self._section(layout, "Selected roads")
@@ -657,6 +664,7 @@ class ReviewPanel(QDockWidget):
             (self.view_buttons[ROAD_CATEGORIES_THEME], hints.ROAD_CATEGORIES),
             (self.reload_button, hints.RELOAD),
             (self.undo_fix_button, hints.UNDO_FIX),
+            (self.bulk_fix_button, hints.BULK_FIX),
             (self.snapping, hints.SNAPPING),
             (self.load_list, hints.LOAD_LIST),
             (self.clear_list, hints.CLEAR_LIST),
@@ -1471,7 +1479,8 @@ class ReviewPanel(QDockWidget):
             self._syncing_selection -= 1
 
     def _watch_flags(self, zone: Zone | None):
-        """Follow single-flag selections on the Flags layers."""
+        """Follow single-flag selections on the Flags layers, and count the
+        flags selected."""
         for layer, slot in self._flag_watchers:
             try:
                 layer.selectionChanged.disconnect(slot)
@@ -1486,6 +1495,7 @@ class ReviewPanel(QDockWidget):
                 continue
 
             def on_change(*_, lyr=layer):
+                self._render_bulk_fix()
                 self._flag_selection_changed(lyr)
 
             layer.selectionChanged.connect(on_change)
@@ -1710,6 +1720,47 @@ class ReviewPanel(QDockWidget):
             return
         self._act_on_flag("undo_fix", item)
 
+    def _flag_layers(self) -> list[QgsVectorLayer]:
+        """The open zone's Flags layers, points and areas."""
+        if self.zone is None:
+            return []
+        layers = [self.zone.project.mapLayer(layer_id) for layer_id in FLAG_LAYERS]
+        return [layer for layer in layers if isinstance(layer, QgsVectorLayer)]
+
+    def bulk_apply_fix(self):
+        """Apply the fix of every flag selected on the Flags layers, all of
+        one type, in one undo step."""
+        if self.state is None:
+            return
+        selected = {
+            flag.id(): str(flag["type"])
+            for layer in self._flag_layers()
+            for flag in layer.selectedFeatures()
+        }
+        if len(selected) < 2:
+            return
+        if len(set(selected.values())) > 1:
+            self._say(
+                "Select flags of one type to fix them together. Selected: "
+                f"{_tally(selected.values())}.",
+                error=True,
+            )
+            return
+        self._send(
+            "bulk_apply_fix",
+            writes=True,
+            zoom=False,
+            fids=sorted(selected),
+            flag_type=next(iter(selected.values())),
+        )
+
+    def _render_bulk_fix(self):
+        """Show how many flags are selected, and offer the bulk fix for two
+        or more."""
+        n = sum(layer.selectedFeatureCount() for layer in self._flag_layers())
+        self.bulk_fix_button.setText(f"Apply fix to selected ({_count(n, 'flag')})")
+        self.bulk_fix_button.setEnabled(self.state is not None and n > 1)
+
     def history(self, op: str):
         """Undo the panel's last write, or redo the last one undone."""
         if self.zone is None or self.state is None:
@@ -1810,6 +1861,11 @@ class ReviewPanel(QDockWidget):
                 if op == "previous_flag"
                 else "That is the list's last flag."
             )
+        elif op == "bulk_apply_fix":
+            fixed = bool(answer["fixed"])
+            self._say(
+                _bulk_fix_text(answer, args["flag_type"]), error=not fixed, done=fixed
+            )
         elif op == "replace_area":
             self._say(_replaced_text(answer), done=True)
         elif op in DONE:
@@ -1904,6 +1960,7 @@ class ReviewPanel(QDockWidget):
             )
             button.setToolTip(f"{op.capitalize()} the panel's last write ({key})")
             button.setEnabled(name is not None)
+        self._render_bulk_fix()
         self._render_chip()
         self._render_categories()
         self._render_jump(state)
@@ -2296,6 +2353,28 @@ def _entry_text(n: int, entry: list) -> str:
     _, name, _, reviewed, chip = entry
     text = f"{n + 1}. {name}" + (f", chip {chip}" if chip is not None else "")
     return text + (f" {REVIEWED_MARK}" if reviewed else "")
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+def _bulk_fix_text(answer: dict, flag_type: str) -> str:
+    """The status bar's report of what a bulk Apply fix did, and why it left
+    flags out."""
+    if fixed := len(answer["fixed"]):
+        text = (
+            f"Fixed {_count(fixed, f'{flag_type} flag')}: "
+            f"{_count(len(answer['added']), 'road')} added, "
+            f"{_count(len(answer['deleted']), 'road')} deleted."
+        )
+    else:
+        text = f"No {flag_type} flag was fixed."
+    for what in ("skipped", "refused"):
+        if left := answer[what]:
+            why = _tally(flag["reason"] for flag in left)
+            text += f" {_count(len(left), 'flag')} {what}: {why}."
+    return text + (" Z undoes it." if fixed else "")
 
 
 def _ids(fids) -> str:

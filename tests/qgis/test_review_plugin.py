@@ -4370,3 +4370,146 @@ def test_the_chip_sweep_warns_once_until_categories_are_done(panel, zone, qgis_a
 
     assert stored(zone, "SELECT done FROM category_pass") == [(0,)]
     assert "Categories not done" in panel.progress_label.text()
+
+
+# --- bulk Apply fix -------------------------------------------------------------
+
+
+def add_stub_flags(project, panel, labels, n) -> dict[int, int]:
+    """Add ``n`` stub flags, each on its own kept road, and reload the queue.
+    Returns their fids with their roads' labels fids."""
+    kept = [f for f in labels.getFeatures() if f["status"] == "kept"]
+    flags = {
+        add_test_flag(
+            project,
+            FLAG_POINTS,
+            road.geometry().interpolate(road.geometry().length() / 2),
+            key=f"test:stub:{road['raw_id']}",
+            flag_type="stub",
+            raw_ids=str(road["raw_id"]),
+        ): road.id()
+        for road in kept[:n]
+    }
+    panel.refresh()
+    return flags
+
+
+def test_the_bulk_button_counts_the_flags_selected_on_both_flags_layers(
+    project, zone, labels, panel, qgis_app
+):
+    button = panel.bulk_fix_button
+    assert panel.sections["Selected flag"].isAncestorOf(button)
+    assert button.toolTip() and button.shortcut().isEmpty()
+    points, areas = project.mapLayer(FLAG_POINTS), project.mapLayer(FLAG_AREAS)
+    area = add_area_flag(project, zone, panel, long_kept_road(labels))
+    # The panel selects its current flag.
+    assert "(1 flag)" in button.text() and not button.isEnabled()
+
+    points.selectByIds([f.id() for f in points.getFeatures()][:2])
+    assert "(2 flags)" in button.text() and button.isEnabled()
+    areas.selectByIds([area])
+    assert "(3 flags)" in button.text() and button.isEnabled()
+    points.removeSelection()
+    qgis_app.processEvents()
+    assert "(1 flag)" in button.text() and not button.isEnabled()
+    areas.removeSelection()
+    assert "(0 flags)" in button.text() and not button.isEnabled()
+
+
+def test_the_bulk_button_fixes_the_selected_flags_in_one_undo_step_after_saving_edits(
+    project, zone, labels, panel, qgis_app
+):
+    flags = add_stub_flags(project, panel, labels, 3)
+    done = next(iter(flags))
+    panel.client.ask("mark_reviewed", zone.gpkg, fid=done, reviewed=True, annotator="S")
+    edited = next(
+        f.id()
+        for f in labels.getFeatures()
+        if f["status"] == "kept" and f.id() not in flags.values()
+    )
+    labels.startEditing()
+    labels.changeAttributeValue(edited, labels.fields().indexOf("status"), "modified")
+    project.mapLayer(FLAG_POINTS).selectByIds(list(flags))
+
+    panel.bulk_fix_button.click()
+    qgis_app.processEvents()
+
+    def statuses():
+        return [
+            stored(zone, "SELECT status, annotator FROM labels WHERE fid = ?", row)[0]
+            for row in flags.values()
+        ]
+
+    name = panel.annotator
+    assert statuses() == [("kept", None), ("deleted", name), ("deleted", name)]
+    assert stored(zone, "SELECT status FROM labels WHERE fid = ?", edited) == [
+        ("modified",)
+    ]
+    assert panel.status.kind == KIND_SUCCESS
+    assert panel.status.text == (
+        "Fixed 2 stub flags: 0 roads added, 2 roads deleted. "
+        "1 flag skipped: already reviewed. Z undoes it."
+    )
+    assert panel.state["undo"] == "apply fix on 2 stub flags"
+
+    press_in(panel, qgis_app, Qt.Key.Key_Z)
+    assert statuses() == [("kept", None)] * 3
+
+
+def test_a_batch_that_fixes_nothing_says_why(project, labels, panel, qgis_app):
+    road = long_kept_road(labels)
+    # The road runs far outside both flags.
+    box = QgsGeometry.fromPointXY(road.geometry().asPolyline()[0]).buffer(1, 4)
+    fids = [
+        add_test_flag(
+            project,
+            FLAG_AREAS,
+            box,
+            key=f"test:outside:{n}",
+            flag_type="missing_reference_road",
+            raw_ids=str(road["raw_id"]),
+        )
+        for n in range(2)
+    ]
+    panel.refresh()
+    project.mapLayer(FLAG_POINTS).removeSelection()  # the current flag
+    project.mapLayer(FLAG_AREAS).selectByIds(fids)
+
+    panel.bulk_fix_button.click()
+    qgis_app.processEvents()
+
+    assert panel.status.has_error
+    assert panel.status.text == (
+        "No missing_reference_road flag was fixed. "
+        "2 flags refused: roads run outside the flag area."
+    )
+    assert panel.state["undo"] is None
+
+
+def test_a_selection_of_mixed_flag_types_is_refused(
+    project, zone, labels, panel, qgis_app
+):
+    flags = add_stub_flags(project, panel, labels, 2)
+    points = project.mapLayer(FLAG_POINTS)
+    crossing = next(f.id() for f in points.getFeatures() if f["type"] == "crossing")
+    points.selectByIds([*flags, crossing])
+
+    panel.bulk_fix_button.click()
+    qgis_app.processEvents()
+
+    assert panel.status.has_error
+    assert "stub (2)" in panel.status.text and "crossing (1)" in panel.status.text
+    assert stored(zone, "SELECT count(*) FROM flags WHERE reviewed") == [(0,)]
+
+
+def test_a_acts_on_the_current_flag_only_when_several_are_selected(
+    project, zone, labels, panel, qgis_app
+):
+    flags = add_stub_flags(project, panel, labels, 2)
+    current = panel.state["item"]["fid"]
+    assert current not in flags
+    project.mapLayer(FLAG_POINTS).selectByIds(list(flags))
+
+    press_in(panel, qgis_app, Qt.Key.Key_A)
+
+    assert stored(zone, "SELECT fid FROM flags WHERE reviewed") == [(current,)]

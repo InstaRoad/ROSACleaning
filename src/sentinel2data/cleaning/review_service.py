@@ -108,6 +108,7 @@ class Service:
             active_fid = request["fid"]
         elif op in (
             "state",
+            "bulk_apply_fix",
             "copy_reference",
             "replace_area",
             "reclassify",
@@ -183,6 +184,19 @@ def _dispatch(
             )
             answer["deleted"] = list(deleted)
             action = Action(f"apply fix on #{fid}", review.FLAGS_LAYER, fid)
+        case "bulk_apply_fix":
+            flag_type = request["flag_type"]
+            done = review.bulk_apply_fix(
+                gpkg,
+                request["fids"],
+                flag_type,
+                annotator=request["annotator"],
+                chip_order=chip_order,
+                record=record,
+            )
+            answer |= dataclasses.asdict(done)
+            n = len(done.fixed)
+            action = Action(f"apply fix on {n} {flag_type} flag{'' if n == 1 else 's'}")
         case "reject":
             fid = request["fid"]
             review.reject(gpkg, fid, annotator=request["annotator"], record=record)

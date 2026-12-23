@@ -49,6 +49,10 @@ LAYOUTS = {
 
 RELOAD = "Rebuild the flag list from the zone's GeoPackage."
 UNDO_FIX = "Put back what Apply fix or Reject did on this flag."
+BULK_FIX = (
+    "Apply the fix of every selected flag that can be fixed, in one step that Z "
+    "undoes. Select two or more flags of one type on the map first."
+)
 SNAPPING = "Turn the project's snapping on or off. QGIS's S key does the same."
 GRAPH_PREVIEW = "Show the training graph for the current chip's parent tile (5)."
 ROAD_CATEGORIES = "Show the labels by category over NGI aerial: large and medium bold, small faded (6)."

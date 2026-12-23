@@ -24,6 +24,7 @@ GRAPH_PREVIEW = "Graph preview"
 # Service actions that can change the saved roads in the graph.
 ROAD_WRITES = {
     "apply_fix",
+    "bulk_apply_fix",
     "undo_fix",
     "copy_reference",
     "replace_area",
