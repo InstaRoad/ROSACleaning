@@ -56,7 +56,6 @@ from .status import (
 )
 from .zone import (
     FINAL_PREVIEW_THEME,
-    FLAG_LAYERS,
     LABEL_BASES,
     LABELS,
     REFERENCE,
@@ -1512,10 +1511,7 @@ class ReviewPanel(QDockWidget):
         self._flag_watchers = []
         if zone is None:
             return
-        for layer_id in FLAG_LAYERS:
-            layer = zone.project.mapLayer(layer_id)
-            if layer is None:
-                continue
+        for layer in zone.flag_layers():
 
             def on_change(*_, lyr=layer):
                 if not self._syncing_selection:
@@ -1748,13 +1744,6 @@ class ReviewPanel(QDockWidget):
             return
         self._act_on_flag("undo_fix", item)
 
-    def _flag_layers(self) -> list[QgsVectorLayer]:
-        """The open zone's Flags layers, points and areas."""
-        if self.zone is None:
-            return []
-        layers = [self.zone.project.mapLayer(layer_id) for layer_id in FLAG_LAYERS]
-        return [layer for layer in layers if isinstance(layer, QgsVectorLayer)]
-
     def _build_bulk_confirmation(self, layout: QBoxLayout):
         """Add the box that shows what Apply fix to selected would change,
         until the annotator confirms or cancels. It is part of the panel, not
@@ -1795,7 +1784,7 @@ class ReviewPanel(QDockWidget):
             self._say(str(exc), error=True)
             return
         flags: dict[str, list[int]] = {}
-        for layer in self._flag_layers():
+        for layer in self.zone.flag_layers():
             for flag in layer.selectedFeatures():
                 flags.setdefault(str(flag["type"]), []).append(flag.id())
         if sum(map(len, flags.values())) < 2:
@@ -1856,6 +1845,7 @@ class ReviewPanel(QDockWidget):
             zoom=False,
             fids=sorted(self._bulk_flags[flag_type]),
             flag_type=flag_type,
+            **self._bulk_fix_position(),
         )
 
     def _cancel_bulk_fix(self):
@@ -1884,7 +1874,8 @@ class ReviewPanel(QDockWidget):
     def _render_bulk_fix(self):
         """Show how many flags are selected, and offer the bulk fix for two
         or more."""
-        n = sum(layer.selectedFeatureCount() for layer in self._flag_layers())
+        layers = self.zone.flag_layers() if self.zone else []
+        n = sum(layer.selectedFeatureCount() for layer in layers)
         self.bulk_fix_button.setText(f"Apply fix to selected ({_count(n, 'flag')})")
         self.bulk_fix_button.setEnabled(self.state is not None and n > 1)
 
@@ -1975,8 +1966,6 @@ class ReviewPanel(QDockWidget):
     ) -> bool:
         """Send one queue request and show the state it answers with, zooming
         to the current flag unless ``zoom`` is False."""
-        if op == "bulk_apply_fix":
-            args |= self._bulk_fix_position()
         answer = self._request(op, writes=writes, **args)
         if answer is None:
             self._refresh_graph()

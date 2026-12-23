@@ -106,12 +106,13 @@ class Service:
             moved = _at_flag(snap, flag)
         elif op == "bulk_apply_fix" and request.get("current_fid") is not None:
             active_fid = request["current_fid"]
-            moved = _after_bulk_fix(
-                gpkg,
-                active_fid,
-                go_on=not (request.get("stay") or answer["refused"]),
-                **listed,
-            )
+            if answer["fixed"]:  # else nothing was written, the position included
+                moved = _after_bulk_fix(
+                    gpkg,
+                    active_fid,
+                    go_on=not (request.get("stay") or answer["refused"]),
+                    **listed,
+                )
         elif op == "select_found_flag":
             active_fid = request["fid"]
         elif op in (

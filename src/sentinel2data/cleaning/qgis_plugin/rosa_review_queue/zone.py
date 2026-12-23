@@ -547,13 +547,16 @@ class Zone:
 
     def select_flags(self, fids: list[int]):
         """Select exactly the flags ``fids`` on the flags layers."""
-        for layer_id in FLAG_LAYERS:
-            layer = self.project.mapLayer(layer_id)
-            if isinstance(layer, QgsVectorLayer):
-                # selectByIds takes any fid, so ask the layer whether it shows
-                # it: each flags layer shows one geometry type of the table.
-                request = QgsFeatureRequest().setFilterFids(fids).setNoAttributes()
-                layer.selectByIds([f.id() for f in layer.getFeatures(request)])
+        for layer in self.flag_layers():
+            # selectByIds takes any fid, so ask the layer whether it shows
+            # it: each flags layer shows one geometry type of the table.
+            request = QgsFeatureRequest().setFilterFids(fids).setNoAttributes()
+            layer.selectByIds([f.id() for f in layer.getFeatures(request)])
+
+    def flag_layers(self) -> list[QgsVectorLayer]:
+        """The project's Flags layers, points and areas."""
+        layers = [self.project.mapLayer(layer_id) for layer_id in FLAG_LAYERS]
+        return [layer for layer in layers if isinstance(layer, QgsVectorLayer)]
 
     def flags_layer(self, item: dict | None) -> QgsVectorLayer | None:
         """The flags layer that shows the flag ``item``, or the point flags

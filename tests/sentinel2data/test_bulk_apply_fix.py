@@ -339,6 +339,17 @@ def test_a_batch_that_fixes_nothing_writes_nothing_and_adds_no_undo_step(zone):
     assert zone.read_bytes() == before
 
 
+def test_a_batch_that_fixes_nothing_leaves_the_stored_flag_position(zone):
+    crossing = flag_of_type(zone, "crossing").fid
+    current = ask(zone, "state")["state"]["item"]["fid"]
+    before = zone.read_bytes()
+
+    answer = bulk(zone, [crossing], "crossing", current_fid=current)
+
+    assert answer["state"]["item"]["fid"] == current
+    assert zone.read_bytes() == before
+
+
 def test_undo_fix_takes_one_flag_of_a_batch_back_and_leaves_the_others_fixed(zone):
     fids, rows = stubs_on(zone, 3)
     bulk(zone, fids, "stub")
