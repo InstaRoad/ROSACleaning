@@ -104,7 +104,8 @@ A proposal is a flag whose `proposal_fid` points at a `status = proposed` row in
 - **Two flags can delete the same road.** Except in the duplicate check, each flag is judged on the labels as they were before the batch. Both flags are fixed and both log the deletion, and the answer counts the road once.
 - **The zone is read once.** The core reads the flags, logs and labels for the whole batch under the write lock. An error, including `FlagChangedSinceRead`, writes nothing.
 - **Undo fix works on one flag of a batch,** because each flag has its own log rows.
-- **The flag position stays.** A batch that fixes nothing writes nothing.
+- **The core leaves the flag position alone.** A batch that fixes nothing changes no flag, label or log.
+- **The service then sets the position.** The request names the panel's current flag as `current_fid`. When no flag was refused, the request has no `stay` and that flag is reviewed, `go_past` moves to the next unreviewed flag. Otherwise the service stores the current flag, even one a filter leaves out.
 
 ## Filters and hidden detectors
 

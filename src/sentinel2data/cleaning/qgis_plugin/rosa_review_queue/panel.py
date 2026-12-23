@@ -1872,6 +1872,15 @@ class ReviewPanel(QDockWidget):
         self.bulk_confirm.hide()
         self._highlight_current_fix()
 
+    def _bulk_fix_position(self) -> dict:
+        """What the service needs to choose the flag to show after a batch:
+        the current flag, and whether to stay on it."""
+        item = self.state["item"] if self.state else None
+        return {
+            "current_fid": item["fid"] if item else None,
+            "stay": not self.next_flag_after_action.isChecked(),
+        }
+
     def _render_bulk_fix(self):
         """Show how many flags are selected, and offer the bulk fix for two
         or more."""
@@ -1966,6 +1975,8 @@ class ReviewPanel(QDockWidget):
     ) -> bool:
         """Send one queue request and show the state it answers with, zooming
         to the current flag unless ``zoom`` is False."""
+        if op == "bulk_apply_fix":
+            args |= self._bulk_fix_position()
         answer = self._request(op, writes=writes, **args)
         if answer is None:
             self._refresh_graph()
@@ -2024,6 +2035,10 @@ class ReviewPanel(QDockWidget):
         else:
             self._say("")
         self._show(zoom, focus)
+        if op == "bulk_apply_fix" and answer["refused"] and self.zone is not None:
+            # Left selected in place of the current flag, to handle by hand.
+            with self._ignoring_flag_selection():
+                self.zone.select_flags([flag["fid"] for flag in answer["refused"]])
         self._refresh_graph()
         return True
 

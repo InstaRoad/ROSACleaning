@@ -534,26 +534,26 @@ class Zone:
         leaving which layers show to the annotator. When ``roads`` is given,
         select those fids in Labels so the attribute table and road tools
         point at them. With ``zoom`` False the map stays where it is."""
-        for layer_id in FLAG_LAYERS:
-            layer = self.project.mapLayer(layer_id)
-            if isinstance(layer, QgsVectorLayer):
-                layer.removeSelection()
+        self.select_flags([] if item is None else [item["fid"]])
         if roads is not None:
             labels = self.project.mapLayer(LABELS)
             if isinstance(labels, QgsVectorLayer):
                 labels.selectByIds(list(roads))
         if item is None:
             return
+        if zoom:
+            canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
+        canvas.refresh()
+
+    def select_flags(self, fids: list[int]):
+        """Select exactly the flags ``fids`` on the flags layers."""
         for layer_id in FLAG_LAYERS:
             layer = self.project.mapLayer(layer_id)
             if isinstance(layer, QgsVectorLayer):
                 # selectByIds takes any fid, so ask the layer whether it shows
                 # it: each flags layer shows one geometry type of the table.
-                request = QgsFeatureRequest(item["fid"]).setNoAttributes()
+                request = QgsFeatureRequest().setFilterFids(fids).setNoAttributes()
                 layer.selectByIds([f.id() for f in layer.getFeatures(request)])
-        if zoom:
-            canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
-        canvas.refresh()
 
     def flags_layer(self, item: dict | None) -> QgsVectorLayer | None:
         """The flags layer that shows the flag ``item``, or the point flags

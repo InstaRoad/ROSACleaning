@@ -200,6 +200,11 @@ The confirmation says how many flags will be fixed, how many roads will be added
 
 Both kinds stay as they were, and so do the selected flags of other types. The flag list's filters don't matter, only what you selected. `Z` takes the whole batch back, and **Undo fix** takes back one flag of it.
 
+After the batch the map stays where it is:
+
+- **Some flags were refused.** Exactly those flags stay selected, and the panel stays on its current flag. Click a refused flag on the map to make it current and handle it. Do this before you use another panel action, because that puts the selection back on the current flag.
+- **None were refused.** If the panel's current flag is now reviewed, the panel moves to the next unreviewed flag. It stays where it is if the current flag is still unreviewed, or if **Go to next flag after an action** is off.
+
 ### Right-click menu
 
 With **Labels** or any other layer active, right-click a flag, a reference road or a chip on the map. The menu lists every flag drawn on the map within QGIS's Identify search radius, the reference road closest to the cursor, and the chip under the cursor.
