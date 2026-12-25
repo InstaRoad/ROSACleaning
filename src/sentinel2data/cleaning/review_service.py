@@ -104,10 +104,20 @@ class Service:
                     gpkg, action.layer, action.fid, snap=snap, **listed
                 )
             moved = _at_flag(snap, flag)
+        elif op == "bulk_apply_fix" and request.get("current_fid") is not None:
+            active_fid = request["current_fid"]
+            if answer["fixed"]:  # else nothing was written, the position included
+                moved = _after_bulk_fix(
+                    gpkg,
+                    active_fid,
+                    go_on=not (request.get("stay") or answer["refused"]),
+                    **listed,
+                )
         elif op == "select_found_flag":
             active_fid = request["fid"]
         elif op in (
             "state",
+            "preview_bulk_fix",
             "copy_reference",
             "replace_area",
             "reclassify",
@@ -183,6 +193,24 @@ def _dispatch(
             )
             answer["deleted"] = list(deleted)
             action = Action(f"apply fix on #{fid}", review.FLAGS_LAYER, fid)
+        case "preview_bulk_fix":
+            planned = review.preview_bulk_fix(
+                gpkg, request["fids"], request["flag_type"], chip_order=chip_order
+            )
+            answer |= dataclasses.asdict(planned)
+        case "bulk_apply_fix":
+            flag_type = request["flag_type"]
+            done = review.bulk_apply_fix(
+                gpkg,
+                request["fids"],
+                flag_type,
+                annotator=request["annotator"],
+                chip_order=chip_order,
+                record=record,
+            )
+            answer |= dataclasses.asdict(done)
+            n = len(done.fixed)
+            action = Action(f"apply fix on {n} {flag_type} flag{'' if n == 1 else 's'}")
         case "reject":
             fid = request["fid"]
             review.reject(gpkg, fid, annotator=request["annotator"], record=record)
@@ -306,6 +334,21 @@ def _dispatch(
         case op:
             raise ValueError(f"unknown op {op!r}")
     return answer, action, moved
+
+
+def _after_bulk_fix(
+    gpkg, fid: int, *, go_on: bool, queue_filter, chip_order
+) -> review.Snapshot:
+    """The zone's state after a bulk fix sent with ``fid`` as the panel's
+    current flag. With ``go_on``, move past that flag if it is reviewed.
+    Otherwise stay on it, even when a filter leaves it out."""
+    listed = {"queue_filter": queue_filter, "chip_order": chip_order}
+    snap = review.snapshot(gpkg, chip_order=chip_order)
+    if go_on and any(i.fid == fid and i.done for i in snap.items):
+        flag = review.go_past(gpkg, review.FLAGS_LAYER, fid, snap=snap, **listed)
+    else:
+        flag = review.select_flag(gpkg, fid, include_filtered=True, snap=snap, **listed)
+    return _at_flag(snap, flag)
 
 
 def _on_flag(snap: review.Snapshot, flag: review.FlagItem | None) -> review.Snapshot:

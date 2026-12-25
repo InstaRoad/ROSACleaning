@@ -534,26 +534,40 @@ class Zone:
         leaving which layers show to the annotator. When ``roads`` is given,
         select those fids in Labels so the attribute table and road tools
         point at them. With ``zoom`` False the map stays where it is."""
-        for layer_id in FLAG_LAYERS:
-            layer = self.project.mapLayer(layer_id)
-            if isinstance(layer, QgsVectorLayer):
-                layer.removeSelection()
+        self.select_flags([] if item is None else [item["fid"]])
         if roads is not None:
             labels = self.project.mapLayer(LABELS)
             if isinstance(labels, QgsVectorLayer):
                 labels.selectByIds(list(roads))
         if item is None:
             return
-        for layer_id in FLAG_LAYERS:
-            layer = self.project.mapLayer(layer_id)
-            if isinstance(layer, QgsVectorLayer):
-                # selectByIds takes any fid, so ask the layer whether it shows
-                # it: each flags layer shows one geometry type of the table.
-                request = QgsFeatureRequest(item["fid"]).setNoAttributes()
-                layer.selectByIds([f.id() for f in layer.getFeatures(request)])
         if zoom:
             canvas.setExtent(self._on_canvas(canvas, QgsRectangle(*item["extent"])))
         canvas.refresh()
+
+    def select_flags(self, fids: list[int]):
+        """Select exactly the flags ``fids`` on the flags layers."""
+        for layer in self.flag_layers():
+            # selectByIds takes any fid, so ask the layer whether it shows
+            # it: each flags layer shows one geometry type of the table.
+            request = QgsFeatureRequest().setFilterFids(fids).setNoAttributes()
+            layer.selectByIds([f.id() for f in layer.getFeatures(request)])
+
+    def flag_layers(self) -> list[QgsVectorLayer]:
+        """The project's Flags layers, points and areas."""
+        layers = [self.project.mapLayer(layer_id) for layer_id in FLAG_LAYERS]
+        return [layer for layer in layers if isinstance(layer, QgsVectorLayer)]
+
+    def flags_layer(self, item: dict | None) -> QgsVectorLayer | None:
+        """The flags layer that shows the flag ``item``, or the point flags
+        layer when there is no flag. None when the project has lost it."""
+        points, areas = (self.project.mapLayer(lid) for lid in FLAG_LAYERS)
+        layer = points
+        if item is not None and isinstance(areas, QgsVectorLayer):
+            request = QgsFeatureRequest(item["fid"]).setNoAttributes()
+            if any(True for _ in areas.getFeatures(request)):
+                layer = areas
+        return layer if isinstance(layer, QgsVectorLayer) else None
 
     def show_chip(self, canvas, chip: dict | None, zoom: bool = True):
         """Outline ``chip`` in yellow on the Chips layer, and zoom ``canvas``

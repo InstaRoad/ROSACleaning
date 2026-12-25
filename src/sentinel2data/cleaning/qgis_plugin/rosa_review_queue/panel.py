@@ -56,7 +56,6 @@ from .status import (
 )
 from .zone import (
     FINAL_PREVIEW_THEME,
-    FLAG_LAYERS,
     LABEL_BASES,
     LABELS,
     REFERENCE,
@@ -214,7 +213,11 @@ SECTION_HELP = {
         "the map, highlighted in cyan. Apply fix (A) accepts a proposal or "
         "deletes the flag's named roads, Reject (X) removes a proposal, Mark "
         "reviewed (V) toggles reviewed without changing roads, and Undo fix "
-        "puts back a flag's earlier fix or rejection."
+        "puts back a flag's earlier fix or rejection. Select flags starts "
+        "QGIS's Select tool on the current flag's layer, so a drag on the map "
+        "selects flags and not roads. Apply fix to selected "
+        "shows what fixing every flag of one type selected on the map changes, "
+        "with the roads in cyan. Confirm to write it, and Z undoes it all."
     ),
     "Selected roads": (
         "Shows details for the roads currently selected on Labels and edits "
@@ -286,6 +289,8 @@ class ReviewPanel(QDockWidget):
         self._tool_before_box = None
         self._flag_watchers: list = []
         self._syncing_selection = 0
+        # The flags the open bulk fix confirmation is about: flag type -> fids.
+        self._bulk_flags: dict[str, list[int]] = {}
         self._layer_tree_root = None
         self._syncing_overlays = 0
         self._saving_hand_edits = 0
@@ -442,7 +447,16 @@ class ReviewPanel(QDockWidget):
         self.undo_fix_button = QPushButton("Undo fix")
         self.undo_fix_button.clicked.connect(lambda _=False: self.undo_fix())
         flag_actions.addWidget(self.undo_fix_button, 1, 1)
+        self.select_flags_button = QPushButton("Select flags")
+        self.select_flags_button.clicked.connect(lambda _=False: self.select_flags())
+        flag_actions.addWidget(self.select_flags_button, 2, 0, 1, 2)
         flag_box.addLayout(flag_actions)
+        # Acts on the flags selected on the map, not on the current flag. No
+        # key, so one keypress never changes many roads.
+        self.bulk_fix_button = QPushButton()
+        self.bulk_fix_button.clicked.connect(lambda _=False: self.bulk_apply_fix())
+        flag_box.addWidget(self.bulk_fix_button)
+        self._build_bulk_confirmation(flag_box)
 
         # Selected roads: details of selected Labels rows, plus road tools.
         road_box = self._section(layout, "Selected roads")
@@ -657,6 +671,8 @@ class ReviewPanel(QDockWidget):
             (self.view_buttons[ROAD_CATEGORIES_THEME], hints.ROAD_CATEGORIES),
             (self.reload_button, hints.RELOAD),
             (self.undo_fix_button, hints.UNDO_FIX),
+            (self.select_flags_button, hints.SELECT_FLAGS),
+            (self.bulk_fix_button, hints.BULK_FIX),
             (self.snapping, hints.SNAPPING),
             (self.load_list, hints.LOAD_LIST),
             (self.clear_list, hints.CLEAR_LIST),
@@ -1002,6 +1018,7 @@ class ReviewPanel(QDockWidget):
         same_zone = (
             self.zone is not None and zone is not None and zone.root == self.zone.root
         )
+        self._close_bulk_confirmation()
         if self.zone is not None:
             self.zone.clear_highlights()
             if not same_zone:
@@ -1460,6 +1477,18 @@ class ReviewPanel(QDockWidget):
             "Never trace the reference roads; copy them with O instead."
         )
 
+    def select_flags(self):
+        """Start QGIS's Select tool on the flags layer that shows the current
+        flag, so a drag on the map selects flags and not roads."""
+        if self.iface is None or self.zone is None:
+            return
+        layer = self.zone.flags_layer(self.state["item"] if self.state else None)
+        if layer is None:
+            return
+        self.iface.setActiveLayer(layer)
+        self.iface.actionSelect().trigger()
+        self._say(f"Drag over flags on the map to select them on {layer.name()}.")
+
     @contextmanager
     def _ignoring_flag_selection(self):
         """Suppress selection-following while the plugin itself updates
@@ -1471,24 +1500,27 @@ class ReviewPanel(QDockWidget):
             self._syncing_selection -= 1
 
     def _watch_flags(self, zone: Zone | None):
-        """Follow single-flag selections on the Flags layers."""
+        """Follow single-flag selections on the Flags layers, count the flags
+        selected, and close the bulk fix confirmation when flags are edited."""
         for layer, slot in self._flag_watchers:
             try:
                 layer.selectionChanged.disconnect(slot)
+                layer.layerModified.disconnect(self._close_bulk_confirmation)
             except (TypeError, RuntimeError):  # gone with the old project
                 pass
         self._flag_watchers = []
         if zone is None:
             return
-        for layer_id in FLAG_LAYERS:
-            layer = zone.project.mapLayer(layer_id)
-            if layer is None:
-                continue
+        for layer in zone.flag_layers():
 
             def on_change(*_, lyr=layer):
+                if not self._syncing_selection:
+                    self._close_bulk_confirmation()
+                self._render_bulk_fix()
                 self._flag_selection_changed(lyr)
 
             layer.selectionChanged.connect(on_change)
+            layer.layerModified.connect(self._close_bulk_confirmation)
             self._flag_watchers.append((layer, on_change))
 
     def _flag_selection_changed(self, changed_layer):
@@ -1554,6 +1586,8 @@ class ReviewPanel(QDockWidget):
             (labels.attributeValueChanged, self._render_selected_roads),
             (labels.afterRollBack, self._render_selected_roads),
             (labels.afterCommitChanges, self._labels_committed),
+            # An edit can change what the bulk fix would do.
+            (labels.layerModified, self._close_bulk_confirmation),
         )
 
     def _labels_committed(self):
@@ -1710,6 +1744,141 @@ class ReviewPanel(QDockWidget):
             return
         self._act_on_flag("undo_fix", item)
 
+    def _build_bulk_confirmation(self, layout: QBoxLayout):
+        """Add the box that shows what Apply fix to selected would change,
+        until the annotator confirms or cancels. It is part of the panel, not
+        a dialog, so the map stays free to pan and zoom."""
+        self.bulk_confirm = QFrame()
+        self.bulk_confirm.setFrameShape(QFrame.Shape.StyledPanel)
+        box = QVBoxLayout(self.bulk_confirm)
+        self.bulk_type = SafeComboBox()
+        self.bulk_type.setToolTip(hints.BULK_TYPE)
+        self.bulk_type.currentIndexChanged.connect(lambda _: self._preview_bulk_fix())
+        box.addWidget(self.bulk_type)
+        self.bulk_confirm_text = _value_label()
+        box.addWidget(self.bulk_confirm_text)
+        buttons = QHBoxLayout()
+        self.bulk_confirm_button = QPushButton()
+        self.bulk_confirm_button.clicked.connect(
+            lambda _=False: self._confirm_bulk_fix()
+        )
+        self.bulk_cancel_button = QPushButton("Cancel")
+        self.bulk_cancel_button.clicked.connect(lambda _=False: self._cancel_bulk_fix())
+        buttons.addWidget(self.bulk_confirm_button)
+        buttons.addWidget(self.bulk_cancel_button)
+        box.addLayout(buttons)
+        self.bulk_confirm.hide()
+        layout.addWidget(self.bulk_confirm)
+
+    def bulk_apply_fix(self):
+        """Show what fixing the flags selected on the Flags layers changes, one
+        flag type at a time, and write nothing until the annotator confirms."""
+        if self.zone is None or self.state is None:
+            return
+        self._close_bulk_confirmation()
+        # Saved first, so the preview sees them. Nothing is written after, so
+        # the layers need no reload, which would drop the flag selection.
+        try:
+            self.zone.save_hand_edits()
+        except HandEditsNotSaved as exc:
+            self._say(str(exc), error=True)
+            return
+        flags: dict[str, list[int]] = {}
+        for layer in self.zone.flag_layers():
+            for flag in layer.selectedFeatures():
+                flags.setdefault(str(flag["type"]), []).append(flag.id())
+        if sum(map(len, flags.values())) < 2:
+            return
+        types = sorted(flags, key=lambda t: (-len(flags[t]), t))
+        item = self.state["item"]
+        current = item["type"] if item is not None else None
+        self._bulk_flags = flags
+        self.bulk_type.blockSignals(True)
+        self.bulk_type.clear()
+        for flag_type in types:
+            self.bulk_type.addItem(f"{flag_type} ({len(flags[flag_type])})", flag_type)
+        self.bulk_type.setCurrentIndex(types.index(current) if current in flags else 0)
+        self.bulk_type.blockSignals(False)
+        self.bulk_type.setVisible(len(types) > 1)
+        self._preview_bulk_fix()
+
+    def _preview_bulk_fix(self):
+        """Load the picked flag type's preview into the confirmation, and
+        highlight every road it adds or deletes."""
+        flag_type = self.bulk_type.currentData()
+        answer = self._request(
+            "preview_bulk_fix",
+            fids=sorted(self._bulk_flags[flag_type]),
+            flag_type=flag_type,
+        )
+        if answer is None:
+            self._close_bulk_confirmation()
+            return
+        assert self.zone is not None
+        self.state = answer["state"]
+        self._say("")
+        self._render()
+        fixed = len(answer["fixed"])
+        summary = (
+            f"{_count(fixed, f'{flag_type} flag')} will be fixed: {_road_counts(answer)}."
+            if fixed
+            else f"No {flag_type} flag can be fixed."
+        )
+        self.bulk_confirm_text.setText("\n".join([summary, *_left_out(answer)]))
+        self.bulk_confirm_button.setText(f"Fix {_count(fixed, 'flag')}")
+        self.bulk_confirm_button.setEnabled(fixed > 0)
+        self.zone.highlight_fix(self.canvas, answer["added"] + answer["deleted"])
+        self.bulk_confirm.show()
+        # Once the panel has made room for it.
+        QTimer.singleShot(0, self._scroll_to_bulk_confirmation)
+
+    def _scroll_to_bulk_confirmation(self):
+        if self.bulk_confirm.isVisible():
+            self.scroll_area.ensureWidgetVisible(self.bulk_confirm)
+
+    def _confirm_bulk_fix(self):
+        """Apply the fixes the confirmation shows, in one undo step."""
+        flag_type = self.bulk_type.currentData()
+        self._send(
+            "bulk_apply_fix",
+            writes=True,
+            zoom=False,
+            fids=sorted(self._bulk_flags[flag_type]),
+            flag_type=flag_type,
+            **self._bulk_fix_position(),
+        )
+
+    def _cancel_bulk_fix(self):
+        self._close_bulk_confirmation()
+        self._say("Cancelled. No flag was fixed.")
+        self.body.setFocus()
+
+    def _close_bulk_confirmation(self):
+        """Close the bulk fix confirmation, if open, and put back the current
+        flag's highlight."""
+        if not self._bulk_flags:
+            return
+        self._bulk_flags = {}
+        self.bulk_confirm.hide()
+        self._highlight_current_fix()
+
+    def _bulk_fix_position(self) -> dict:
+        """What the service needs to choose the flag to show after a batch:
+        the current flag, and whether to stay on it."""
+        item = self.state["item"] if self.state else None
+        return {
+            "current_fid": item["fid"] if item else None,
+            "stay": not self.next_flag_after_action.isChecked(),
+        }
+
+    def _render_bulk_fix(self):
+        """Show how many flags are selected, and offer the bulk fix for two
+        or more."""
+        layers = self.zone.flag_layers() if self.zone else []
+        n = sum(layer.selectedFeatureCount() for layer in layers)
+        self.bulk_fix_button.setText(f"Apply fix to selected ({_count(n, 'flag')})")
+        self.bulk_fix_button.setEnabled(self.state is not None and n > 1)
+
     def history(self, op: str):
         """Undo the panel's last write, or redo the last one undone."""
         if self.zone is None or self.state is None:
@@ -1738,7 +1907,10 @@ class ReviewPanel(QDockWidget):
     def _request(self, op: str, writes: bool = False, **args) -> dict | None:
         """Send one request to the review service; return the answer or None
         when refused or failed. A write saves open edits first and reloads
-        the zone's layers after."""
+        the zone's layers after. Any request but its own preview closes the
+        bulk fix confirmation."""
+        if op != "preview_bulk_fix":
+            self._close_bulk_confirmation()
         if self.zone is None:
             return None
         if writes:
@@ -1810,6 +1982,11 @@ class ReviewPanel(QDockWidget):
                 if op == "previous_flag"
                 else "That is the list's last flag."
             )
+        elif op == "bulk_apply_fix":
+            fixed = bool(answer["fixed"])
+            self._say(
+                _bulk_fix_text(answer, args["flag_type"]), error=not fixed, done=fixed
+            )
         elif op == "replace_area":
             self._say(_replaced_text(answer), done=True)
         elif op in DONE:
@@ -1847,6 +2024,10 @@ class ReviewPanel(QDockWidget):
         else:
             self._say("")
         self._show(zoom, focus)
+        if op == "bulk_apply_fix" and answer["refused"] and self.zone is not None:
+            # Left selected in place of the current flag, to handle by hand.
+            with self._ignoring_flag_selection():
+                self.zone.select_flags([flag["fid"] for flag in answer["refused"]])
         self._refresh_graph()
         return True
 
@@ -1876,8 +2057,14 @@ class ReviewPanel(QDockWidget):
         with self._ignoring_flag_selection():
             zone.show(self.canvas, item, zoom, roads=roads)
         self._shown_flag = fid
-        fix = state.get("fix")
-        zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
+        self._highlight_current_fix()
+
+    def _highlight_current_fix(self):
+        """Highlight the roads the current flag's fix changes."""
+        if self.zone is None:
+            return
+        fix = self.state.get("fix") if self.state else None
+        self.zone.highlight_fix(self.canvas, fix["labels"] if fix else [])
 
     def _render(self):
         state = self.state
@@ -1904,6 +2091,10 @@ class ReviewPanel(QDockWidget):
             )
             button.setToolTip(f"{op.capitalize()} the panel's last write ({key})")
             button.setEnabled(name is not None)
+        self.select_flags_button.setEnabled(
+            self.zone is not None and self.iface is not None
+        )
+        self._render_bulk_fix()
         self._render_chip()
         self._render_categories()
         self._render_jump(state)
@@ -2296,6 +2487,41 @@ def _entry_text(n: int, entry: list) -> str:
     _, name, _, reviewed, chip = entry
     text = f"{n + 1}. {name}" + (f", chip {chip}" if chip is not None else "")
     return text + (f" {REVIEWED_MARK}" if reviewed else "")
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+def _road_counts(answer: dict) -> str:
+    """How many roads a bulk Apply fix, or its preview, adds and deletes."""
+    return (
+        f"{_count(len(answer['added']), 'road')} added, "
+        f"{_count(len(answer['deleted']), 'road')} deleted"
+    )
+
+
+def _left_out(answer: dict) -> list[str]:
+    """One sentence each for the flags a bulk Apply fix, or its preview, skips
+    and refuses, with the reasons."""
+    return [
+        f"{_count(len(left), 'flag')} {what}: "
+        f"{_tally(flag['reason'] for flag in left)}."
+        for what in ("skipped", "refused")
+        if (left := answer[what])
+    ]
+
+
+def _bulk_fix_text(answer: dict, flag_type: str) -> str:
+    """The status bar's report of what a bulk Apply fix did, and why it left
+    flags out."""
+    fixed = len(answer["fixed"])
+    done = (
+        f"Fixed {_count(fixed, f'{flag_type} flag')}: {_road_counts(answer)}."
+        if fixed
+        else f"No {flag_type} flag was fixed."
+    )
+    return " ".join([done, *_left_out(answer), *(["Z undoes it."] if fixed else [])])
 
 
 def _ids(fids) -> str:

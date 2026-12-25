@@ -82,6 +82,8 @@ class NoRoadDrawn(Exception):
     """Apply fix on an ``additional_reference_road`` flag with no road drawn
     inside it."""
 
+    reason = "no road drawn inside the flag area"
+
     def __init__(self, fid):
         self.fid = fid
         super().__init__(
@@ -95,6 +97,8 @@ class NoRoadDrawn(Exception):
 class NothingToDelete(Exception):
     """Apply fix on a deleting flag whose label rows can't be deleted from the
     queue."""
+
+    reason = "roads run outside the flag area"
 
     def __init__(self, fid, raw_ids):
         self.fid, self.raw_ids = fid, raw_ids
@@ -965,24 +969,215 @@ def apply_fix(
             _mark(con, flag, True, annotator)
             _clear_position(con)
         return ()
-    proposal = _proposal_of(flag)
-    if flag["type"] == "additional_reference_road" and proposal is None:
-        _check_road_drawn(gpkg, flag)
-    deletes = flag["type"] in DELETING_FLAG_TYPES
-    deleted = _rows_to_delete(gpkg, flag, held=True) if deletes else []
+    with closing(sqlite3.connect(gpkg)) as con:
+        rows = _fix_rows(flag, _read_fix_inputs(con, [flag]))
     with _writing(gpkg, record=record) as con:
-        _mark(con, flag, True, annotator)
         _clear_position(con)
-        deleted = [
-            row
-            for row in deleted
-            if _delete_row(con, fid, row, flag["type"], annotator)
-        ]
-        if proposal is not None:
-            if fid in rejected:
-                proposals.undo(con, fid, flag["type"])
-            proposals.accept(con, fid, proposal, annotator, flag["type"])
+        deleted = _write_fix(con, flag, rows, annotator, rejected=fid in rejected)
     return tuple(deleted)
+
+
+def _write_fix(
+    con, flag, rows: "list[_NamedRow]", annotator: str, *, rejected: bool
+) -> list[int]:
+    """Mark ``flag`` reviewed and change the labels its Apply fix changes:
+    delete ``rows`` (see ``_fix_rows``) and accept its proposal, first undoing
+    a Reject when it was ``rejected``. Returns the labels fids it deleted. The
+    review tables must exist."""
+    fid = int(flag.name)
+    _mark(con, flag, True, annotator)
+    deleted = [
+        row.fid
+        for row in rows
+        if _delete_row(con, fid, row.fid, flag["type"], annotator)
+    ]
+    proposal = _proposal_of(flag)
+    if proposal is not None:
+        if rejected:
+            proposals.undo(con, fid, flag["type"])
+        proposals.accept(con, fid, proposal, annotator, flag["type"])
+    return deleted
+
+
+# Why bulk Apply fix leaves a flag out. The panel shows these with a count.
+# Skipped: the flag needs no fix, or Apply fix would change no road.
+ALREADY_REVIEWED = "already reviewed"
+HIDDEN_DETECTOR = "from a hidden detector"
+FIX_APPLIED = "fix already applied"
+PROPOSAL_REJECTED = "proposal already rejected"
+PROPOSAL_CHANGED = "proposed road already changed"
+ROADS_DELETED = "roads already deleted"
+ROAD_DRAWN = "road already drawn by hand"
+NO_FIX = "no fix to apply"
+# Refused, besides ``NothingToDelete.reason`` and ``NoRoadDrawn.reason``.
+KEPT_ROAD_GONE = "the road to keep is no longer a road"
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """A flag bulk Apply fix leaves as it is, and why."""
+
+    fid: int
+    reason: str
+
+
+@dataclass(frozen=True)
+class BulkFix:
+    """What bulk Apply fix does to its flags, each in flag list order, and the
+    labels fids it adds and deletes, each once."""
+
+    fixed: tuple[int, ...]
+    added: tuple[int, ...]
+    deleted: tuple[int, ...]
+    skipped: tuple[LeftOut, ...]
+    refused: tuple[LeftOut, ...]
+
+
+@dataclass(frozen=True)
+class _BulkPlan:
+    """A ``BulkFix`` with what the write needs: the flags by fid, and each
+    fixed flag's rows (see ``_fix_rows``)."""
+
+    result: BulkFix
+    flags: pd.DataFrame
+    rows: "dict[int, list[_NamedRow]]"
+
+
+def bulk_apply_fix(
+    gpkg,
+    fids,
+    flag_type: str,
+    *,
+    annotator: str,
+    chip_order: str = DEFAULT_CHIP_ORDER,
+    record: review_history.Recording | None = None,
+) -> BulkFix:
+    """Apply the fix of each flag of ``fids``, all of ``flag_type``, that can
+    be fixed, in one write, and mark those flags reviewed with the annotator.
+    ``_sort_flags`` says which are fixed, skipped and refused; the last two
+    stay as they are. A batch that fixes nothing writes nothing. The review
+    position stays where it was."""
+    annotator = _checked_annotator(annotator)
+    with _writing(gpkg, record=record) as con:
+        # The write lock keeps these reads consistent across connections.
+        plan = _plan_bulk_fix(gpkg, con, fids, flag_type, chip_order)
+        if plan.rows:
+            ensure_review_tables(con)
+        for fid, rows in plan.rows.items():
+            _write_fix(con, plan.flags.loc[fid], rows, annotator, rejected=False)
+    return plan.result
+
+
+def preview_bulk_fix(
+    gpkg, fids, flag_type: str, *, chip_order: str = DEFAULT_CHIP_ORDER
+) -> BulkFix:
+    """What ``bulk_apply_fix`` would do to the zone as it is now, from the same
+    plan. Reads only."""
+    with closing(sqlite3.connect(gpkg)) as con:
+        return _plan_bulk_fix(gpkg, con, fids, flag_type, chip_order).result
+
+
+def _plan_bulk_fix(gpkg, con, fids, flag_type: str, chip_order: str) -> _BulkPlan:
+    """Read what the flags ``fids`` need, once for all of them, and sort them.
+    Reads only. Refuses a fid that is no flag and one of another type."""
+    wanted = {int(f) for f in fids}
+    if not wanted:
+        raise ValueError("Select at least one flag to fix.")
+    flags = _read_flags(gpkg)
+    snap = _snapshot(gpkg, flags, chip_order)
+    items = [i for i in snap.items if i.fid in wanted]
+    if missing := wanted - {i.fid for i in items}:
+        raise ValueError(f"{gpkg} has no flag with fid {_listed(missing)}")
+    if other := {i.fid for i in items if i.type != flag_type}:
+        raise ValueError(
+            f"Bulk Apply fix takes one flag type: flag {_listed(other)} is not "
+            f"{flag_type}. Nothing was written."
+        )
+    inputs = _read_fix_inputs(con, [flags.loc[i.fid] for i in items])
+    result, rows = _sort_flags(items, flags, snap.hidden, inputs)
+    return _BulkPlan(result, flags, rows)
+
+
+def _sort_flags(
+    items: list[FlagItem], flags, hidden: frozenset[str], inputs: "_FixInputs"
+) -> "tuple[BulkFix, dict[int, list[_NamedRow]]]":
+    """Sort a batch's flags, given in flag list order, into fixed, skipped and
+    refused. Also returns each fixed flag's rows (see ``_fix_rows``). Reads
+    and writes nothing.
+
+    A flag is judged on the labels as they were before the batch, so two flags
+    that delete the same road are both fixed. The one exception is the road a
+    ``duplicate`` keeps: it must still be a road after the deletions of the
+    flags before it, so a batch never deletes both copies."""
+    rows: dict[int, list[_NamedRow]] = {}
+    added: list[int] = []
+    deleted: set[int] = set()
+    skipped, refused = [], []
+    for item in items:
+        if reason := _needs_no_fix(item, hidden):
+            skipped.append(LeftOut(item.fid, reason))
+            continue
+        flag = flags.loc[item.fid]
+        try:
+            named = _fix_rows(flag, inputs)
+        except (NoRoadDrawn, NothingToDelete) as exc:
+            refused.append(LeftOut(item.fid, exc.reason))
+            continue
+        deletes = {row.fid for row in named if row.is_road}
+        proposal = _proposal_of(flag)
+        accepts = (
+            proposal is not None
+            and proposal not in added
+            and inputs.proposal_status.get(proposal) == "proposed"
+        )
+        if not deletes and not accepts:
+            skipped.append(LeftOut(item.fid, _no_road_changed(item)))
+            continue
+        if item.type == "duplicate" and not (
+            _kept_road_rows(flag, inputs) - deletes - deleted
+        ):
+            refused.append(LeftOut(item.fid, KEPT_ROAD_GONE))
+            continue
+        rows[item.fid] = named
+        deleted |= deletes
+        if proposal is not None and accepts:
+            added.append(proposal)
+    result = BulkFix(
+        fixed=tuple(rows),
+        added=tuple(added),
+        deleted=tuple(sorted(deleted)),
+        skipped=tuple(skipped),
+        refused=tuple(refused),
+    )
+    return result, rows
+
+
+def _needs_no_fix(item: FlagItem, hidden: frozenset[str]) -> str | None:
+    """Why bulk Apply fix skips ``item`` whatever its roads are, or None."""
+    if item.reviewed:
+        return ALREADY_REVIEWED
+    if item.detector in hidden:
+        return HIDDEN_DETECTOR
+    if item.fix_applied:
+        return FIX_APPLIED
+    if item.rejected:
+        return PROPOSAL_REJECTED
+    return None
+
+
+def _no_road_changed(item: FlagItem) -> str:
+    """Why Apply fix on ``item`` would change no road."""
+    if item.is_proposal:
+        return PROPOSAL_CHANGED
+    if item.type in DELETING_FLAG_TYPES:
+        return ROADS_DELETED
+    if item.type == "additional_reference_road":
+        return ROAD_DRAWN
+    return NO_FIX
+
+
+def _listed(fids) -> str:
+    return ", ".join(str(f) for f in sorted(fids))
 
 
 def reject(
@@ -1147,7 +1342,9 @@ def fix_preview(gpkg, fid: int) -> FixPreview:
                 rows,
             )
         try:
-            rows = tuple(_rows_to_delete(gpkg, flag))
+            with closing(sqlite3.connect(gpkg)) as con:
+                named = _fix_rows(flag, _read_fix_inputs(con, [flag]))
+            rows = tuple(row.fid for row in named if row.is_road)
         except NothingToDelete as refused:
             return FixPreview(f"Apply fix is refused: {refused}", ())
         if not rows:
@@ -1285,29 +1482,136 @@ def _undo_deletions(con, flag_fid, reason):
     con.execute(f'DELETE FROM "{FLAG_DELETIONS_LAYER}" WHERE flag_fid = ?', (flag_fid,))
 
 
-def _deleted_raw_ids(con, flag_type, raw_ids, location) -> list[int]:
-    """The raw_ids whose rows Apply fix on a flag of ``flag_type`` at
-    ``location`` deletes.
+@dataclass(frozen=True)
+class _NamedRow:
+    """A label row whose ``raw_id`` a flag names."""
+
+    fid: int
+    status: str
+    geometry: shapely.Geometry | None
+
+    @property
+    def is_road(self) -> bool:
+        return self.status in ROAD_STATUSES
+
+
+@dataclass(frozen=True)
+class _FixInputs:
+    """What Apply fix on some flags depends on besides the flags, read once
+    for all of them."""
+
+    # raw_id -> its label rows, by fid
+    named: dict[int, list[_NamedRow]]
+    # raw_id -> the middle of its raw_labels row, for duplicate flags
+    middles: dict[int, shapely.Geometry]
+    # proposed row's labels fid -> its status
+    proposal_status: dict[int, str]
+    # fids of additional_reference_road flags with a road drawn inside
+    road_drawn: frozenset[int]
+
+
+def _read_fix_inputs(con, flags) -> _FixInputs:
+    """Read the ``_FixInputs`` of ``flags``, rows of the flags layer."""
+    deleting = [f for f in flags if f["type"] in DELETING_FLAG_TYPES]
+    raw_ids = {r for f in deleting for r in parse_raw_ids(f["raw_ids"])}
+    geom = gpkg_geometry.column(con, LABELS_LAYER)
+    named: dict[int, list[_NamedRow]] = {}
+    for fid, raw_id, status, blob in _rows_in(
+        con, LABELS_LAYER, "raw_id", raw_ids, ("fid", "raw_id", "status", geom)
+    ):
+        line = None if blob is None else gpkg_geometry.decode(blob)
+        named.setdefault(int(raw_id), []).append(_NamedRow(int(fid), status, line))
+
+    pairs = {
+        r
+        for f in deleting
+        if f["type"] == "duplicate"
+        for r in parse_raw_ids(f["raw_ids"])
+    }
+    raw_geom = gpkg_geometry.column(con, RAW_LABELS_LAYER)
+    raw_rows = _rows_in(con, RAW_LABELS_LAYER, "raw_id", pairs, ("raw_id", raw_geom))
+    lines = np.array([gpkg_geometry.decode(blob) for _, blob in raw_rows], dtype=object)
+    middles = dict(
+        zip(
+            (int(raw_id) for raw_id, _ in raw_rows),
+            shapely.line_interpolate_point(lines, 0.5, normalized=True),
+        )
+    )
+
+    proposed = {p for f in flags if (p := _proposal_of(f)) is not None}
+    proposal_status = dict(
+        _rows_in(con, LABELS_LAYER, "fid", proposed, ("fid", "status"))
+    )
+    return _FixInputs(
+        named, middles, proposal_status, _flags_with_road_drawn(con, flags)
+    )
+
+
+def _rows_in(con, table, column, values: set[int], columns) -> list[tuple]:
+    """``columns`` of ``table``'s rows whose ``column`` is one of ``values``,
+    by fid. The values go in as one JSON list, since flags can name more ids
+    than SQLite takes as parameters."""
+    if not values:
+        return []
+    names = ", ".join(f'"{c}"' for c in columns)
+    return con.execute(
+        f'SELECT {names} FROM "{table}" WHERE "{column}" IN '
+        "(SELECT value FROM json_each(?)) ORDER BY fid",
+        (json.dumps(sorted(values)),),
+    ).fetchall()
+
+
+def _flags_with_road_drawn(con, flags) -> frozenset[int]:
+    """The fids of ``additional_reference_road`` flags in ``flags``, proposals
+    left out, whose area an ``added`` or ``modified`` label row meets: the road
+    the flag asks for. Rows are found through the layer's R-tree."""
+    asking = [
+        f
+        for f in flags
+        if f["type"] == "additional_reference_road" and _proposal_of(f) is None
+    ]
+    if not asking:
+        return frozenset()
+    areas = np.array([f.geometry for f in asking], dtype=object)
+    geom = gpkg_geometry.column(con, LABELS_LAYER)
+    minx, miny, maxx, maxy = (float(v) for v in shapely.total_bounds(areas))
+    statuses = ", ".join("?" * len(DRAWN_STATUSES))
+    blobs = con.execute(
+        f'SELECT l."{geom}" FROM "rtree_{LABELS_LAYER}_{geom}" AS r '
+        f'JOIN "{LABELS_LAYER}" AS l ON l.fid = r.id '
+        "WHERE r.minx <= ? AND r.maxx >= ? AND r.miny <= ? AND r.maxy >= ? "
+        f"AND l.status IN ({statuses})",
+        (maxx, minx, maxy, miny, *DRAWN_STATUSES),
+    ).fetchall()
+    drawn = shapely.STRtree([gpkg_geometry.decode(blob) for (blob,) in blobs])
+    met = drawn.query(areas, predicate="intersects")[0]
+    return frozenset(int(asking[n].name) for n in met)
+
+
+def _deleted_raw_ids(flag, inputs: _FixInputs) -> list[int]:
+    """The raw_ids whose rows Apply fix on ``flag`` deletes.
 
     A ``duplicate`` flag names two raw rows and sits at the middle of the
     covered one, so that is the raw row whose middle is nearest the flag. The
     other row can run through that point too, so distance to the row itself
     would not tell them apart. Read from ``raw_labels``, the snapshot the
     detector saw. Every other type deletes the rows of all its raw_ids."""
-    if flag_type != "duplicate" or not raw_ids:
-        return list(raw_ids)
-    geom = gpkg_geometry.column(con, RAW_LABELS_LAYER)
-    rows = con.execute(
-        f'SELECT raw_id, "{geom}" FROM "{RAW_LABELS_LAYER}" '
-        f"WHERE raw_id IN ({', '.join('?' * len(raw_ids))}) ORDER BY raw_id",
-        list(raw_ids),
-    ).fetchall()
-    if not rows:
-        return list(raw_ids)
-    lines = np.array([gpkg_geometry.decode(blob) for _, blob in rows], dtype=object)
-    middles = shapely.line_interpolate_point(lines, 0.5, normalized=True)
-    covered = rows[int(np.argmin(shapely.distance(location, middles)))][0]
-    return [int(covered)]
+    raw_ids = parse_raw_ids(flag["raw_ids"])
+    if flag["type"] != "duplicate":
+        return raw_ids
+    known = sorted(r for r in set(raw_ids) if r in inputs.middles)
+    if not known:
+        return raw_ids
+    return [
+        min(known, key=lambda r: shapely.distance(flag.geometry, inputs.middles[r]))
+    ]
+
+
+def _kept_road_rows(flag, inputs: _FixInputs) -> set[int]:
+    """Labels fids that are roads now of the raw row a ``duplicate`` flag
+    keeps, the one of the two named it does not delete."""
+    kept = set(parse_raw_ids(flag["raw_ids"])) - set(_deleted_raw_ids(flag, inputs))
+    return {row.fid for r in kept for row in inputs.named.get(r, []) if row.is_road}
 
 
 def _clear_position(con, layer: str = FLAGS_LAYER):
@@ -1326,50 +1630,36 @@ def _read_flag(gpkg, fid):
     return flags.iloc[0]
 
 
-def _check_road_drawn(gpkg, flag):
-    """Refuse Apply fix on ``additional_reference_road`` flag ``flag`` unless an
-    ``added`` or ``modified`` label row meets its area: the road the flag asks
-    for."""
-    statuses = ", ".join(f"'{s}'" for s in DRAWN_STATUSES)
-    drawn = pyogrio.read_dataframe(
-        gpkg,
-        layer=LABELS_LAYER,
-        bbox=tuple(flag.geometry.bounds),
-        where=f"status IN ({statuses})",
-        columns=["status"],
-    )
-    if not shapely.intersects(flag.geometry, drawn.geometry.to_numpy()).any():
+def _fix_rows(flag, inputs: _FixInputs) -> list[_NamedRow]:
+    """The label rows Apply fix on ``flag`` deletes (see ``apply_fix``), by
+    fid. Also gives the rows it would delete that are deleted already, so
+    ``_delete_row`` can log one another fix deleted for this flag too.
+
+    Refuses a flag Apply fix can't fix (``NoRoadDrawn``, ``NothingToDelete``)."""
+    kind = flag["type"]
+    if (
+        kind == "additional_reference_road"
+        and _proposal_of(flag) is None
+        and int(flag.name) not in inputs.road_drawn
+    ):
         raise NoRoadDrawn(int(flag.name))
-
-
-def _rows_to_delete(gpkg, flag, *, held: bool = False) -> list[int]:
-    """Labels fids of the rows Apply fix on ``flag`` deletes (see
-    ``apply_fix``). With ``held``, also the rows it would delete that another
-    fix deleted already, so ``_delete_row`` can log them for this flag too."""
-    raw_ids = parse_raw_ids(flag["raw_ids"])
-    with closing(sqlite3.connect(gpkg)) as con:
-        raw_ids = _deleted_raw_ids(con, flag["type"], raw_ids, flag.geometry)
-    if not raw_ids:
+    if kind not in DELETING_FLAG_TYPES:
         return []
-    # Read only the named rows, not the whole table. A NULL raw_id never
-    # matches IN. The ids go in as integer literals, like the INTEGER column,
-    # since a flag can name more ids than SQLite takes as parameters.
-    named = pyogrio.read_dataframe(
-        gpkg,
-        layer=LABELS_LAYER,
-        fid_as_index=True,
-        columns=["status"],
-        where=f"raw_id IN ({', '.join(str(int(r)) for r in raw_ids)})",
-    ).sort_index()
-    live = named["status"].isin(ROAD_STATUSES)
-    if flag["type"] in AREA_DELETING_FLAG_TYPES:
-        inside = shapely.covers(flag.geometry, named.geometry.to_numpy())
-        if live.any() and not (live & inside).any():
+    raw_ids = _deleted_raw_ids(flag, inputs)
+    named = [row for r in set(raw_ids) for row in inputs.named.get(r, [])]
+    if kind in AREA_DELETING_FLAG_TYPES:
+        inside = [
+            row
+            for row in named
+            if row.geometry is not None and shapely.covers(flag.geometry, row.geometry)
+        ]
+        if any(row.is_road for row in named) and not any(r.is_road for r in inside):
             raise NothingToDelete(int(flag.name), raw_ids)
-        named, live = named[inside], live[inside]
-    if held:
-        live |= named["status"] == "deleted"
-    return [int(f) for f in named[live].index]
+        named = inside
+    return sorted(
+        (row for row in named if row.is_road or row.status == "deleted"),
+        key=lambda row: row.fid,
+    )
 
 
 def copy_reference(

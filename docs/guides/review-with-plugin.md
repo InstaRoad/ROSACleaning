@@ -37,7 +37,7 @@ The panel has these parts, from top to bottom:
 - **Zone.** The zone name, your name as the annotator, and the **Road label base** list.
 - **Chips.** The tile, the chip name and whether the chip is reviewed, a **Progress** box with the chips and flags reviewed so far, the **Previous chip (`[`)**, **Mark chip reviewed (`H`)** and **Next chip (`]`)** buttons, and the **Chip order** list. See [Check tiles chip by chip](#check-tiles-chip-by-chip).
 - **Flags.** The **Scope**, **Type** and **Hide reviewed** filters, the **Go to next flag after an action** checkbox, any hidden detectors, the flag list, the flag's place in it, for example "Flag 4 of 37", the **Previous flag (`,`)** and **Next flag (`.`)** buttons, and **Reload queue**.
-- **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons.
+- **Selected flag.** The current flag's ID, type, status, detector and chip appear on separate rows. The number is the flag's fid, and the map labels the flag `#12`, so you can see which one the panel is on. Under the rows, the **Proposed fix** box says what Apply fix changes. Below it are the **Apply fix**, **Reject**, **Mark reviewed** and **Undo fix** buttons. **Select flags** starts QGIS's Select tool on the current flag's layer. See [Select flags without selecting roads](#select-flags-without-selecting-roads). **Apply fix to selected** shows what fixing the flags selected on the map changes, and fixes them once you confirm. See [Fix several flags at once](#fix-several-flags-at-once).
 - **Selected roads.** The fids of the roads selected on **Labels**, with their **Status**, **Reason** and **Class**. When several roads differ, each value shows with its count, for example `kept (2), deleted (1)`. Below them are the road tools and the **Delete reason** and **Add reason** lists. See [Edit roads from the panel](#edit-roads-from-the-panel).
 - **Search.** Find a label, raw label or flag by its number, or a chip by its name, or step through a pasted list. See [Find a label a report names](#find-a-label-a-report-names).
 - **View.** The view buttons and the **Roads**, **Flags** and **Show selection highlight** checkboxes. See [Switch the view](#switch-the-view).
@@ -173,6 +173,37 @@ You can work with QGIS's own map tools and keep **Labels** as the active layer.
 When you select one flag on either Flags layer, with **Select Features by Area or Single Click**, the Flags attribute table or **Identify Features**, that flag becomes the panel's selected flag without moving the map. The panel also selects the flag's roads in **Labels**, so the **Labels** attribute table and the road tools point at them.
 
 Selecting several flags or clearing the selection keeps the current flag. If its detector is hidden or a filter leaves it out, the panel explains why it cannot select the flag from the map.
+
+### Select flags without selecting roads
+
+QGIS's Select tool selects on the active layer, so with **Labels** active a drag selects roads. Click **Select flags** in the **Selected flag** section first. It makes the current flag's layer active and starts the Select tool. Then drag over the flags you want.
+
+Point flags and area flags are on separate layers, and one drag selects on one of them. The button picks the layer of the current flag, or the point flags when there is no current flag. To select on the other layer, make a flag of that kind current and click **Select flags** again. The button has no key.
+
+### Fix several flags at once
+
+When many flags of one type are clearly right, such as a cluster of `stub` flags, fix them together:
+
+1. Click **Select flags** and select the flags on the map. Hold Shift to add flags and Ctrl to remove them. Point flags and area flags are on separate layers, and the panel counts both.
+2. Check the count on **Apply fix to selected** in the **Selected flag** section. The button is on from two flags. The panel's current flag is selected too, so it counts.
+3. Click **Apply fix to selected**. It has no key, and `A` still acts on the current flag only. The panel saves your open hand edits, then shows what the fix changes under the button. No fix is written yet.
+4. If the selection has several flag types, pick one in the list. Each type shows its count, and the list starts on the current flag's type if you selected any.
+5. Check the roads highlighted in cyan. You can pan and zoom, and the confirmation stays open. To see the highlights, use a review view with **Roads** on.
+6. Click **Fix N flags** to write the fixes, or **Cancel** to write none. Hand edits the panel saved stay saved.
+
+The confirmation closes without fixing anything when you change the flag selection, edit a road or flag, switch zone or road label base, or take another review action. Click **Apply fix to selected** again to reopen it.
+
+The confirmation says how many flags will be fixed, how many roads will be added and deleted, and why any flags are left out. The status bar reports the same after the write. When no flag can be fixed, the **Fix** button is off.
+
+- **Skipped** flags needed no fix. They were already reviewed, come from a hidden detector, or their fix would change no road.
+- **Refused** flags need you to look at them. Their roads run outside the flag, no road is drawn yet, or the road a `duplicate` would keep is no longer a road.
+
+Both kinds stay as they were, and so do the selected flags of other types. The flag list's filters don't matter, only what you selected. `Z` takes the whole batch back, and **Undo fix** takes back one flag of it.
+
+After the batch the map stays where it is:
+
+- **Some flags were refused.** Exactly those flags stay selected, and the panel stays on its current flag. Click a refused flag on the map to make it current and handle it. Do this before you use another panel action, because that puts the selection back on the current flag.
+- **None were refused.** If the panel's current flag is now reviewed, the panel moves to the next unreviewed flag. It stays where it is if the current flag is still unreviewed, or if **Go to next flag after an action** is off.
 
 ### Right-click menu
 
@@ -351,7 +382,7 @@ When the road is in the aerial imagery and not in the 2020 Sentinel-2 imagery, o
 | `Z` | Any | Undo the panel's last action. See [Saving and undo](#saving-and-undo) |
 | `Shift+Z` | Any | Redo the last action you undid |
 
-Each key also has a button in the panel. **Undo fix** is a button only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G`, `J` and `F` do nothing. No key uses Ctrl, Alt or Meta, so QGIS gets those, and ++ctrl+z++ stays QGIS's undo.
+Each key also has a button in the panel. **Undo fix**, **Select flags** and **Apply fix to selected** are buttons only. A key that does not fit the current item writes nothing, and the panel says so, for example "X does not apply to a flag." `R`, `N`, `Q`, `T`, `G`, `J` and `F` do nothing. No key uses Ctrl, Alt or Meta, so QGIS gets those, and ++ctrl+z++ stays QGIS's undo.
 
 ### The keys need the panel to have focus
 
@@ -422,7 +453,7 @@ There are two undos, and each takes back only its own changes:
 | Undo | Takes back | Where it works |
 | --- | --- | --- |
 | ++ctrl+z++ | Your hand edits in a layer: cuts, deletes and keeps from the road tools, drawn roads, attribute changes | Anywhere in QGIS, while the edit is unsaved |
-| `Z`, or the **Undo** button | The panel's actions: Apply fix, Reject, Mark or unmark reviewed, Undo fix, a chip mark or unmark, Copy to labels, Replace area, a reclassification, and Categories done or its clearing | While the panel has focus |
+| `Z`, or the **Undo** button | The panel's actions: Apply fix, Apply fix to selected as one step, Reject, Mark or unmark reviewed, Undo fix, a chip mark or unmark, Copy to labels, Replace area, a reclassification, and Categories done or its clearing | While the panel has focus |
 
 !!! warning "An action clears QGIS's undo history"
     Saving clears QGIS's undo history for those layers. After an action, Ctrl+Z cannot undo an edit you made before it, and `Z` cannot either: it takes back only the panel's own actions.

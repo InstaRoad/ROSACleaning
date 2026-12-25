@@ -115,6 +115,10 @@ _Avoid_: Decision, verdict, real, not a defect, needs QGIS
 The review action that makes the change a flag points to: it deletes the road rows a `stub`, `duplicate`, `missing_reference_road` or `invalid_car_reference_road` flag names, or accepts a proposal. It marks the flag reviewed. **Undo fix** puts the labels back as they were.
 _Avoid_: Accept (for a deletion), real
 
+**Bulk Apply fix**:
+Apply fix on several selected flags of one type, as one write that one undo takes back. The annotator checks a preview of the affected roads and confirms it first. Each flag is **fixed**, **skipped** or **refused**. It is skipped when it is reviewed, comes from a hidden detector, or its fix would change no road. It is refused when Apply fix alone would refuse it, or when it is a `duplicate` and the road it keeps is no longer a road. Skipped and refused flags stay as they were.
+_Avoid_: Batch accept, mass fix
+
 **Duplicate**:
 A flag type: a road row that lies within a set distance of one other row over most of its length, provisionally 10 m over 80%. It carries no proposal, because parallel carriageways match it too. Apply fix on it deletes the covered row.
 _Avoid_: Overlap, double
